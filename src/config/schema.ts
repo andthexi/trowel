@@ -25,19 +25,47 @@ export const partialConfigPipe = v.object({
 			})),
 		}), { description: 'Documentation and file Storage paths.' }),
 	),
-	agent: v.optional(
+	harness: v.optional(
 		v.meta(v.object({
-			harness: v.optional(v.meta(v.in(Object.keys(harnessFactories)), {
-				description: 'Agent harness used to run Turns.',
+			type: v.optional(v.meta(v.in(Object.keys(harnessFactories)), {
+				description: 'Harness used to run Turns and interactive Lane sessions.',
 				default: harnessFactories.claude.name,
 				examples: Object.keys(harnessFactories),
 			})),
-			model: v.optional(v.meta(v.nullable(v.string()), {
-				description: 'Model override passed to the selected Agent harness; null uses the harness-configured model.',
-				default: null,
-				examples: ['claude-opus-4-6', 'anthropic/claude-sonnet-4-5'],
-			})),
-		}), { description: 'Agent harness and model selection for Turns.' }),
+			claude: v.optional(v.meta(v.object({
+				model: v.optional(v.meta(v.nullable(v.string()), {
+					description: 'Claude model override; null uses Claude’s configured model.',
+					default: null,
+					examples: ['claude-opus-4-6'],
+				})),
+			}), { description: 'Claude harness options.' })),
+			codex: v.optional(v.meta(v.object({
+				model: v.optional(v.meta(v.nullable(v.string()), {
+					description: 'Codex model override; null uses Codex’s configured model.',
+					default: null,
+					examples: ['gpt-5.1-codex'],
+				})),
+			}), { description: 'Codex harness options.' })),
+			pi: v.optional(v.meta(v.object({
+				model: v.optional(v.meta(v.nullable(v.string()), {
+					description: 'Pi model override; null uses Pi’s configured model.',
+					default: null,
+					examples: ['anthropic/claude-sonnet-4-5'],
+				})),
+			}), { description: 'Pi harness options.' })),
+			hermes: v.optional(v.meta(v.object({
+				model: v.optional(v.meta(v.nullable(v.string()), {
+					description: 'Hermes model override; null uses its active profile’s configured model.',
+					default: null,
+					examples: ['provider/model'],
+				})),
+				profile: v.optional(v.meta(v.nullable(v.string().pipe(v.custom((value) => value.trim().length > 0, 'must contain non-whitespace characters'))), {
+					description: 'Named Hermes profile; null uses the active profile.',
+					default: null,
+					examples: ['work', null],
+				})),
+			}), { description: 'Hermes harness options.' })),
+		}), { description: 'Harness selection and independent per-harness options.' }),
 	),
 	labels: v.optional(
 		v.meta(v.object({
@@ -147,15 +175,48 @@ type DeepRequired<T> = T extends Builtin
 
 export type Config = DeepRequired<Omit<PartialConfig, '$schema'>>
 
+const harnessKeys = ['type', 'claude', 'codex', 'pi', 'hermes'] as const
+const harnessOptionKeys = {
+	claude: ['model'],
+	codex: ['model'],
+	pi: ['model'],
+	hermes: ['model', 'profile'],
+} as const
+
+/** Check harness keys before valleyed object validation strips undeclared properties. */
+export function assertSupportedHarnessConfigKeys(value: unknown): void {
+	if (!isRecord(value)) return
+	if (Object.hasOwn(value, 'agent')) throw new Error('`agent` is not a supported config key')
+	const harness = value.harness
+	if (!isRecord(harness)) return
+	for (const key of Object.keys(harness)) {
+		if (!(harnessKeys as readonly string[]).includes(key)) throw new Error(`unknown harness config key "${key}"`)
+	}
+	for (const name of ['claude', 'codex', 'pi', 'hermes'] as const) {
+		const block = harness[name]
+		if (!isRecord(block)) continue
+		for (const key of Object.keys(block)) {
+			if (!(harnessOptionKeys[name] as readonly string[]).includes(key)) throw new Error(`unknown harness.${name} config key "${key}"`)
+		}
+	}
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
 // Hard-coded defaults — the 'default' layer. Every field present.
 export const defaultConfig: Config = {
 	storage: 'file',
 	docs: {
 		changesDir: 'docs/changes',
 	},
-	agent: {
-		harness: harnessFactories.claude.name,
-		model: null,
+	harness: {
+		type: harnessFactories.claude.name,
+		claude: { model: null },
+		codex: { model: null },
+		pi: { model: null },
+		hermes: { model: null, profile: null },
 	},
 	labels: {
 		readyForAgent: 'ready-for-agent',
@@ -264,8 +325,14 @@ if (import.meta.vitest) {
 			expect(defaultConfig.turn.copyToWorktree).toEqual([])
 		})
 
-		test('agent model defaults to null so the harness chooses its configured model', () => {
-			expect(defaultConfig.agent.model).toBeNull()
+		test('harness defaults select Claude with null options for every harness', () => {
+			expect(defaultConfig.harness).toEqual({
+				type: 'claude',
+				claude: { model: null },
+				codex: { model: null },
+				pi: { model: null },
+				hermes: { model: null, profile: null },
+			})
 		})
 
 		test('work loop defaults: Auditing off, 24h worktree cleanup, 30s loop polling', () => {
@@ -285,14 +352,22 @@ if (import.meta.vitest) {
 			expect(result.valid).toBe(true)
 		})
 
-		test('accepts agent.model as a string or null', () => {
-			expect(v.validate(partialConfigPipe, { agent: { model: 'custom-model' } }).valid).toBe(true)
-			expect(v.validate(partialConfigPipe, { agent: { model: null } }).valid).toBe(true)
+		test('accepts sparse per-harness model settings and a nullable Hermes profile', () => {
+			expect(v.validate(partialConfigPipe, { harness: { claude: { model: 'custom-model' } } }).valid).toBe(true)
+			expect(v.validate(partialConfigPipe, { harness: { hermes: { model: null, profile: null } } }).valid).toBe(true)
+			expect(v.validate(partialConfigPipe, { harness: { type: 'hermes', pi: { model: 'pi-model' } } }).valid).toBe(true)
 		})
 
-		test('accepts a partial with only one nested key set', () => {
-			const result = v.validate(partialConfigPipe, { agent: { model: 'sonnet' } })
-			expect(result.valid).toBe(true)
+		test('rejects blank Hermes profiles', () => {
+			expect(v.validate(partialConfigPipe, { harness: { hermes: { profile: '' } } }).valid).toBe(false)
+			expect(v.validate(partialConfigPipe, { harness: { hermes: { profile: '   ' } } }).valid).toBe(false)
+		})
+
+		test('asserts removed agent and unknown harness-specific keys before object stripping', () => {
+			expect(() => assertSupportedHarnessConfigKeys({ agent: {} })).toThrow(/agent.*not a supported/)
+			expect(() => assertSupportedHarnessConfigKeys({ harness: { extra: {} } })).toThrow(/unknown harness config key/)
+			expect(() => assertSupportedHarnessConfigKeys({ harness: { pi: { profile: 'work' } } })).toThrow(/unknown harness.pi config key/)
+			expect(() => assertSupportedHarnessConfigKeys({ harness: { hermes: { extra: true } } })).toThrow(/unknown harness.hermes config key/)
 		})
 
 		test('accepts labels.change as a string', () => {
@@ -383,13 +458,25 @@ if (import.meta.vitest) {
 		test('emits properties for every top-level config key', () => {
 			const schema = emitConfigJsonSchema() as { properties: Record<string, unknown> }
 			expect(Object.keys(schema.properties)).toEqual(
-				expect.arrayContaining(['$schema', 'storage', 'docs', 'agent', 'labels', 'abort', 'ship', 'turn', 'work']),
+				expect.arrayContaining(['$schema', 'storage', 'docs', 'harness', 'labels', 'abort', 'ship', 'turn', 'work']),
 			)
 		})
 
 		test('storage property emits the storage enum', () => {
 			const schema = emitConfigJsonSchema() as { properties: { storage: { enum: string[] } } }
 			expect(schema.properties.storage.enum).toEqual(expect.arrayContaining(['file', 'issue']))
+		})
+
+		test('harness schema exposes selected type and Hermes options', () => {
+			const schema = emitConfigJsonSchema() as {
+				properties: {
+					harness: { properties: { type: { enum: string[] }; hermes: { properties: { model: { default: unknown }; profile: { default: unknown } } } } }
+				}
+			}
+			expect(schema.properties.harness.properties.type.enum).toEqual(['claude', 'codex', 'pi', 'hermes'])
+			expect(schema.properties.harness.properties.hermes.properties.model.default).toBeNull()
+			expect(schema.properties.harness.properties.hermes.properties.profile.default).toBeNull()
+			expect(Object.keys(schema.properties)).not.toContain('agent')
 		})
 
 		test('close.deleteBranch property emits the policy enum', () => {
@@ -471,6 +558,9 @@ if (import.meta.vitest) {
 			expect(entries).toContainEqual(expect.objectContaining({ path: 'ship.pr', default: true, description: expect.stringMatching(/Close-out PR/) }))
 			expect(entries).toContainEqual(expect.objectContaining({ path: 'work.loopPollSeconds', default: 30, description: expect.stringMatching(/Polling work mode/) }))
 			expect(entries).toContainEqual(expect.objectContaining({ path: 'work.worktreeCleanupAge', default: '24h', examples: ['24h', '7d'] }))
+			expect(entries).toContainEqual(expect.objectContaining({ path: 'harness.type', default: 'claude' }))
+			expect(entries).toContainEqual(expect.objectContaining({ path: 'harness.hermes.profile', default: null }))
+			expect(entries.some((entry) => entry.path.startsWith('agent.'))).toBe(false)
 		})
 	})
 }

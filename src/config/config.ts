@@ -4,7 +4,7 @@ import path from 'node:path'
 
 import { differ } from 'valleyed'
 
-import { defaultConfig, partialConfigPipe, type Config, type PartialConfig } from './schema.ts'
+import { assertSupportedHarnessConfigKeys, defaultConfig, partialConfigPipe, type Config, type PartialConfig } from './schema.ts'
 import { validateJson } from '../utils/parse-json.ts'
 import { resolveProjectRoot } from '../utils/project.ts'
 
@@ -32,6 +32,12 @@ export async function loadPartialConfig(filePath: string): Promise<PartialConfig
 		throw new Error(`Failed to read or parse ${filePath}: ${(error as Error).message}`)
 	})
 	if (raw === null) return null
+	try {
+		assertSupportedHarnessConfigKeys(JSON.parse(raw) as unknown)
+	} catch (error) {
+		if (error instanceof SyntaxError) return validateJson(partialConfigPipe, raw, `Invalid config at ${filePath}`)
+		throw new Error(`Invalid config at ${filePath}:\n  · ${(error as Error).message}`)
+	}
 	return validateJson(partialConfigPipe, raw, `Invalid config at ${filePath}`)
 }
 
@@ -109,36 +115,56 @@ if (import.meta.vitest) {
 		test('returns hard-coded defaults when no config files exist', async () => {
 			const resolved = await loadConfig(project, home)
 			expect(resolved.config.storage).toBe('file')
+			expect(resolved.config.harness).toEqual(defaultConfig.harness)
 			expect(resolved.loaded).toEqual([])
 		})
 
-		test('applies the global layer when present', async () => {
-			await writeLayer(path.join(home, '.trowel', 'config.json'), { agent: { model: 'sonnet' } })
+		test('applies sparse global and project harness blocks independently, including null clears', async () => {
+			await writeLayer(path.join(home, '.trowel', 'config.json'), {
+				harness: { type: 'hermes', claude: { model: 'claude-global' }, codex: { model: 'codex-global' }, hermes: { model: 'hermes-global', profile: 'work' } },
+			})
+			await writeLayer(path.join(project, '.trowel', 'config.json'), {
+				harness: { codex: { model: null }, hermes: { profile: null } },
+			})
 			const resolved = await loadConfig(project, home)
-			expect(resolved.config.agent.model).toBe('sonnet')
-			expect(resolved.loaded.map((l) => l.layer)).toEqual(['global'])
-		})
-
-		test('project layer has highest precedence over global', async () => {
-			await writeLayer(path.join(home, '.trowel', 'config.json'), { agent: { model: 'global-model' } })
-			await writeLayer(path.join(project, '.trowel', 'config.json'), { agent: { model: 'project-model' } })
-			const resolved = await loadConfig(project, home)
-			expect(resolved.config.agent.model).toBe('project-model')
+			expect(resolved.config.harness).toEqual({
+				type: 'hermes',
+				claude: { model: 'claude-global' },
+				codex: { model: null },
+				pi: { model: null },
+				hermes: { model: 'hermes-global', profile: null },
+			})
 			expect(resolved.loaded.map((l) => l.layer)).toEqual(['global', 'project'])
 		})
 
+
+
 		test('ignores legacy private project config files', async () => {
-			await writeLayer(path.join(home, '.trowel', 'config.json'), { agent: { model: 'global-model' } })
+			await writeLayer(path.join(home, '.trowel', 'config.json'), { harness: { claude: { model: 'global-model' } } })
 			await writeLayer(path.join(home, '.trowel', 'projects', project.replace(/^\//, ''), 'config.json'), {
-				agent: { model: 'private-model' },
+				harness: { claude: { model: 'private-model' } },
 			})
 			const resolved = await loadConfig(project, home)
-			expect(resolved.config.agent.model).toBe('global-model')
+			expect(resolved.config.harness.claude.model).toBe('global-model')
 			expect(resolved.loaded.map((l) => l.layer)).toEqual(['global'])
 		})
 
 		test('rejects an invalid storage in a layer file', async () => {
 			await writeLayer(path.join(project, '.trowel', 'config.json'), { storage: 'mongo' })
+			await expect(loadConfig(project, home)).rejects.toThrow(/Invalid config at/)
+		})
+
+		test.each([
+			{ agent: { model: 'old' } },
+			{ harness: { extra: {} } },
+			{ harness: { claude: { profile: 'not supported' } } },
+			{ harness: { hermes: { extra: true } } },
+			{ harness: { hermes: { profile: '   ' } } },
+			{ harness: { type: 'other' } },
+			{ harness: { hermes: { profile: 42 } } },
+			{ harness: { type: 'hermes', claude: { profile: 'inactive' } } },
+		])('rejects invalid harness configuration before accepting the layer %j', async (content) => {
+			await writeLayer(path.join(project, '.trowel', 'config.json'), content)
 			await expect(loadConfig(project, home)).rejects.toThrow(/Invalid config at/)
 		})
 	})

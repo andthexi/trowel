@@ -2,7 +2,8 @@ import path from 'node:path'
 
 import { loadConfig, type Config } from '../config'
 import { readOptionalFile } from './grill-flow.ts'
-import { getHarness, type HarnessKind } from '../harnesses/registry.ts'
+import { getConfiguredHarness } from '../harnesses/registry.ts'
+import type { ConfiguredHarness } from '../harnesses/types.ts'
 import { loadPrompt, type PromptName } from '../prompts/load.ts'
 import { getStorage } from '../storages/registry.ts'
 import type { Storage } from '../storages/types.ts'
@@ -25,8 +26,8 @@ export async function loadCommandBase(commandName: string): Promise<CommandBase>
 	return { config, projectRoot, git: createRepoGit(projectRoot), gh: createGh() }
 }
 
-export function buildStorage(base: CommandBase, storage: string): Storage {
-	return getStorage(storage, {
+export function buildStorage(base: CommandBase): Storage {
+	return getStorage(base.config.storage, {
 		gh: base.gh,
 		git: base.git,
 		changesDir: path.resolve(base.projectRoot, base.config.docs.changesDir),
@@ -50,24 +51,20 @@ export type GrillCommandRuntime = {
 export async function buildGrillCommandRuntime(
 	commandName: string,
 	promptName: PromptName,
-	opts: { storage?: string; harness?: string },
 	outFileName: string,
 ): Promise<GrillCommandRuntime> {
 	const base = await loadCommandBase(commandName)
 	const { config, projectRoot, git } = base
-	const storage = opts.storage ?? config.storage
-	const harnessKind = (opts.harness as HarnessKind | undefined) ?? config.agent.harness
-	const harness = getHarness(harnessKind)
+	const harness = getConfiguredHarness(config)
 	const outPath = path.resolve(projectRoot, '.trowel', outFileName)
 	return {
 		config,
 		projectRoot,
-		storage: buildStorage(base, storage),
+		storage: buildStorage(base),
 		git,
 		promptText: await loadPrompt(promptName),
 		runInteractive: async ({ promptText, cwd, initialPrompt }) => {
 			const { waitForExit } = await harness.spawnInteractive({
-				model: config.agent.model,
 				systemPrompt: promptText,
 				cwd,
 				initialPrompt,
@@ -85,14 +82,14 @@ export async function buildGrillCommandRuntime(
 	}
 }
 
-async function changeStartPreflight(args: { git: GitOps; harness: ReturnType<typeof getHarness>; commandName: string }): Promise<void> {
+async function changeStartPreflight(args: { git: GitOps; harness: ConfiguredHarness; commandName: string }): Promise<void> {
 	const failures = await changeStartPreflightFailures(args)
 	if (failures.length > 0) throw new Error(`preflight failed:\n${failures.map((f) => `  · ${f}`).join('\n')}`)
 }
 
 async function changeStartPreflightFailures(args: {
 	git: GitOps
-	harness: ReturnType<typeof getHarness>
+	harness: ConfiguredHarness
 	commandName: string
 }): Promise<string[]> {
 	return [await dirtyTreeFailure(args.git), await harnessFailure(args.harness, args.commandName), await ghAuthFailure()].filter(
@@ -105,11 +102,11 @@ async function dirtyTreeFailure(git: GitOps): Promise<string | null> {
 	return (await confirmDirtyChangeStart(await git.statusShort())) ? null : 'working tree is dirty'
 }
 
-async function harnessFailure(harness: ReturnType<typeof getHarness>, commandName: string): Promise<string | null> {
+async function harnessFailure(harness: ConfiguredHarness, commandName: string): Promise<string | null> {
 	const harnessV = await harness.detectVersion()
 	return harnessV.installed
 		? null
-		: `${harness.name} CLI not found on PATH (required for trowel ${commandName} with agent.harness=${harness.name})`
+		: `${harness.name} CLI not found on PATH (required for trowel ${commandName} with harness.type=${harness.name})`
 }
 
 async function ghAuthFailure(): Promise<string | null> {

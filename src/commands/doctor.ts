@@ -19,7 +19,7 @@ export async function doctor(): Promise<void> {
 	const gh = createGh()
 	await addGitCheck(checks, git)
 	const configState = await loadDoctorConfig()
-	await addHarnessChecks(checks, configState.resolved?.config.agent.harness ?? null)
+	await addHarnessChecks(checks, configState.resolved?.config.harness.type ?? null)
 	await addGhCheck(checks, gh)
 	addConfigChecks(checks, configState)
 	exitWithDoctorChecks(checks)

@@ -171,9 +171,9 @@ function listOpenPrsFor(base: CommandBase): (branch: string) => Promise<OpenPr[]
 	}
 }
 
-async function buildAbortRuntime(opts: { storage?: string }): Promise<{ base: CommandBase; rt: AbortRuntime }> {
+async function buildAbortRuntime(): Promise<{ base: CommandBase; rt: AbortRuntime }> {
 	const base = await loadCommandBase('change abort')
-	const storage = buildStorage(base, opts.storage ?? base.config.storage)
+	const storage = buildStorage(base)
 	return {
 		base,
 		rt: {
@@ -194,8 +194,8 @@ async function buildAbortRuntime(opts: { storage?: string }): Promise<{ base: Co
 	}
 }
 
-export async function abortChange(changeId: string, opts: { storage?: string }): Promise<void> {
-	const { base, rt } = await buildAbortRuntime(opts)
+export async function abortChange(changeId: string): Promise<void> {
+	const { base, rt } = await buildAbortRuntime()
 	await exitOnCommandError('change abort', () => withMutationLock(base.projectRoot, () => runAbortChange(changeId, rt)))
 }
 

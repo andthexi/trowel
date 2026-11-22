@@ -351,9 +351,9 @@ function listOpenPrsFor(base: CommandBase): (branch: string) => Promise<OpenPr[]
 		(await base.gh.listOpenPrs({ base: branch })).map((pr) => ({ number: pr.number, url: pr.url ?? `#${pr.number}` }))
 }
 
-async function buildShipRuntime(opts: { storage?: string }): Promise<{ base: CommandBase; rt: ShipRuntime }> {
+async function buildShipRuntime(): Promise<{ base: CommandBase; rt: ShipRuntime }> {
 	const base = await loadCommandBase('change ship')
-	const storage = buildStorage(base, opts.storage ?? base.config.storage)
+	const storage = buildStorage(base)
 	const { confirm } = await import('@inquirer/prompts')
 	return {
 		base,
@@ -385,8 +385,8 @@ function confirmDefault(message: string): boolean {
 	return message.includes('[Y/n]')
 }
 
-export async function shipChange(changeId: string, opts: { storage?: string }): Promise<void> {
-	const { base, rt } = await buildShipRuntime(opts)
+export async function shipChange(changeId: string): Promise<void> {
+	const { base, rt } = await buildShipRuntime()
 	await exitOnCommandError('change ship', () => withMutationLock(base.projectRoot, () => runShip(changeId, rt)))
 }
 

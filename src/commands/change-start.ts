@@ -124,8 +124,8 @@ function blockedBySuffix(slice: ChangeStartSpec['slices'][number]): string {
 	return slice.blockedBy.length > 0 ? ` blocked by [${slice.blockedBy.join(', ')}]` : ''
 }
 
-export async function changeStart(opts: { storage?: string; harness?: string; request?: string }): Promise<void> {
-	const rtBase = await buildGrillCommandRuntime('change start', 'start-change', opts, 'start-change-out.json')
+export async function changeStart(opts: { request?: string }): Promise<void> {
+	const rtBase = await buildGrillCommandRuntime('change start', 'start-change', 'start-change-out.json')
 	await exitOnCommandError('change start', () => runChangeStart({
 		projectRoot: rtBase.projectRoot,
 		storage: rtBase.storage,

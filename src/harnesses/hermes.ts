@@ -5,8 +5,13 @@ function modelArgs(model: string | null): string[] {
 	return model ? ['--model', model] : []
 }
 
+function profileArgs(profile: string | null | undefined): string[] {
+	return profile === null || profile === undefined ? [] : ['--profile', profile]
+}
+
 function hermesPrintArgs(args: HarnessSpawnPrintArgs): string[] {
 	return [
+		...profileArgs(args.profile),
 		'chat',
 		'--query-file',
 		'-',
@@ -21,7 +26,7 @@ function hermesPrintArgs(args: HarnessSpawnPrintArgs): string[] {
 }
 
 function hermesInteractiveArgs(args: HarnessSpawnInteractiveArgs): string[] {
-	const out = ['chat', '--cli', ...modelArgs(args.model)]
+	const out = [...profileArgs(args.profile), 'chat', '--cli', ...modelArgs(args.model)]
 	if (args.initialPrompt) out.push('-q', args.initialPrompt)
 	return out
 }
@@ -32,7 +37,7 @@ function hermesInteractiveEnv(env: Record<string, string | undefined>, systemPro
 
 export const hermesHarness: HarnessAdapter = {
 	name: 'hermes',
-	// Hermes is provider-agnostic; null agent.model lets its active profile choose.
+	// Hermes is provider-agnostic; a null model lets its active profile choose.
 	defaultModel: '',
 
 	async spawnPrint(args: HarnessSpawnPrintArgs): Promise<HarnessSpawnHandle> {
@@ -82,9 +87,21 @@ if (import.meta.vitest) {
 			expect(hermesPrintArgs(args)).toContainEqual('provider/model')
 		})
 
-		test('interactive args seed an initial prompt and omit a null model', () => {
-			const args = { model: null, systemPrompt: 'system', cwd: '/tmp/x', initialPrompt: 'do thing' } satisfies HarnessSpawnInteractiveArgs
+		test('interactive args seed an initial prompt and omit a null model/profile', () => {
+			const args = { model: null, profile: null, systemPrompt: 'system', cwd: '/tmp/x', initialPrompt: 'do thing' } satisfies HarnessSpawnInteractiveArgs
 			expect(hermesInteractiveArgs(args)).toEqual(['chat', '--cli', '-q', 'do thing'])
+		})
+
+		test.each([
+			['interactive', hermesInteractiveArgs({ model: null, profile: 'named profile', systemPrompt: 'system', cwd: '/tmp/x' })],
+			['print', hermesPrintArgs({ model: null, profile: 'named profile', prompt: 'do thing', cwd: '/tmp/x', logStream: process.stdout })],
+		])('places a named profile before chat in %s argv as a literal value', (_mode, argv) => {
+			expect(argv.slice(0, 3)).toEqual(['--profile', 'named profile', 'chat'])
+		})
+
+		test('keeps a Hermes model separate from other harness settings', () => {
+			const argv = hermesInteractiveArgs({ model: 'a model with spaces', profile: null, systemPrompt: 'system', cwd: '/tmp/x' })
+			expect(argv).toEqual(['chat', '--cli', '--model', 'a model with spaces'])
 		})
 
 		test('interactive environment adds only the ephemeral system prompt', () => {

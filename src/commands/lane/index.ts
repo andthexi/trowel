@@ -2,7 +2,7 @@ import { mkdir, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 
 import type { Config } from '../../config'
-import { getHarness } from '../../harnesses/registry.ts'
+import { getConfiguredHarness } from '../../harnesses/registry.ts'
 import { loadPrompt } from '../../prompts/load.ts'
 import type { DeleteBranchPolicy } from '../../storages/types.ts'
 import { createRepoGit, type GitOps } from '../../utils/git-ops.ts'
@@ -35,27 +35,21 @@ type LaneRuntime = {
 	confirm: (msg: string) => Promise<boolean>
 	stdout: (s: string) => void
 	now: () => Date
-	runInteractive: (args: { cwd: string; promptText: string; initialPrompt?: string; harnessKind: string }) => Promise<void>
+	runInteractive: (args: { cwd: string; promptText: string; initialPrompt?: string }) => Promise<void>
 	copyToWorktree: (worktreePath: string) => Promise<void>
-	assertHarnessInstalled: (harnessKind: string) => Promise<void>
+	assertHarnessInstalled: () => Promise<void>
 }
 
-type LaneStartOpts = { harness?: string }
-type LaneContinueOpts = { harness?: string }
-
-type StartedLane = { lane: Lane; harnessKind: string }
-
-async function runLaneStart(title: string, opts: LaneStartOpts, rt: LaneRuntime): Promise<void> {
+async function runLaneStart(title: string, rt: LaneRuntime): Promise<void> {
 	const trimmedTitle = title.trim()
 	if (!trimmedTitle) throw new Error('lane title is required')
-	const harnessKind = opts.harness ?? rt.config.agent.harness
-	await rt.assertHarnessInstalled(harnessKind)
-	const started = await withMutationLock(rt.projectRoot, () => createLane(trimmedTitle, harnessKind, rt))
+	await rt.assertHarnessInstalled()
+	const lane = await withMutationLock(rt.projectRoot, () => createLane(trimmedTitle, rt))
 	const promptText = await loadPrompt('lane')
-	await rt.runInteractive({ cwd: started.lane.worktreePath, promptText, initialPrompt: trimmedTitle, harnessKind: started.harnessKind })
+	await rt.runInteractive({ cwd: lane.worktreePath, promptText, initialPrompt: trimmedTitle })
 }
 
-async function createLane(title: string, harnessKind: string, rt: LaneRuntime): Promise<StartedLane> {
+async function createLane(title: string, rt: LaneRuntime): Promise<Lane> {
 	const targetBranch = await laneTargetBranch(rt)
 	await confirmCleanOrContinueInvocationWorktree(rt)
 	const lane = await newLaneRecord(title, targetBranch, rt)
@@ -65,7 +59,7 @@ async function createLane(title: string, harnessKind: string, rt: LaneRuntime): 
 	await rt.copyToWorktree(lane.worktreePath)
 	await writeLane(rt.projectRoot, lane)
 	printStartedLane(lane, rt)
-	return { lane, harnessKind }
+	return lane
 }
 
 async function laneTargetBranch(rt: LaneRuntime): Promise<string> {
@@ -125,15 +119,14 @@ function printStartedLane(lane: Lane, rt: LaneRuntime): void {
 	rt.stdout(`Worktree: ${lane.worktreePath}\n\n`)
 }
 
-async function runLaneContinue(id: string, opts: LaneContinueOpts, rt: LaneRuntime): Promise<void> {
+async function runLaneContinue(id: string, rt: LaneRuntime): Promise<void> {
 	const lane = await requireExistingLane(rt.projectRoot, id)
 	if (lane.closedAt !== null) throw new Error(`Lane ${id} is closed`)
-	const harnessKind = opts.harness ?? rt.config.agent.harness
-	await rt.assertHarnessInstalled(harnessKind)
+	await rt.assertHarnessInstalled()
 	await requireLocalBranch(lane.branch, rt.repoGit, `Lane ${id} branch '${lane.branch}' is missing`)
 	await requireRegisteredWorktree(lane, rt.repoGit)
 	const promptText = await loadPrompt('lane')
-	await rt.runInteractive({ cwd: lane.worktreePath, promptText, harnessKind })
+	await rt.runInteractive({ cwd: lane.worktreePath, promptText })
 }
 
 async function runLaneList(rt: LaneRuntime): Promise<void> {
@@ -444,6 +437,7 @@ function pathsEqual(a: string, b: string): boolean {
 async function buildLaneRuntime(commandName: string): Promise<LaneRuntime> {
 	const base = await loadCommandBase(commandName)
 	const { confirm } = await import('@inquirer/prompts')
+	const harness = getConfiguredHarness(base.config)
 	return {
 		projectRoot: base.projectRoot,
 		invocationCwd: process.cwd(),
@@ -454,31 +448,27 @@ async function buildLaneRuntime(commandName: string): Promise<LaneRuntime> {
 		confirm: (message) => confirm({ message, default: false }),
 		stdout: (s) => process.stdout.write(s),
 		now: () => new Date(),
-		runInteractive: async ({ cwd, promptText, initialPrompt, harnessKind }) => {
-			const harness = getHarness(harnessKind)
-			const { waitForExit } = await harness.spawnInteractive({ model: base.config.agent.model, systemPrompt: promptText, cwd, initialPrompt })
+		runInteractive: async ({ cwd, promptText, initialPrompt }) => {
+			const { waitForExit } = await harness.spawnInteractive({ systemPrompt: promptText, cwd, initialPrompt })
 			const code = await waitForExit
 			if (code !== 0) throw new Error(`${harness.name} exited with code ${code}`)
 		},
 		copyToWorktree: async (worktreePath) => copyWorktreeEntries(base.projectRoot, worktreePath, base.config.turn.copyToWorktree, (s) => process.stdout.write(s)),
-		assertHarnessInstalled: assertHarnessInstalled,
+		assertHarnessInstalled: async () => {
+			const version = await harness.detectVersion()
+			if (!version.installed) throw new Error(`${harness.name} CLI not found on PATH (required for trowel lane with harness.type=${harness.name})`)
+		},
 	}
 }
 
-async function assertHarnessInstalled(harnessKind: string): Promise<void> {
-	const harness = getHarness(harnessKind)
-	const version = await harness.detectVersion()
-	if (!version.installed) throw new Error(`${harness.name} CLI not found on PATH (required for trowel lane with agent.harness=${harness.name})`)
-}
-
-export async function laneStart(title: string, opts: LaneStartOpts): Promise<void> {
+export async function laneStart(title: string): Promise<void> {
 	const rt = await buildLaneRuntime('lane start')
-	await exitOnCommandError('lane start', () => runLaneStart(title, opts, rt))
+	await exitOnCommandError('lane start', () => runLaneStart(title, rt))
 }
 
-export async function laneContinue(id: string, opts: LaneContinueOpts): Promise<void> {
+export async function laneContinue(id: string): Promise<void> {
 	const rt = await buildLaneRuntime('lane continue')
-	await exitOnCommandError('lane continue', () => runLaneContinue(id, opts, rt))
+	await exitOnCommandError('lane continue', () => runLaneContinue(id, rt))
 }
 
 export async function laneClose(id: string): Promise<void> {
@@ -498,9 +488,9 @@ if (import.meta.vitest) {
 	const { defaultConfig } = await import('../../config')
 	const { noopGitOps } = await import('../../test-utils/git-ops-fixtures.ts')
 
-	function makeRt(overrides: Partial<LaneRuntime> = {}): { rt: LaneRuntime; out: string[]; interactiveCalls: Array<{ cwd: string; initialPrompt?: string; harnessKind: string }> } {
+	function makeRt(overrides: Partial<LaneRuntime> = {}): { rt: LaneRuntime; out: string[]; interactiveCalls: Array<{ cwd: string; initialPrompt?: string }> } {
 		const out: string[] = []
-		const interactiveCalls: Array<{ cwd: string; initialPrompt?: string; harnessKind: string }> = []
+		const interactiveCalls: Array<{ cwd: string; initialPrompt?: string }> = []
 		const defaults: LaneRuntime = {
 			projectRoot: '',
 			invocationCwd: '',
@@ -511,7 +501,7 @@ if (import.meta.vitest) {
 			confirm: async () => true,
 			stdout: (s) => out.push(s),
 			now: () => new Date('2026-01-01T00:00:00.000Z'),
-			runInteractive: async (args) => { interactiveCalls.push({ cwd: args.cwd, initialPrompt: args.initialPrompt, harnessKind: args.harnessKind }) },
+			runInteractive: async (args) => { interactiveCalls.push({ cwd: args.cwd, initialPrompt: args.initialPrompt }) },
 			copyToWorktree: async () => undefined,
 			assertHarnessInstalled: async () => undefined,
 		}
@@ -550,11 +540,11 @@ if (import.meta.vitest) {
 			const { git, added } = startGit()
 			const { rt, interactiveCalls } = makeRt({ projectRoot: root, cwdGit: git, repoGit: git })
 
-			await runLaneStart('Add cache invalidation', {}, rt)
+			await runLaneStart('Add cache invalidation', rt)
 
 			expect(added()).toEqual({ worktreePath: laneWorktreePath(root, '1'), branch: 'lane-1-add-cache-invalidation', baseBranch: 'main' })
 			expect(await readLane(root, '1')).toMatchObject({ id: '1', title: 'Add cache invalidation', branch: 'lane-1-add-cache-invalidation', targetBranch: 'main' })
-			expect(interactiveCalls).toEqual([{ cwd: laneWorktreePath(root, '1'), initialPrompt: 'Add cache invalidation', harnessKind: defaultConfig.agent.harness }])
+			expect(interactiveCalls).toEqual([{ cwd: laneWorktreePath(root, '1'), initialPrompt: 'Add cache invalidation' }])
 		})
 
 		test('dirty invocation worktree can continue after confirmation', async () => {
@@ -573,7 +563,7 @@ if (import.meta.vitest) {
 				},
 			})
 
-			await runLaneStart('Add cache invalidation', {}, rt)
+			await runLaneStart('Add cache invalidation', rt)
 
 			expect(out.join('')).toContain('Dirty working tree')
 			expect(out.join('')).toContain('M README.md')
@@ -593,7 +583,7 @@ if (import.meta.vitest) {
 				confirm: async () => false,
 			})
 
-			await expect(runLaneStart('Add cache invalidation', {}, rt)).rejects.toThrow(/working tree is dirty/)
+			await expect(runLaneStart('Add cache invalidation', rt)).rejects.toThrow(/working tree is dirty/)
 
 			expect(added()).toBeNull()
 		})
@@ -617,9 +607,9 @@ if (import.meta.vitest) {
 			})
 			const { rt, interactiveCalls } = makeRt({ projectRoot: root, repoGit: git })
 
-			await runLaneContinue('1', {}, rt)
+			await runLaneContinue('1', rt)
 
-			expect(interactiveCalls).toEqual([{ cwd: lane.worktreePath, initialPrompt: undefined, harnessKind: defaultConfig.agent.harness }])
+			expect(interactiveCalls).toEqual([{ cwd: lane.worktreePath, initialPrompt: undefined }])
 		})
 
 		function testLane() {

@@ -11,15 +11,15 @@ vi.mock('./runtime', async (importOriginal) => ({
 
 afterEach(() => vi.restoreAllMocks())
 
-test.each(['file', 'issue', undefined])('command builds selected storage %s without a harness runtime', async (storage) => {
+test.each(['file', 'issue'])('command builds config-selected storage %s without a harness runtime', async (storage) => {
 	const { changeCreate } = await import('./change-create')
 	const { rt, calls } = makeFakes({ startChangeOut: null })
-	const base = { ...rt, config: { storage: 'issue' } }
+	const base = { ...rt, config: { storage } }
 	mocks.load.mockResolvedValue(base)
 	mocks.storage.mockReturnValue(rt.storage)
 	vi.spyOn(process.stdout, 'write').mockReturnValue(true)
-	await changeCreate('{"outcome":"create-change","change":{"title":"entry","body":"body"},"slices":[]}', { storage })
+	await changeCreate('{"outcome":"create-change","change":{"title":"entry","body":"body"},"slices":[]}')
 	expect(mocks.load).toHaveBeenCalledWith('change create')
-	expect(mocks.storage).toHaveBeenLastCalledWith(base, storage ?? 'issue')
+	expect(mocks.storage).toHaveBeenLastCalledWith(base)
 	expect(calls.createChange).toEqual([{ title: 'entry', body: 'body' }])
 })

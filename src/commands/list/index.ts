@@ -11,10 +11,10 @@ import { buildStorage, loadCommandBase } from '../runtime.ts'
 type ListRuntime = { storage: Storage; pr: boolean; gh: ReturnType<typeof createGh>; git: ReadOnlyGitFacts; needsRevisionLabel?: string }
 type ChangeListRow = Change & { state: ChangeState; slices: ClassifiedSlice[] }
 
-export async function list(opts: { storage?: string } = {}): Promise<void> {
+export async function list(): Promise<void> {
 	const base = await loadCommandBase('change list')
 	const git = branchStableGitOps(base.git)
-	const storage = buildStorage({ ...base, git }, opts.storage ?? base.config.storage)
+	const storage = buildStorage({ ...base, git })
 	const rows = await listChangeRows({ storage, pr: base.config.ship.pr, gh: base.gh, git: branchStableGitFacts(git), needsRevisionLabel: base.config.labels.needsRevision })
 	for (const row of rows) process.stdout.write(`${formatChangeRow(row)}\n`)
 }

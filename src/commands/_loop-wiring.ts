@@ -4,7 +4,7 @@ import path from 'node:path'
 
 import type { Config } from '../config'
 import { buildStorage, loadCommandBase } from './runtime.ts'
-import { getHarness, type HarnessKind } from '../harnesses/registry.ts'
+import { getConfiguredHarness } from '../harnesses/registry.ts'
 import { loadPrompt, type Role } from '../prompts/load.ts'
 import type { Change, Storage } from '../storages/types.ts'
 import { createGh } from '../utils/gh-ops.ts'
@@ -25,13 +25,12 @@ type LoopWiring = {
 	runProjectLoop: (opts?: { loop?: boolean }) => Promise<void>
 }
 
-export async function buildLoopWiring(opts: { storage?: string; harness?: HarnessKind }): Promise<LoopWiring> {
+export async function buildLoopWiring(): Promise<LoopWiring> {
 	const base = await loadCommandBase('change work')
 	const { config, projectRoot, git, gh } = base
-	const harnessKind = opts.harness ?? config.agent.harness
-	const harness = getHarness(harnessKind)
+	const harness = getConfiguredHarness(config)
 	const log = (m: string) => process.stdout.write(`${new Date().toISOString()} ${m}\n`)
-	const storage = buildStorage(base, opts.storage ?? config.storage)
+	const storage = buildStorage(base)
 
 	await ensureTrowelDir(projectRoot)
 
@@ -59,7 +58,6 @@ export async function buildLoopWiring(opts: { storage?: string; harness?: Harnes
 		const baseHead = await gitStdoutOr(worktree.worktreePath, ['rev-parse', 'HEAD'], '')
 		const branchHeadBefore = await gitStdoutOr(worktree.worktreePath, ['rev-parse', branch], baseHead)
 		const { waitForExit } = await harness.spawnPrint({
-			model: config.agent.model,
 			prompt: rendered,
 			cwd: worktree.worktreePath,
 			logStream,

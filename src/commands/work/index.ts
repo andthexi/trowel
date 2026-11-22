@@ -1,4 +1,3 @@
-import type { HarnessKind } from '../../harnesses/registry.ts'
 import type { Storage } from '../../storages/types.ts'
 import type { LoopEntity } from '../../work/entity-loop.ts'
 import { buildLoopWiring } from '../_loop-wiring.ts'
@@ -23,9 +22,9 @@ async function runProjectWork(rt: ProjectWorkRuntime, opts: { loop?: boolean } =
 	await rt.runProject({ loop: opts.loop })
 }
 
-export async function changeWork(id: string | undefined, opts: { storage?: string; harness?: HarnessKind; loop?: boolean }): Promise<void> {
+export async function changeWork(id: string | undefined, opts: { loop?: boolean }): Promise<void> {
 	try {
-		const wiring = await buildLoopWiring(opts)
+		const wiring = await buildLoopWiring()
 		if (id) {
 			await runWork(id, {
 				storage: wiring.storage,

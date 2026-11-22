@@ -12,8 +12,9 @@ import { resolveProjectRoot } from '../utils/project.ts'
 type InitPrompts = {
 	storage: (current: string) => Promise<string>
 	changesDir: (current: string) => Promise<string>
-	agentHarness: (current: string) => Promise<string>
-	agentModel: (current: string) => Promise<string>
+	harnessType: (current: string) => Promise<string>
+	harnessModel: (current: string) => Promise<string>
+	hermesProfile: (current: string) => Promise<string>
 	shipPr: (current: boolean) => Promise<boolean>
 	audit: (current: boolean) => Promise<boolean>
 	confirm: (msg: string) => Promise<boolean>
@@ -83,7 +84,7 @@ async function buildInitConfig(opts: RunInitOptions, existing: PartialConfig | n
 	const storageAnswer = await opts.prompts.storage(currentStorage(existing))
 	const merged = baseInitConfig(existing, storageAnswer)
 	if (storageAnswer === 'file') await addFileStorageConfig(opts, existing, merged)
-	await addAgentConfig(opts, existing, merged)
+	await addHarnessConfig(opts, existing, merged)
 	await addShipConfig(opts, existing, merged)
 	await addWorkConfig(opts, existing, merged)
 	return merged
@@ -111,24 +112,34 @@ function currentChangesDir(existing: PartialConfig | null): string {
 	return valueOrDefault(docsConfig(existing).changesDir, defaultConfig.docs.changesDir)
 }
 
-async function addAgentConfig(opts: RunInitOptions, existing: PartialConfig | null, merged: Record<string, unknown>): Promise<void> {
-	const harnessAnswer = await opts.prompts.agentHarness(currentHarness(existing))
+async function addHarnessConfig(opts: RunInitOptions, existing: PartialConfig | null, merged: Record<string, unknown>): Promise<void> {
+	const harnessAnswer = await opts.prompts.harnessType(currentHarness(existing))
 	if (!harnessFactories[harnessAnswer as keyof typeof harnessFactories]) throw new Error(`unknown harness '${harnessAnswer}'`)
-	const modelAnswer = await opts.prompts.agentModel(modelDefaultForHarness(existing, harnessAnswer))
-	merged.agent = { ...agentConfig(existing), harness: harnessAnswer, model: modelAnswer.trim() || null }
+	const harnessKey = harnessAnswer as keyof typeof harnessFactories
+	const selectedBlock = harnessOptions(existing, harnessKey)
+	const modelAnswer = await opts.prompts.harnessModel(modelDefaultForHarness(existing, harnessKey))
+	const updatedBlock: Record<string, unknown> = { ...selectedBlock, model: modelAnswer.trim() || null }
+	if (harnessKey === 'hermes') {
+		const profileAnswer = await opts.prompts.hermesProfile(selectedBlock.profile ?? '')
+		updatedBlock.profile = profileAnswer.trim() || null
+	}
+	merged.harness = { ...harnessConfig(existing), type: harnessKey, [harnessKey]: updatedBlock }
 }
 
-function agentConfig(existing: PartialConfig | null): Partial<NonNullable<PartialConfig['agent']>> {
-	return existing?.agent ?? {}
+function harnessConfig(existing: PartialConfig | null): Partial<NonNullable<PartialConfig['harness']>> {
+	return existing?.harness ?? {}
 }
 
 function currentHarness(existing: PartialConfig | null): string {
-	return valueOrDefault(agentConfig(existing).harness, defaultConfig.agent.harness)
+	return valueOrDefault(harnessConfig(existing).type, defaultConfig.harness.type)
 }
 
-function modelDefaultForHarness(existing: PartialConfig | null, harnessAnswer: string): string {
-	if (currentHarness(existing) !== harnessAnswer) return ''
-	return agentConfig(existing).model ?? ''
+function harnessOptions(existing: PartialConfig | null, kind: keyof typeof harnessFactories): Record<string, string | null | undefined> {
+	return (harnessConfig(existing)[kind] ?? {}) as Record<string, string | null | undefined>
+}
+
+function modelDefaultForHarness(existing: PartialConfig | null, harnessAnswer: keyof typeof harnessFactories): string {
+	return harnessOptions(existing, harnessAnswer).model ?? ''
 }
 
 async function addShipConfig(opts: RunInitOptions, existing: PartialConfig | null, merged: Record<string, unknown>): Promise<void> {
@@ -196,15 +207,20 @@ export async function init(layerArg: string): Promise<void> {
 				default: current,
 				validate: validateChangesDir,
 			}),
-		agentHarness: (current) =>
+		harnessType: (current) =>
 			select({
-				message: 'Agent harness',
+				message: 'Harness type',
 				choices: harnessChoices,
 				default: current,
 			}),
-		agentModel: (current) =>
+		harnessModel: (current) =>
 			input({
-				message: 'Agent model override (leave blank to use the harness-configured model)',
+				message: 'Harness model override (leave blank to use the harness-configured model)',
+				default: current,
+			}),
+		hermesProfile: (current) =>
+			input({
+				message: 'Hermes profile (leave blank to use the active profile)',
 				default: current,
 			}),
 		shipPr: (current) =>
@@ -260,8 +276,9 @@ if (import.meta.vitest) {
 		return {
 			storage: async () => storage,
 			changesDir: async (current) => current,
-			agentHarness: async (current) => current,
-			agentModel: async (current) => current,
+			harnessType: async (current) => current,
+			harnessModel: async (current) => current,
+			hermesProfile: async (current) => current,
 			shipPr: async (current) => current,
 			audit: async (current) => current,
 			confirm: async () => confirm,
@@ -281,20 +298,20 @@ if (import.meta.vitest) {
 		return fixedPrompts('issue', true, { shipPr: async () => true, audit: async () => false, ...overrides })
 	}
 
-	async function modelDefaultForExistingAgent(
+	async function modelDefaultForExistingHarness(
 		f: Fixture,
-		agent: Record<string, string>,
-		harness = 'claude',
+		harness: Record<string, unknown>,
+		selected: 'claude' | 'codex' | 'pi' | 'hermes' = 'claude',
 	): Promise<string | undefined> {
 		const configPath = path.join(f.project, '.trowel', 'config.json')
 		await mk(path.dirname(configPath), { recursive: true })
-		await write(configPath, JSON.stringify({ agent }), 'utf8')
+		await write(configPath, JSON.stringify({ harness }), 'utf8')
 		let seenModelDefault: string | undefined
 		await runProjectInit(
 			f,
 			promptsForFile({
-				agentHarness: async () => harness,
-				agentModel: async (current) => {
+				harnessType: async () => selected,
+				harnessModel: async (current) => {
 					seenModelDefault = current
 					return current
 				},
@@ -340,7 +357,7 @@ if (import.meta.vitest) {
 				$schema: './schema.json',
 				storage: 'file',
 				docs: { changesDir: 'docs/changes' },
-				agent: { harness: 'claude', model: null },
+				harness: { type: 'claude', claude: { model: null } },
 				ship: { pr: true },
 				work: { audit: false },
 			})
@@ -467,7 +484,7 @@ if (import.meta.vitest) {
 		})
 	})
 
-	describe('init: agent.model prompt', () => {
+	describe('init: harness model prompt', () => {
 		let f: Fixture
 		beforeEach(async () => {
 			f = await setup()
@@ -476,12 +493,12 @@ if (import.meta.vitest) {
 			await teardown(f)
 		})
 
-		test('prompts for agent.model and writes the answer into the sparse file', async () => {
+		test('prompts for the selected harness model and writes it into that block', async () => {
 			let modelDefault = ''
 			await runProjectInit(
 				f,
 				promptsForFile({
-					agentModel: async (current) => {
+					harnessModel: async (current) => {
 						modelDefault = current
 						return 'claude-sonnet-4-6'
 					},
@@ -489,17 +506,17 @@ if (import.meta.vitest) {
 			)
 			expect(modelDefault).toBe('')
 			const written = JSON.parse(await read(path.join(f.project, '.trowel', 'config.json'), 'utf8'))
-			expect(written).toMatchObject({ agent: { model: 'claude-sonnet-4-6' } })
+			expect(written).toMatchObject({ harness: { claude: { model: 'claude-sonnet-4-6' } } })
 		})
 
-		test('writes a blank agent.model answer as null', async () => {
-			await runProjectInit(f, promptsForFile({ agentModel: async () => '' }))
+		test('writes a blank harness model answer as null', async () => {
+			await runProjectInit(f, promptsForFile({ harnessModel: async () => '' }))
 			const written = JSON.parse(await read(path.join(f.project, '.trowel', 'config.json'), 'utf8'))
-			expect(written.agent.model).toBeNull()
+			expect(written.harness.claude.model).toBeNull()
 		})
 	})
 
-	describe('init: agent.harness prompt', () => {
+	describe('init: harness selection and inactive option preservation', () => {
 		let f: Fixture
 		beforeEach(async () => {
 			f = await setup()
@@ -508,50 +525,69 @@ if (import.meta.vitest) {
 			await teardown(f)
 		})
 
-		test('fresh project → harness default is "claude" and gets written', async () => {
+		test('fresh project defaults to Claude and does not prompt for a Hermes profile', async () => {
 			let seenHarnessDefault: string | undefined
+			let profileCalls = 0
 			await runProjectInit(
 				f,
 				promptsForFile({
-					agentHarness: async (current) => {
+					harnessType: async (current) => {
 						seenHarnessDefault = current
 						return current
 					},
+					hermesProfile: async () => { profileCalls++; return 'unused' },
 				}),
 			)
 			expect(seenHarnessDefault).toBe('claude')
+			expect(profileCalls).toBe(0)
 			const written = JSON.parse(await read(path.join(f.project, '.trowel', 'config.json'), 'utf8'))
-			expect(written.agent.harness).toBe('claude')
+			expect(written.harness.type).toBe('claude')
 		})
 
-		test('switching harness resets the model override to blank', async () => {
+		test('switching harness uses its saved model and preserves inactive blocks', async () => {
 			const configPath = path.join(f.project, '.trowel', 'config.json')
 			await mk(path.dirname(configPath), { recursive: true })
-			await write(configPath, JSON.stringify({ agent: { harness: 'claude', model: 'claude-opus-4-6' } }), 'utf8')
+			await write(configPath, JSON.stringify({ harness: { type: 'claude', claude: { model: 'claude-opus-4-6' }, pi: { model: 'pi-model' } } }), 'utf8')
 
 			let seenModelDefault: string | undefined
 			await runProjectInit(
 				f,
 				promptsForFile({
-					agentHarness: async () => 'pi',
-					agentModel: async (current) => {
+					harnessType: async () => 'pi',
+					harnessModel: async (current) => {
 						seenModelDefault = current
 						return current
-					},
+						},
 				}),
 			)
-			expect(seenModelDefault).toBe('')
+			expect(seenModelDefault).toBe('pi-model')
+			const written = JSON.parse(await read(configPath, 'utf8'))
+			expect(written.harness).toMatchObject({ type: 'pi', claude: { model: 'claude-opus-4-6' }, pi: { model: 'pi-model' } })
 		})
 
-		test('keeping the same harness preserves the existing model as the prompt default', async () => {
-			const seenModelDefault = await modelDefaultForExistingAgent(f, { harness: 'claude', model: 'claude-sonnet-4-6' })
-			expect(seenModelDefault).toBe('claude-sonnet-4-6')
+		test('uses the selected block default even when it differs from current type', async () => {
+			const seenModelDefault = await modelDefaultForExistingHarness(f, {
+				type: 'claude', claude: { model: 'claude-model' }, codex: { model: 'codex-model' },
+			}, 'codex')
+			expect(seenModelDefault).toBe('codex-model')
 		})
 
-		test('legacy config with bare agent.model and no agent.harness → treated as claude (model preserved)', async () => {
-			const seenModelDefault = await modelDefaultForExistingAgent(f, { model: 'claude-sonnet-4-6' })
-			expect(seenModelDefault).toBe('claude-sonnet-4-6')
+		test('prompts for Hermes profile only when selected and writes blank as null', async () => {
+			const configPath = path.join(f.project, '.trowel', 'config.json')
+			await mk(path.dirname(configPath), { recursive: true })
+			await write(configPath, JSON.stringify({ harness: { type: 'pi', pi: { model: 'pi-model' }, hermes: { model: 'hermes-model', profile: 'work' } } }), 'utf8')
+			let profileDefault = ''
+			let profileCalls = 0
+			await runProjectInit(f, promptsForFile({
+				harnessType: async () => 'hermes',
+				hermesProfile: async (current) => { profileCalls++; profileDefault = current; return '   ' },
+			}))
+			expect(profileCalls).toBe(1)
+			expect(profileDefault).toBe('work')
+			const written = JSON.parse(await read(configPath, 'utf8'))
+			expect(written.harness).toMatchObject({ type: 'hermes', pi: { model: 'pi-model' }, hermes: { model: 'hermes-model', profile: null } })
 		})
+
 	})
 
 	describe('init: ship.pr and work.audit prompts', () => {
@@ -613,14 +649,14 @@ if (import.meta.vitest) {
 		test('preserves hand-edited keys not covered by the wizard', async () => {
 			const configPath = path.join(f.project, '.trowel', 'config.json')
 			await mk(path.dirname(configPath), { recursive: true })
-			await write(configPath, JSON.stringify({ agent: { model: 'sonnet' } }), 'utf8')
+			await write(configPath, JSON.stringify({ harness: { claude: { model: 'sonnet' } } }), 'utf8')
 
 			await runProjectInit(f, fixedPrompts('issue', true))
 
 			const merged = JSON.parse(await read(configPath, 'utf8'))
 			expect(merged).toMatchObject({
 				storage: 'issue',
-				agent: { model: 'sonnet' },
+				harness: { claude: { model: 'sonnet' } },
 			})
 		})
 

@@ -49,9 +49,9 @@ test.each(['positional', 'stdin'])('real CLI creates file records via %s without
 		const home = path.join(f.root, 'home')
 		await mkdir(home)
 		await mkdir(path.join(f.projectRoot, '.trowel'))
-		await writeFile(path.join(f.projectRoot, '.trowel/config.json'), JSON.stringify({ storage: 'issue', docs: { changesDir: 'changes' }, agent: { harness: 'hermes' } }))
+		await writeFile(path.join(f.projectRoot, '.trowel/config.json'), JSON.stringify({ storage: 'file', docs: { changesDir: 'changes' }, harness: { type: 'hermes', hermes: { model: null, profile: 'work' } } }))
 		const cli = path.resolve(import.meta.dirname, '../main.ts')
-		const result = spawnSync(process.execPath, ['--import', import.meta.resolve('tsx'), cli, 'change', 'create', '--storage', 'file', ...(channel === 'positional' ? [raw] : [])], {
+		const result = spawnSync(process.execPath, ['--import', import.meta.resolve('tsx'), cli, 'change', 'create', ...(channel === 'positional' ? [raw] : [])], {
 			cwd: f.projectRoot, env: { ...process.env, HOME: home }, input: channel === 'stdin' ? raw : '', encoding: 'utf8', timeout: 10_000,
 		})
 		expect(result.status, result.stderr).toBe(0)

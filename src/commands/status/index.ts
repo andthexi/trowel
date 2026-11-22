@@ -28,7 +28,7 @@ type BuiltStatusStorage = {
 	needsRevisionLabel?: string
 }
 type StatusCommandDeps = {
-	buildStatusStorage?: (opts: { storage?: string }) => Promise<BuiltStatusStorage>
+	buildStatusStorage?: () => Promise<BuiltStatusStorage>
 	stdout?: (s: string) => void
 }
 
@@ -47,15 +47,12 @@ async function runStatus(changeId: string, rt: StatusRuntime): Promise<void> {
 	writeStatusText(rt.stdout, renderStatus({ ...change, state, closeOutPr: facts.closeOutPr }, slices))
 }
 
-async function buildStatusStorage(opts: {
-	storage?: string
-}): Promise<{ storage: Storage; projectRoot: string; gh: GhOps; git: ReadOnlyGitFacts; pr: boolean; needsRevisionLabel?: string }> {
+async function buildStatusStorage(): Promise<{ storage: Storage; projectRoot: string; gh: GhOps; git: ReadOnlyGitFacts; pr: boolean; needsRevisionLabel?: string }> {
 	const { config, projectRoot } = await loadConfig()
 	if (!projectRoot) {
 		process.stderr.write('trowel status: no project root found\n')
 		process.exit(1)
 	}
-	const storage = opts.storage ?? config.storage
 	const gh = createGh()
 	const git = branchStableGitOps(createRepoGit(projectRoot))
 	const storageDeps: StorageDeps = {
@@ -65,7 +62,7 @@ async function buildStatusStorage(opts: {
 		labels: config.labels,
 	}
 	return {
-		storage: getStorage(storage, storageDeps),
+		storage: getStorage(config.storage, storageDeps),
 		projectRoot,
 		gh,
 		git: branchStableGitFacts(git),
@@ -94,8 +91,8 @@ async function exitOnStatusError(fn: () => Promise<void>): Promise<void> {
 	}
 }
 
-export async function statusChange(changeId: string, opts: { storage?: string }, deps: StatusCommandDeps = {}): Promise<void> {
-	const { storage, gh, git, pr, needsRevisionLabel } = await (deps.buildStatusStorage ?? buildStatusStorage)(opts)
+export async function statusChange(changeId: string, deps: StatusCommandDeps = {}): Promise<void> {
+	const { storage, gh, git, pr, needsRevisionLabel } = await (deps.buildStatusStorage ?? buildStatusStorage)()
 	await exitOnStatusError(() => runStatus(changeId, statusRuntime(storage, gh, git, pr, deps.stdout, needsRevisionLabel)))
 }
 
@@ -258,7 +255,6 @@ if (import.meta.vitest) {
 			await expectCompletesWhileMutationLockHeld(async (projectRoot) => {
 				await statusChange(
 					change.id,
-					{},
 					{
 						buildStatusStorage: async () => ({ storage, projectRoot, gh, git: unmergedGit(), pr: false }),
 						stdout: (s) => (buf += s),
@@ -277,7 +273,6 @@ if (import.meta.vitest) {
 
 			await statusChange(
 				change.id,
-				{},
 				{
 					buildStatusStorage: async () => ({
 						storage,
@@ -309,7 +304,6 @@ if (import.meta.vitest) {
 
 			await statusChange(
 				change.id,
-				{},
 				{
 					buildStatusStorage: async () => ({ storage, projectRoot: process.cwd(), gh, git: unmergedGit(), pr: false }),
 					stdout: (s) => (buf += s),

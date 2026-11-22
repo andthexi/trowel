@@ -14,13 +14,13 @@ export async function runChangeCreate(rt: ChangeCreationRuntime, raw: string): P
 	}
 }
 
-export async function changeCreate(raw: string, opts: { storage?: string }): Promise<void> {
+export async function changeCreate(raw: string): Promise<void> {
 	await exitOnCommandError('change create', async () => {
 		const base = await loadCommandBase('change create')
 		await runChangeCreate({
 			projectRoot: base.projectRoot,
 			git: base.git,
-			storage: buildStorage(base, opts.storage ?? base.config.storage),
+			storage: buildStorage(base),
 			stdout: (s) => process.stdout.write(s),
 		}, raw)
 	})

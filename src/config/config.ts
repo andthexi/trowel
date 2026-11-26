@@ -4,6 +4,8 @@ import path from 'node:path'
 
 import { differ } from 'valleyed'
 
+import { validateJson } from '../utils/parse-json.ts'
+import { resolveProjectRoot } from '../utils/project.ts'
 import {
 	assertSupportedHarnessConfigKeys,
 	defaultConfig,
@@ -11,8 +13,6 @@ import {
 	type Config,
 	type PartialConfig,
 } from './schema.ts'
-import { validateJson } from '../utils/parse-json.ts'
-import { resolveProjectRoot } from '../utils/project.ts'
 
 const CONFIG_LAYER_ORDER = ['global', 'project'] as const
 
@@ -35,14 +35,14 @@ export async function loadPartialConfig(filePath: string): Promise<PartialConfig
 	const raw = await readFile(filePath, 'utf8').catch((error) => {
 		const code = (error as any).code
 		if (code === 'ENOENT') return null
-		throw new Error(`Failed to read or parse ${filePath}: ${(error as Error).message}`)
+		throw new Error(`Failed to read or parse ${filePath}: ${(error as Error).message}`, { cause: error })
 	})
 	if (raw === null) return null
 	try {
 		assertSupportedHarnessConfigKeys(JSON.parse(raw) as unknown)
 	} catch (error) {
 		if (error instanceof SyntaxError) return validateJson(partialConfigPipe, raw, `Invalid config at ${filePath}`)
-		throw new Error(`Invalid config at ${filePath}:\n  · ${(error as Error).message}`)
+		throw new Error(`Invalid config at ${filePath}:\n  · ${(error as Error).message}`, { cause: error })
 	}
 	return validateJson(partialConfigPipe, raw, `Invalid config at ${filePath}`)
 }
@@ -67,7 +67,8 @@ async function applyConfigLayer(
 	if (!layerPath) return
 	const content = await loadPartialConfig(layerPath)
 	if (!content) return
-	state.config = differ.merge(state.config, content)
+	// The validated partial config overlays the complete defaults; merge returns unknown.
+	state.config = differ.merge(state.config, content) as Config
 	state.loaded.push({ layer, path: layerPath, content })
 }
 

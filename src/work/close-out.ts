@@ -1,8 +1,8 @@
-import { requireMergeConflictPreflight, type ConfirmMergeConflict } from './merge-conflict-preflight.ts'
-import { MERGE_CHANGE_WORKTREE, mergeBranchIntoDestinationWithWorktree } from './merge-worktree.ts'
 import type { DeleteBranchPolicy, Storage } from '../storages/types.ts'
 import type { GhOps } from '../utils/gh-ops.ts'
 import type { GitOps } from '../utils/git-ops.ts'
+import { requireMergeConflictPreflight, type ConfirmMergeConflict } from './merge-conflict-preflight.ts'
+import { MERGE_CHANGE_WORKTREE, mergeBranchIntoDestinationWithWorktree } from './merge-worktree.ts'
 
 /**
  * Terminal step that ships a closeable Change. Branches on `config.ship.pr`:

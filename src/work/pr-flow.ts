@@ -1,8 +1,8 @@
-import type { ClassifiedSlice, SlicePrState } from './slice-types.ts'
-import type { FeedbackEntry } from './verdict.ts'
 import type { Slice } from '../storages/types.ts'
 import type { GhOps } from '../utils/gh-ops.ts'
 import type { GitOps } from '../utils/git-ops.ts'
+import type { ClassifiedSlice, SlicePrState } from './slice-types.ts'
+import type { FeedbackEntry } from './verdict.ts'
 
 type EnrichedSlice = Slice & Pick<ClassifiedSlice, 'prState' | 'needsRevision'>
 

@@ -1,8 +1,8 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import type { Writable } from 'node:stream'
 
-import type { HarnessSpawnHandle } from './types.ts'
 import { tryExec } from '../utils/shell.ts'
+import type { HarnessSpawnHandle } from './types.ts'
 
 export function waitForChildExit(child: ChildProcess): Promise<number> {
 	return new Promise<number>((resolve, reject) => {

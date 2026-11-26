@@ -273,7 +273,18 @@ export const partialConfigPipe = v.object({
 
 export type PartialConfig = PipeOutput<typeof partialConfigPipe>
 
-type Builtin = string | number | boolean | bigint | symbol | null | undefined | Date | RegExp | Error | Function
+type Builtin =
+	| string
+	| number
+	| boolean
+	| bigint
+	| symbol
+	| null
+	| undefined
+	| Date
+	| RegExp
+	| Error
+	| ((...args: never[]) => unknown)
 type Defined<T> = Exclude<T, undefined>
 type DeepRequired<T> = T extends Builtin
 	? Defined<T>

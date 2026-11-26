@@ -1,14 +1,14 @@
+import type { Role } from '../prompts/load.ts'
+import type { Change, Slice, Storage } from '../storages/types.ts'
+import type { GhOps } from '../utils/gh-ops.ts'
+import type { GitOps } from '../utils/git-ops.ts'
+import { classifySlices } from '../utils/slice-state.ts'
 import { classify } from './classify.ts'
 import { createEffectiveSliceReader } from './effective-slices.ts'
 import { processSlice } from './process-slice.ts'
 import type { ClassifiedSlice } from './slice-types.ts'
 import type { ClassifySliceConfig } from './types.ts'
 import type { TurnIn, TurnOut } from './verdict.ts'
-import type { Role } from '../prompts/load.ts'
-import type { Change, Slice, Storage } from '../storages/types.ts'
-import type { GhOps } from '../utils/gh-ops.ts'
-import type { GitOps } from '../utils/git-ops.ts'
-import { classifySlices } from '../utils/slice-state.ts'
 
 export type LoopConfig = {
 	pr: boolean

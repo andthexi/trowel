@@ -1,3 +1,5 @@
+import type { Role } from '../prompts/load.ts'
+import { withMutationLock } from '../utils/mutation-lock.ts'
 import { classify } from './classify.ts'
 import type { LoopDeps } from './loop.ts'
 import {
@@ -14,8 +16,6 @@ import {
 import type { ClassifiedSlice } from './slice-types.ts'
 import type { ClassifySliceConfig, PhaseOutcome, ResumeState } from './types.ts'
 import type { TurnOut } from './verdict.ts'
-import type { Role } from '../prompts/load.ts'
-import { withMutationLock } from '../utils/mutation-lock.ts'
 
 export type ProcessOutcome = 'done' | 'partial' | 'no-work' | 'skipped' | 'deferred'
 

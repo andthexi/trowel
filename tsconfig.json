@@ -1,10 +1,9 @@
 {
-	"extends": "@k11/configs/tsconfig/lib",
+	"extends": "xi-configs/tsconfig/node-app",
 	"compilerOptions": {
-		"types": ["@types/node", "vitest/importMeta"],
-		"allowImportingTsExtensions": true,
-		"noEmit": true
+		"types": ["node", "vitest/importMeta"],
+		"allowImportingTsExtensions": true
 	},
-	"include": ["src", "bin", "config.ts"],
+	"include": ["src/**/*.ts", "test/**/*.ts", "vitest.config.ts"],
 	"exclude": ["node_modules"]
 }

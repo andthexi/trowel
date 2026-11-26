@@ -1,3 +1,15 @@
+autoInstallPeers: false
+
+minimumReleaseAge: 1440
+
+# Update the shared preset's parser family together to remove vulnerable minimatch 10.
+overrides:
+    'xi-configs>typescript-eslint': 8.74.0
+    '@vue/eslint-config-typescript>typescript-eslint': 8.74.0
+
 allowBuilds:
     esbuild: true
     unrs-resolver: true
+
+minimumReleaseAgeExclude:
+    - vite@8.4.0

@@ -6,12 +6,12 @@ import { promisify } from 'node:util'
 
 import { expect, test } from 'vitest'
 
-import { runChangeCreate } from './change-create'
-import { runChangeStart } from './change-start'
 import { defaultConfig } from '../config'
 import { createFileStorage } from '../storages/implementations/file'
 import { DEFAULT_GH_OPS } from '../test-utils/gh-ops-defaults'
 import { createRepoGit } from '../utils/git-ops'
+import { runChangeCreate } from './change-create'
+import { runChangeStart } from './change-start'
 
 const exec = promisify(execFile)
 

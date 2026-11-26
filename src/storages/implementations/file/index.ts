@@ -1,3 +1,4 @@
+import type { Change, CreateChange, CreateSlice, Slice, Storage, StorageDeps, StorageFactory } from '../../types'
 import {
 	allocateNextId,
 	loadChanges,
@@ -9,7 +10,6 @@ import {
 	type SliceStore,
 	type SliceStoreDraft,
 } from './tree'
-import type { Change, CreateChange, CreateSlice, Slice, Storage, StorageDeps, StorageFactory } from '../../types'
 type TestSliceSpec = CreateSlice & { blockedBy?: string[] }
 type SlicePatch = Partial<Pick<Slice, 'readyForAgent' | 'closedAt' | 'implementedAt' | 'auditedAt' | 'blockedBy'>>
 

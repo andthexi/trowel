@@ -1,11 +1,11 @@
 import { expect, test } from 'vitest'
 
-import { runChangeCreate } from './change-create'
-import { runChangeStart } from './change-start'
-import { makeFakes } from './change-start.test-utils'
 import { defaultConfig } from '../config'
 import { createIssueStorage } from '../storages/implementations/issue'
 import { createGh } from '../utils/gh-ops'
+import { runChangeCreate } from './change-create'
+import { runChangeStart } from './change-start'
+import { makeFakes } from './change-start.test-utils'
 
 test.each(['start', 'create'])('%s continues later blocker writes after already-absent readiness', async (command) => {
 	const raw = JSON.stringify({

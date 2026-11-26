@@ -367,6 +367,7 @@ async function squashInTargetWorktree(
 	} catch (error) {
 		throw new Error(
 			`${(error as Error).message}\nSquash close state preserved at ${targetPath}; Lane ${lane.id} remains open.`,
+			{ cause: error },
 		)
 	}
 }
@@ -392,6 +393,7 @@ async function squashInDetachedWorktree(
 	} catch (error) {
 		throw new Error(
 			`${(error as Error).message}\nSquash close worktree preserved at ${mergePath}; Lane ${lane.id} remains open.`,
+			{ cause: error },
 		)
 	}
 }

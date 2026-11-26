@@ -12,7 +12,7 @@ export async function loadPrompt(name: PromptName): Promise<string> {
 	try {
 		return await readFile(filePath, 'utf8')
 	} catch (error) {
-		throw new Error(`Prompt template not found: ${filePath}: ${(error as Error).message}`)
+		throw new Error(`Prompt template not found: ${filePath}: ${(error as Error).message}`, { cause: error })
 	}
 }
 

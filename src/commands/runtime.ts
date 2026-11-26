@@ -1,7 +1,6 @@
 import path from 'node:path'
 
 import { loadConfig, type Config } from '../config'
-import { readOptionalFile } from './grill-flow.ts'
 import { getConfiguredHarness } from '../harnesses/registry.ts'
 import type { ConfiguredHarness } from '../harnesses/types.ts'
 import { loadPrompt, type PromptName } from '../prompts/load.ts'
@@ -9,6 +8,7 @@ import { getStorage } from '../storages/registry.ts'
 import type { Storage } from '../storages/types.ts'
 import { createGh, type GhOps } from '../utils/gh-ops.ts'
 import { createRepoGit, type GitOps } from '../utils/git-ops.ts'
+import { readOptionalFile } from './grill-flow.ts'
 
 export type CommandBase = {
 	config: Config

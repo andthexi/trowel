@@ -2,8 +2,14 @@ import { claudeHarness } from './claude.ts'
 import { codexHarness } from './codex.ts'
 import { hermesHarness } from './hermes.ts'
 import { piHarness } from './pi.ts'
-import type { ConfiguredHarness, HarnessAdapter, HarnessConfig, HarnessKind } from './types.ts'
-import type { HarnessRuntimeInteractiveArgs, HarnessRuntimePrintArgs } from './types.ts'
+import type {
+	ConfiguredHarness,
+	HarnessAdapter,
+	HarnessConfig,
+	HarnessKind,
+	HarnessRuntimeInteractiveArgs,
+	HarnessRuntimePrintArgs,
+} from './types.ts'
 
 export const harnessFactories = {
 	claude: claudeHarness,

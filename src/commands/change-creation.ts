@@ -96,7 +96,7 @@ async function updateChangeMetadataOrThrow(
 	try {
 		await rt.storage.updateChangeMetadata(changeId, patch)
 	} catch (e) {
-		throw new Error(`failed to update Change metadata for ${changeId}: ${(e as Error).message}`)
+		throw new Error(`failed to update Change metadata for ${changeId}: ${(e as Error).message}`, { cause: e })
 	}
 }
 

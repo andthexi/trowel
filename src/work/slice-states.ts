@@ -1,7 +1,7 @@
-import { createEffectiveSliceReader } from './effective-slices.ts'
-import type { ClassifiedSlice } from './slice-types.ts'
 import type { Storage } from '../storages/types.ts'
 import type { GhOps } from '../utils/gh-ops.ts'
+import { createEffectiveSliceReader } from './effective-slices.ts'
+import type { ClassifiedSlice } from './slice-types.ts'
 
 export async function classifySlicesForChange(args: {
 	storage: Storage

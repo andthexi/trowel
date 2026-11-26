@@ -1,9 +1,9 @@
-import { fetchFreshnessMarkedPrFeedback } from './pr-flow.ts'
-import type { TurnIn, TurnOut } from './verdict.ts'
 import type { Change } from '../storages/types.ts'
 import type { GhOps } from '../utils/gh-ops.ts'
 import type { GitOps } from '../utils/git-ops.ts'
 import { withMutationLock } from '../utils/mutation-lock.ts'
+import { fetchFreshnessMarkedPrFeedback } from './pr-flow.ts'
+import type { TurnIn, TurnOut } from './verdict.ts'
 
 export type ChangeReviewDeps = {
 	git: GitOps

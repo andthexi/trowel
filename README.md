@@ -2,6 +2,18 @@
 
 Personal CLI for orchestrating Change-driven repository work — start, slice, and finish — across any git project.
 
+## Development
+
+Use pnpm 12.19.0 and Node >=24.11.0 for development. The source-run CLI requires Node >=20.19.0; it does not need a bundling or publishing step.
+
+- `pnpm install --frozen-lockfile` installs the locked dependencies and prepares Husky.
+- `pnpm check` checks formatting, lint, types, and tests without rewriting source.
+- `pnpm format` and `pnpm lint:fix` apply formatting and lint fixes explicitly.
+- `pnpm build` remains a compatibility alias for `pnpm typecheck`; it emits no artifacts.
+- Pre-commit runs `pnpm check`; commit-msg enforces Conventional Commits.
+
+Vitest retains in-source tests, isolated workers, and the setup that removes hook-injected Git environment variables. Runtime `.trowel/` files are excluded from formatting and linting.
+
 ## Core concepts
 
 - **Change** — the user-visible unit of intended repository work. A Change has one or more Slices, a Target branch, and a Change branch.

@@ -1,14 +1,14 @@
+import type { Role } from '../prompts/load.ts'
+import type { Change, Slice, Storage } from '../storages/types.ts'
+import { collectChangeStateFacts, computeChangeState, type ChangeStateFacts } from '../utils/change-state.ts'
+import type { GhOps } from '../utils/gh-ops.ts'
+import type { GitOps } from '../utils/git-ops.ts'
 import { runCloseOutReview } from './change-review.ts'
 import type { ChangeState } from './change-types.ts'
 import { createEffectiveSliceReader } from './effective-slices.ts'
 import { runLoop, type LoopConfig, type LoopDeps } from './loop.ts'
 import type { ClassifiedSlice } from './slice-types.ts'
 import type { TurnIn, TurnOut } from './verdict.ts'
-import type { Role } from '../prompts/load.ts'
-import type { Change, Slice, Storage } from '../storages/types.ts'
-import { collectChangeStateFacts, computeChangeState, type ChangeStateFacts } from '../utils/change-state.ts'
-import type { GhOps } from '../utils/gh-ops.ts'
-import type { GitOps } from '../utils/git-ops.ts'
 
 /**
  * The unit of work `trowel change work` operates on.

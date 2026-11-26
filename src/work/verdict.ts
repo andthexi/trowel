@@ -50,7 +50,7 @@ const ROLE_VERDICTS: Record<Role, VerdictKind[]> = {
 
 const turnOutPipe = () =>
 	v.object({
-		verdict: v.in(ALL_VERDICTS),
+		verdict: v.in([...ALL_VERDICTS]),
 		notes: v.optional(v.string()),
 	})
 
@@ -67,7 +67,7 @@ function parseVerdictJson(raw: string): unknown {
 	try {
 		return JSON.parse(raw)
 	} catch (e) {
-		throw new Error(`verdict file parse error: ${(e as Error).message}`)
+		throw new Error(`verdict file parse error: ${(e as Error).message}`, { cause: e })
 	}
 }
 

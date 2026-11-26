@@ -1,6 +1,5 @@
 import path from 'node:path'
 
-import { renderStatus } from './render.ts'
 import { loadConfig } from '../../config'
 import { getStorage } from '../../storages/registry.ts'
 import type { Change, Slice, Storage, StorageDeps } from '../../storages/types.ts'
@@ -15,6 +14,7 @@ import {
 } from '../../utils/git-ops.ts'
 import { classifySlicesForChange } from '../../work/slice-states.ts'
 import type { ClassifiedSlice } from '../../work/slice-types.ts'
+import { renderStatus } from './render.ts'
 
 type StatusRuntime = {
 	storage: Storage

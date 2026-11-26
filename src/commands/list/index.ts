@@ -1,6 +1,6 @@
 import type { Change, Storage } from '../../storages/types.ts'
 import { classifyChange } from '../../utils/change-state.ts'
-import { createGh } from '../../utils/gh-ops.ts'
+import type { createGh } from '../../utils/gh-ops.ts'
 import { branchStableGitFacts, branchStableGitOps, type ReadOnlyGitFacts } from '../../utils/git-ops.ts'
 import { emptySliceStateCounts, formatSliceStateCounts } from '../../utils/slice-state-format.ts'
 import type { ChangeState } from '../../work/change-types.ts'

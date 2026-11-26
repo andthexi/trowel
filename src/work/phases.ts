@@ -1,14 +1,14 @@
+import type { Slice, Storage } from '../storages/types.ts'
+import type { GhOps } from '../utils/gh-ops.ts'
+import type { GitOps } from '../utils/git-ops.ts'
+import { withMutationLock } from '../utils/mutation-lock.ts'
+import { slug as slugify } from '../utils/slug.ts'
 import { requireMergeConflictPreflight } from './merge-conflict-preflight.ts'
 import { MERGE_SLICE_WORKTREE, mergeBranchIntoDestinationWithWorktree } from './merge-worktree.ts'
 import { fetchFreshnessMarkedPrFeedback } from './pr-flow.ts'
 import type { ClassifiedSlice } from './slice-types.ts'
 import type { PhaseCtx, PhaseOutcome, PreparedPhase } from './types.ts'
 import type { TurnIn, TurnOut } from './verdict.ts'
-import type { Slice, Storage } from '../storages/types.ts'
-import type { GhOps } from '../utils/gh-ops.ts'
-import type { GitOps } from '../utils/git-ops.ts'
-import { withMutationLock } from '../utils/mutation-lock.ts'
-import { slug as slugify } from '../utils/slug.ts'
 
 /**
  * Dependency bag for the loop-level phase primitives. The loop builds this once per run from

@@ -2,10 +2,10 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
-import { setupTestRepoWithBare } from './git-repo.ts'
 import type { Change, Slice, Storage } from '../storages/types.ts'
 import { createRepoGit, type GitOps } from '../utils/git-ops.ts'
 import { exec } from '../utils/shell.ts'
+import { setupTestRepoWithBare } from './git-repo.ts'
 
 export type LocalSliceMergeFixture = {
 	projectRoot: string

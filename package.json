@@ -5,33 +5,59 @@
 	"private": true,
 	"description": "Personal CLI for orchestrating Change-driven repository work",
 	"type": "module",
+	"packageManager": "pnpm@12.19.0",
+	"devEngines": {
+		"packageManager": {
+			"name": "pnpm",
+			"version": "12.19.0",
+			"onFail": "warn"
+		},
+		"runtime": {
+			"name": "node",
+			"version": ">=24.11.0",
+			"onFail": "warn"
+		}
+	},
 	"engines": {
-		"node": ">= 20.0.0"
+		"node": ">=20.19.0"
 	},
 	"bin": {
 		"trowel": "./bin/trowel"
 	},
 	"scripts": {
-		"prebuild": "tsc --noEmit",
-		"build": "tsc --noEmit",
-		"lint": "eslint --fix src",
+		"build": "pnpm typecheck",
+		"typecheck": "tsc --noEmit",
+		"lint": "eslint .",
+		"lint:fix": "eslint . --fix",
+		"format": "prettier --write .",
+		"format:check": "prettier --check .",
+		"check": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm test",
 		"test": "vitest run",
 		"prepare": "husky"
 	},
+	"commitlint": {
+		"extends": [
+			"@commitlint/config-conventional"
+		]
+	},
 	"devDependencies": {
-		"@k11/configs": "^0.1.2",
-		"@types/node": "^25.2.0",
+		"@commitlint/cli": "^21.2.4",
+		"@commitlint/config-conventional": "^21.2.4",
+		"@types/node": "^25.9.12",
 		"@types/proper-lockfile": "^4.1.4",
-		"eslint": "^9.39.2",
+		"eslint": "^10.15.0",
 		"husky": "^9.1.7",
-		"tsx": "^4.21.0",
+		"prettier": "3.10.1",
 		"typescript": "^5.9.3",
-		"vitest": "^4.0.18"
+		"vite": "^8.4.0",
+		"vitest": "^5.1.2",
+		"xi-configs": "0.1.0"
 	},
 	"dependencies": {
-		"@inquirer/prompts": "^8.4.3",
+		"@inquirer/prompts": "^8.8.1",
 		"commander": "^14.0.3",
 		"proper-lockfile": "^4.1.2",
-		"valleyed": "4.5.20"
+		"tsx": "^4.23.15",
+		"valleyed": "4.5.25"
 	}
 }

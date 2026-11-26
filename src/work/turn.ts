@@ -1,11 +1,11 @@
 import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 
-import { parseVerdict, type TurnIn, type TurnOut } from './verdict.ts'
-import { ensureWorktree, resetWorktree, type TurnWorktree } from './worktrees.ts'
 import type { Role } from '../prompts/load.ts'
 import type { Change, Slice } from '../storages/types.ts'
 import type { GitOps } from '../utils/git-ops.ts'
+import { parseVerdict, type TurnIn, type TurnOut } from './verdict.ts'
+import { ensureWorktree, resetWorktree, type TurnWorktree } from './worktrees.ts'
 
 export type SpawnTurnArgs = {
 	role: Role
@@ -72,7 +72,7 @@ export async function spawnTurn(args: SpawnTurnArgs, deps: SpawnTurnDeps): Promi
 
 	const agentResult = await deps.runAgent({ worktree, logPath, role: args.role, branch: args.branch })
 
-	let rawOut: string | null = null
+	let rawOut: string | null
 	try {
 		rawOut = await readFile(path.join(trowelDir, 'turn-out.json'), 'utf8')
 	} catch {

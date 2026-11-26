@@ -1,8 +1,8 @@
 import { readFile, unlink } from 'node:fs/promises'
 import path from 'node:path'
 
-import { changeCreationState, recoverBeforeMaterialisation, stashIfDirty } from './change-creation'
 import type { GitOps } from '../utils/git-ops.ts'
+import { changeCreationState, recoverBeforeMaterialisation, stashIfDirty } from './change-creation'
 
 export type GrillRuntime<Spec> = {
 	projectRoot: string

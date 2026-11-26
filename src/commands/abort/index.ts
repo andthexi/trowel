@@ -1,6 +1,5 @@
 import { confirm as inqConfirm, input as inqInput } from '@inquirer/prompts'
 
-import { restoreStartingBranch, type OpenPr } from './branch.ts'
 import type { Change, DeleteBranchPolicy, Storage } from '../../storages/types.ts'
 import { classifyChange } from '../../utils/change-state.ts'
 import type { GhOps } from '../../utils/gh-ops.ts'
@@ -11,6 +10,7 @@ import { cleanupChange, refuseCurrentCleanupBranch } from '../../work/cleanup.ts
 import { classifySlicesForChange } from '../../work/slice-states.ts'
 import type { ClassifiedSlice } from '../../work/slice-types.ts'
 import { buildStorage, exitOnCommandError, loadCommandBase, type CommandBase } from '../runtime.ts'
+import { restoreStartingBranch, type OpenPr } from './branch.ts'
 
 type AbortRuntime = {
 	projectRoot?: string

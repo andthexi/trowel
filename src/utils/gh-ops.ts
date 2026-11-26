@@ -1,5 +1,5 @@
-import { parseSemver, tryExec, type ShellResult } from './shell.ts'
 import type { ShipMergeMethod } from '../storages/types.ts'
+import { parseSemver, tryExec, type ShellResult } from './shell.ts'
 
 /**
  * Single canonical surface for every `gh` operation trowel performs. Parallel
@@ -162,9 +162,7 @@ export type GhOps = {
 	 * Look up the most recent PR for `head` regardless of state. Returns null when no PR exists.
 	 * Used by state computation to detect that a Close-out PR has been merged on GitHub.
 	 */
-	findAnyPrByHead(
-		head: string,
-	): Promise<{
+	findAnyPrByHead(head: string): Promise<{
 		number: number
 		state: 'OPEN' | 'CLOSED' | 'MERGED'
 		isDraft?: boolean

@@ -1,9 +1,9 @@
 import { mkdir, realpath } from 'node:fs/promises'
 import path from 'node:path'
 
-import { requireMergeConflictPreflight, type ConfirmMergeConflict } from './merge-conflict-preflight.ts'
 import { pathExists } from '../utils/fs.ts'
 import type { GitOps } from '../utils/git-ops.ts'
+import { requireMergeConflictPreflight, type ConfirmMergeConflict } from './merge-conflict-preflight.ts'
 
 export const MERGE_CHANGE_WORKTREE = '__merge-change'
 export const MERGE_SLICE_WORKTREE = '__merge-slice'

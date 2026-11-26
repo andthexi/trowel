@@ -1,5 +1,5 @@
-import { DEFAULT_GH_OPS } from './gh-ops-defaults.ts'
 import type { GhOps } from '../utils/gh-ops.ts'
+import { DEFAULT_GH_OPS } from './gh-ops-defaults.ts'
 
 /**
  * Test helper: build a `GhOps` whose every method records its call name + args

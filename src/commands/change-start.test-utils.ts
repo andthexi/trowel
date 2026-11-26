@@ -1,10 +1,10 @@
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
-import type { ChangeStartRuntime } from './change-start.ts'
 import type { ChangeMetadataPatch, CreateChange, CreateSlice, SliceMetadataPatch } from '../storages/types.ts'
 import { noopGitOps } from '../test-utils/git-ops-fixtures.ts'
 import { fakeSliceStorage } from '../test-utils/storage-fixtures.ts'
+import type { ChangeStartRuntime } from './change-start.ts'
 
 export type FakeCalls = {
 	createChange: CreateChange[]

@@ -1,3 +1,8 @@
+import type { Role } from '../prompts/load.ts'
+import type { Change, Slice, Storage } from '../storages/types.ts'
+import { collectChangeStateFacts, computeChangeState, type ChangeStateFacts } from '../utils/change-state.ts'
+import type { GhOps } from '../utils/gh-ops.ts'
+import type { GitOps } from '../utils/git-ops.ts'
 import { runCloseOutReview } from './change-review.ts'
 import { classify } from './classify.ts'
 import { createEffectiveSliceReader } from './effective-slices.ts'
@@ -5,11 +10,6 @@ import { processSlice } from './process-slice.ts'
 import type { ClassifiedSlice } from './slice-types.ts'
 import type { ClassifySliceConfig } from './types.ts'
 import type { TurnIn, TurnOut } from './verdict.ts'
-import type { Role } from '../prompts/load.ts'
-import type { Change, Slice, Storage } from '../storages/types.ts'
-import { collectChangeStateFacts, computeChangeState, type ChangeStateFacts } from '../utils/change-state.ts'
-import type { GhOps } from '../utils/gh-ops.ts'
-import type { GitOps } from '../utils/git-ops.ts'
 
 export type ProjectLoopConfig = {
 	pr: boolean

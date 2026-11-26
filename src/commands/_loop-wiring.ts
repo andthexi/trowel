@@ -3,11 +3,10 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 
 import type { Config } from '../config'
-import { buildStorage, loadCommandBase } from './runtime.ts'
 import { getConfiguredHarness } from '../harnesses/registry.ts'
 import { loadPrompt, type Role } from '../prompts/load.ts'
 import type { Change, Storage } from '../storages/types.ts'
-import { createGh } from '../utils/gh-ops.ts'
+import type { createGh } from '../utils/gh-ops.ts'
 import { tryExec } from '../utils/shell.ts'
 import { runEntityLoop, type LoopEntity } from '../work/entity-loop.ts'
 import { runProjectLoop } from '../work/project-loop.ts'
@@ -15,6 +14,7 @@ import type { ClassifiedSlice } from '../work/slice-types.ts'
 import { spawnTurn } from '../work/turn.ts'
 import type { TurnIn } from '../work/verdict.ts'
 import { ensureTrowelDir, type TurnWorktree } from '../work/worktrees.ts'
+import { buildStorage, loadCommandBase } from './runtime.ts'
 
 type LoopWiring = {
 	config: Config

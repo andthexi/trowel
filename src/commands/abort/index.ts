@@ -47,14 +47,28 @@ async function runAbortChange(changeId: string, rt: AbortRuntime): Promise<void>
 }
 
 function abortMayRunCleanup(state: ChangeState): boolean {
-	return state === 'open' || state === 'ready' || state === 'awaiting-review' || state === 'needs-revision' || state === 'aborted'
+	return (
+		state === 'open' ||
+		state === 'ready' ||
+		state === 'awaiting-review' ||
+		state === 'needs-revision' ||
+		state === 'aborted'
+	)
 }
 
 async function classifiedChangeOrThrow(changeId: string, rt: AbortRuntime): Promise<ClassifiedChange> {
 	const change = await rt.storage.findChange(changeId)
 	if (!change) throw new Error(`Change '${changeId}' not found`)
 	const slices = await classifySlicesForChange({ storage: rt.storage, gh: rt.gh, changeId, pr: rt.pr })
-	return { change, slices, state: await classifyChange(change, slices, { gh: rt.gh, git: rt.git, needsRevisionLabel: rt.needsRevisionLabel }) }
+	return {
+		change,
+		slices,
+		state: await classifyChange(change, slices, {
+			gh: rt.gh,
+			git: rt.git,
+			needsRevisionLabel: rt.needsRevisionLabel,
+		}),
+	}
 }
 
 async function changeTargetBranch(change: Change, _rt: AbortRuntime): Promise<string> {
@@ -95,7 +109,13 @@ async function abortOpenOrReadyChange(
 	await cleanupAfterAbort(change, slices, targetBranch, rt)
 }
 
-async function abortCloseOutPrChange(change: Change, slices: ClassifiedSlice[], targetBranch: string, state: ChangeState, rt: AbortRuntime): Promise<void> {
+async function abortCloseOutPrChange(
+	change: Change,
+	slices: ClassifiedSlice[],
+	targetBranch: string,
+	state: ChangeState,
+	rt: AbortRuntime,
+): Promise<void> {
 	if (!(await confirmAbortCloseOutPrChange(change.id, state, rt))) return
 	await closeOpenCloseOutPr(change, rt)
 	await closeOpenSlicePrs(slices, rt)
@@ -106,7 +126,9 @@ async function abortCloseOutPrChange(change: Change, slices: ClassifiedSlice[], 
 
 async function confirmAbortCloseOutPrChange(changeId: string, state: ChangeState, rt: AbortRuntime): Promise<boolean> {
 	if (rt.interactive === false)
-		throw new Error(`Change ${changeId} is ${state}; abort requires an interactive terminal and exact-id confirmation.`)
+		throw new Error(
+			`Change ${changeId} is ${state}; abort requires an interactive terminal and exact-id confirmation.`,
+		)
 	const ok = await rt.confirmExact(
 		`Change ${changeId} is ${state} with an open Close-out PR. Type '${changeId}' to close it without merging and abort:`,
 		changeId,
@@ -118,7 +140,9 @@ async function confirmAbortCloseOutPrChange(changeId: string, state: ChangeState
 
 async function closeOpenSlicePrs(slices: ClassifiedSlice[], rt: AbortRuntime): Promise<void> {
 	if (!rt.pr) return
-	const storedSliceHeads = new Set(slices.map((slice) => slice.sliceBranch).filter((branch): branch is string => branch !== null))
+	const storedSliceHeads = new Set(
+		slices.map((slice) => slice.sliceBranch).filter((branch): branch is string => branch !== null),
+	)
 	for (const pr of await rt.gh.listOpenPrs()) {
 		if (storedSliceHeads.has(pr.headRefName)) await closePrWithoutMerging(pr.number, rt)
 	}
@@ -144,7 +168,12 @@ function abortStorageOptions(rt: AbortRuntime): { comment?: string } | undefined
 	return rt.abortComment === null ? undefined : { comment: rt.abortComment }
 }
 
-async function cleanupAfterAbort(change: Change, slices: ClassifiedSlice[], targetBranch: string, rt: AbortRuntime): Promise<void> {
+async function cleanupAfterAbort(
+	change: Change,
+	slices: ClassifiedSlice[],
+	targetBranch: string,
+	rt: AbortRuntime,
+): Promise<void> {
 	await cleanupChange({
 		change,
 		slices,
@@ -196,7 +225,9 @@ async function buildAbortRuntime(): Promise<{ base: CommandBase; rt: AbortRuntim
 
 export async function abortChange(changeId: string): Promise<void> {
 	const { base, rt } = await buildAbortRuntime()
-	await exitOnCommandError('change abort', () => withMutationLock(base.projectRoot, () => runAbortChange(changeId, rt)))
+	await exitOnCommandError('change abort', () =>
+		withMutationLock(base.projectRoot, () => runAbortChange(changeId, rt)),
+	)
 }
 
 if (import.meta.vitest) {
@@ -369,7 +400,9 @@ if (import.meta.vitest) {
 
 	describe('runAbortChange', () => {
 		test('throws when the Change is missing', async () => {
-			await expect(runAbortChangeWith({ storageState: { change: null, slices: [] } })).rejects.toThrow(/Change '42' not found/)
+			await expect(runAbortChangeWith({ storageState: { change: null, slices: [] } })).rejects.toThrow(
+				/Change '42' not found/,
+			)
 		})
 
 		test('refuses before exact-id prompting when the current branch is a Cleanup candidate under abort prompt policy', async () => {
@@ -450,7 +483,10 @@ if (import.meta.vitest) {
 			const legacyPrefixBranch = 'change-42/slice-stale-old-title'
 			const newPrefixBranch = '42/stale-new-prefix'
 			const { ghCalls } = await runAbortChangeWith({
-				storageState: { change: fakeChange(), slices: [fakeSlice({ id: 's1', sliceBranch: storedSliceBranch })] },
+				storageState: {
+					change: fakeChange(),
+					slices: [fakeSlice({ id: 's1', sliceBranch: storedSliceBranch })],
+				},
 				gh: {
 					listOpenPrs: async () => [
 						{ number: 10, headRefName: storedSliceBranch, isDraft: true },
@@ -467,10 +503,19 @@ if (import.meta.vitest) {
 		})
 
 		test('ready Change: closes any open Slice PRs, closes the Change, and does not touch already-done slice records', async () => {
-			const doneSlice = fakeSlice({ id: 's1', state: 'done', closedAt: '2026-06-04T00:00:00.000Z', readyForAgent: false })
+			const doneSlice = fakeSlice({
+				id: 's1',
+				state: 'done',
+				closedAt: '2026-06-04T00:00:00.000Z',
+				readyForAgent: false,
+			})
 			const { storageCalls, ghCalls } = await runAbortChangeWith({
 				storageState: { change: fakeChange(), slices: [doneSlice] },
-				gh: { listOpenPrs: async () => [{ number: 11, headRefName: 'change-42/slice-s1-first-slice', isDraft: false }] },
+				gh: {
+					listOpenPrs: async () => [
+						{ number: 11, headRefName: 'change-42/slice-s1-first-slice', isDraft: false },
+					],
+				},
 				runtime: { pr: true },
 			})
 
@@ -500,7 +545,8 @@ if (import.meta.vitest) {
 			const { storageCalls, ghCalls } = await runAbortChangeWith({
 				storageState: { change: fakeChange(), slices: [slice] },
 				gh: {
-					findAnyPrByHead: async (head) => (head === 'change-42-feature' ? { number: 20, state: 'OPEN' } : null),
+					findAnyPrByHead: async (head) =>
+						head === 'change-42-feature' ? { number: 20, state: 'OPEN' } : null,
 					listOpenPrs: async () => [{ number: 21, headRefName: sliceBranch, isDraft: false }],
 				},
 				runtime: { pr: true, confirmExact: async (_msg, expected) => expected === '42' },
@@ -528,7 +574,9 @@ if (import.meta.vitest) {
 				runAbortChangeWith({
 					storageState: {
 						change: fakeChange(),
-						slices: [fakeSlice({ state: 'done', closedAt: '2026-06-04T00:00:00.000Z', readyForAgent: false })],
+						slices: [
+							fakeSlice({ state: 'done', closedAt: '2026-06-04T00:00:00.000Z', readyForAgent: false }),
+						],
 					},
 					gitState: { mergedIntoTarget: true },
 				}),
@@ -540,7 +588,9 @@ if (import.meta.vitest) {
 				runAbortChangeWith({
 					storageState: {
 						change: fakeChange({ closedAt: '2026-06-04T00:00:00.000Z' }),
-						slices: [fakeSlice({ state: 'done', closedAt: '2026-06-04T00:00:00.000Z', readyForAgent: false })],
+						slices: [
+							fakeSlice({ state: 'done', closedAt: '2026-06-04T00:00:00.000Z', readyForAgent: false }),
+						],
 					},
 					gitState: { mergedIntoTarget: true },
 				}),

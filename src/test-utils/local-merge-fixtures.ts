@@ -17,19 +17,22 @@ export type LocalSliceMergeFixture = {
 	cleanup: () => Promise<void>
 }
 
-export async function setupLocalSliceMergeFixture(opts: {
-	changeId?: string
-	changeBranch?: string
-	currentBranch?: string
-	slice?: Partial<Slice>
-} = {}): Promise<LocalSliceMergeFixture> {
+export async function setupLocalSliceMergeFixture(
+	opts: {
+		changeId?: string
+		changeBranch?: string
+		currentBranch?: string
+		slice?: Partial<Slice>
+	} = {},
+): Promise<LocalSliceMergeFixture> {
 	const fixture = await setupTestRepoWithBare({ prefix: 'trowel-local-slice-merge-' })
 	const git = createRepoGit(fixture.work)
 	const changeId = opts.changeId ?? 'p1'
 	const changeBranch = opts.changeBranch ?? `change-${changeId}-feature`
 	const currentBranch = opts.currentBranch ?? 'main'
 	await createRemoteChangeBranch(fixture.work, changeBranch)
-	if (currentBranch !== 'main') await exec('git', ['-C', fixture.work, 'checkout', '-q', '-b', currentBranch, 'origin/main'])
+	if (currentBranch !== 'main')
+		await exec('git', ['-C', fixture.work, 'checkout', '-q', '-b', currentBranch, 'origin/main'])
 
 	const state = {
 		change: {
@@ -43,7 +46,8 @@ export async function setupLocalSliceMergeFixture(opts: {
 		},
 		slice: testSlice(changeId, opts.slice),
 	}
-	if (state.slice.sliceBranch !== null && state.slice.sliceBranch !== changeBranch) await createRemoteSliceBranch(fixture.work, state.slice.sliceBranch, changeBranch)
+	if (state.slice.sliceBranch !== null && state.slice.sliceBranch !== changeBranch)
+		await createRemoteSliceBranch(fixture.work, state.slice.sliceBranch, changeBranch)
 
 	return {
 		projectRoot: fixture.work,
@@ -85,7 +89,7 @@ function testSlice(changeId: string, overrides: Partial<Slice> = {}): Slice {
 function localSliceMergeStorage(state: { change: Change; slice: Slice }): Storage {
 	return {
 		createChange: async () => ({ id: state.change.id, title: state.change.title }),
-		findChange: async (id) => id === state.change.id ? { ...state.change } : null,
+		findChange: async (id) => (id === state.change.id ? { ...state.change } : null),
 		listChanges: async () => [],
 		finalizeChange: async (id) => {
 			if (id !== state.change.id) return
@@ -99,8 +103,10 @@ function localSliceMergeStorage(state: { change: Change; slice: Slice }): Storag
 			if (patch.changeBranch !== undefined) state.change.changeBranch = patch.changeBranch
 			if (patch.targetBranch !== undefined) state.change.targetBranch = patch.targetBranch
 		},
-		createSlice: async () => { throw new Error('not used') },
-		findSlices: async (changeId) => changeId === state.change.id ? [{ ...state.slice }] : [],
+		createSlice: async () => {
+			throw new Error('not used')
+		},
+		findSlices: async (changeId) => (changeId === state.change.id ? [{ ...state.slice }] : []),
 		setSliceReadyForAgent: async (changeId, sliceId, ready) => {
 			if (changeId === state.change.id && sliceId === state.slice.id) state.slice.readyForAgent = ready
 		},
@@ -114,10 +120,12 @@ function localSliceMergeStorage(state: { change: Change; slice: Slice }): Storag
 			if (changeId === state.change.id && sliceId === state.slice.id) state.slice.auditedAt = at
 		},
 		finalizeSlice: async (changeId, sliceId) => {
-			if (changeId === state.change.id && sliceId === state.slice.id) state.slice.closedAt = new Date().toISOString()
+			if (changeId === state.change.id && sliceId === state.slice.id)
+				state.slice.closedAt = new Date().toISOString()
 		},
 		abortSlice: async (changeId, sliceId) => {
-			if (changeId === state.change.id && sliceId === state.slice.id) state.slice.closedAt = new Date().toISOString()
+			if (changeId === state.change.id && sliceId === state.slice.id)
+				state.slice.closedAt = new Date().toISOString()
 		},
 		updateSliceMetadata: async (_changeId, sliceId, patch) => {
 			if (sliceId !== state.slice.id) return
@@ -125,7 +133,6 @@ function localSliceMergeStorage(state: { change: Change; slice: Slice }): Storag
 		},
 	}
 }
-
 
 async function commitOnBranch(repo: string, branch: string, file: string, content: string): Promise<void> {
 	const tempRoot = await mkdtemp(path.join(tmpdir(), 'trowel-turn-wt-'))

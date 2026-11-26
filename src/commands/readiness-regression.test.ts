@@ -9,7 +9,8 @@ import { createGh } from '../utils/gh-ops'
 
 test.each(['start', 'create'])('%s continues later blocker writes after already-absent readiness', async (command) => {
 	const raw = JSON.stringify({
-		outcome: 'create-change', change: { title: 'Unready', body: 'body' },
+		outcome: 'create-change',
+		change: { title: 'Unready', body: 'body' },
 		slices: [
 			{ title: 'First', body: 'one', blockedBy: [], readyForAgent: false },
 			{ title: 'Second', body: 'two', blockedBy: [0], readyForAgent: false },
@@ -20,7 +21,8 @@ test.each(['start', 'create'])('%s continues later blocker writes after already-
 	const gh = createGh(async (args) => {
 		requests.push(args)
 		if (args.includes('DELETE')) return { ok: false, error: new Error('gh: Label does not exist (HTTP 404)') }
-		if (args[0] === 'api' && args.includes('--paginate')) return { ok: true, stdout: '[[{"name":"unrelated"}]]', stderr: '' }
+		if (args[0] === 'api' && args.includes('--paginate'))
+			return { ok: true, stdout: '[[{"name":"unrelated"}]]', stderr: '' }
 		throw new Error(`unexpected API mutation: ${args.join(' ')}`)
 	})
 	const storage = createIssueStorage({ gh, git: rt.git, changesDir: '', labels: defaultConfig.labels })

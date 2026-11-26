@@ -6,21 +6,21 @@ The `GitOps` surface is the union of operations across all consumers:
 
 ```ts
 type GitOps = {
-  // phase-method ops (existing six)
-  fetch(branch: string): Promise<void>
-  push(branch: string): Promise<void>
-  checkout(branch: string): Promise<void>
-  mergeNoFf(branch: string): Promise<void>
-  deleteRemoteBranch(branch: string): Promise<void>
-  createRemoteBranch(newBranch: string, baseBranch: string): Promise<void>
-  // file backend's createPrd (absorbs the raw `exec('git', ...)` block)
-  createLocalBranch(name: string, baseBranch: string): Promise<void>
-  pushSetUpstream(branch: string): Promise<void>
-  // host-side close cleanup (absorbs the locally-defined GitOps in close.ts)
-  currentBranch(): Promise<string>
-  branchExists(branch: string): Promise<boolean>
-  isMerged(branch: string, baseBranch: string): Promise<boolean>
-  deleteBranch(branch: string): Promise<void>  // local + remote
+	// phase-method ops (existing six)
+	fetch(branch: string): Promise<void>
+	push(branch: string): Promise<void>
+	checkout(branch: string): Promise<void>
+	mergeNoFf(branch: string): Promise<void>
+	deleteRemoteBranch(branch: string): Promise<void>
+	createRemoteBranch(newBranch: string, baseBranch: string): Promise<void>
+	// file backend's createPrd (absorbs the raw `exec('git', ...)` block)
+	createLocalBranch(name: string, baseBranch: string): Promise<void>
+	pushSetUpstream(branch: string): Promise<void>
+	// host-side close cleanup (absorbs the locally-defined GitOps in close.ts)
+	currentBranch(): Promise<string>
+	branchExists(branch: string): Promise<boolean>
+	isMerged(branch: string, baseBranch: string): Promise<boolean>
+	deleteBranch(branch: string): Promise<void> // local + remote
 }
 ```
 
@@ -35,7 +35,7 @@ Three places that talked to git on different channels collapse into this surface
 ## Considered options
 
 - **Backend-only unification.** Unify `BackendDeps.git` and the file backend's raw `exec`, but leave `close.ts`'s local `GitOps` type alone. Rejected: it leaves the most visible smell (two types named `GitOps` in different files with overlapping verb sets) intact. The whole reason to unify is to have one named module for git ops; this option keeps two.
-- **Construction-time, fat bag.** All git ops on `BackendDeps.git`, required for every backend, no factory. Rejected: read-only commands continue to hand-roll noop stubs (now larger — ~12 noop methods). The candidate that started this grilling (read-only callers fake git) gets *worse*.
+- **Construction-time, fat bag.** All git ops on `BackendDeps.git`, required for every backend, no factory. Rejected: read-only commands continue to hand-roll noop stubs (now larger — ~12 noop methods). The candidate that started this grilling (read-only callers fake git) gets _worse_.
 - **Per-call git argument.** Drop `BackendDeps.git` entirely; every phase method (and `Backend.close`) takes a `git: GitOps` parameter. Type-system catches misuse: you can't call a method that needs git without passing one. Rejected: requires touching every phase-method signature on both backends and threading git through the loop and per-phase commands. The misuse surface it protects against is four entry points all wired in `_loop-wiring.ts:buildLoopWiring`; the ceremony isn't justified.
 - **Backend grows, host shrinks.** Move branch-cleanup responsibilities from `runClose` into `Backend.close()`. Then `close.ts`'s host-side `GitOps` disappears not because it merged into the canonical surface, but because it stopped existing. Deferred: this requires re-homing real responsibilities (cleanup policy, prompt logic) inside `Backend.close()`, which is its own grilling session. The unified-surface decision doesn't need it to be useful; it can land later without revisiting this ADR.
 

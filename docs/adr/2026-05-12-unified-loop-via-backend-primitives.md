@@ -21,7 +21,7 @@ The **AFK loop** runs from a single driver in `src/work/loop.ts`. It iterates th
 The reversal of the prior asymmetric-loop ADR is driven by two changes that converged the loops:
 
 1. `config.work.review` now defaults to `false` (see ADR `agent-review-opt-in`). The issue backend's primary flow is now "implement → push slice branch → open draft PR → stop," which is structurally close to the file backend's "implement → push integration branch → close slice." The four-state machine is opt-in, not the default — the asymmetry that justified two drivers narrowed substantially.
-2. The interface-bloat objection from the prior ADR (file backend implementing PR-flow methods as silent no-ops, advertising a capability it doesn't have) is resolved by making the unsupported methods *throw* and by gating their reachability through `classifySlice`. The loop never invokes `prepareReview` on the file backend because `classifySlice` never returns `'review'` for a file-backend slice. Methods are required at the type level, unreachable at runtime — the interface is honest, and the loop's call sites stay free of null checks.
+2. The interface-bloat objection from the prior ADR (file backend implementing PR-flow methods as silent no-ops, advertising a capability it doesn't have) is resolved by making the unsupported methods _throw_ and by gating their reachability through `classifySlice`. The loop never invokes `prepareReview` on the file backend because `classifySlice` never returns `'review'` for a file-backend slice. Methods are required at the type level, unreachable at runtime — the interface is honest, and the loop's call sites stay free of null checks.
 
 ## Considered options
 

@@ -5,13 +5,13 @@ You are running inside a trowel sandbox as the **Implementer** for a single **Sl
 ## Your job
 
 1. Read `.trowel/turn-in.json`. It contains:
-   - `slice`: `{ id, title, body }` — the spec for the slice you're implementing.
+    - `slice`: `{ id, title, body }` — the spec for the slice you're implementing.
 2. Implement the slice. Edit code, run tests, format, lint.
 3. Commit your changes to the current branch. Do **not** `git push` — the host handles pushing.
 4. When done, write `.trowel/turn-out.json` with one of:
-   - `{ "verdict": "ready" }` — your implementation is ready for the host to ship.
-   - `{ "verdict": "no-work-needed", "notes": "<why>" }` — the slice's spec is already satisfied; nothing for you to do.
-   - `{ "verdict": "partial", "notes": "<why>" }` — you got partway and need another iteration.
+    - `{ "verdict": "ready" }` — your implementation is ready for the host to ship.
+    - `{ "verdict": "no-work-needed", "notes": "<why>" }` — the slice's spec is already satisfied; nothing for you to do.
+    - `{ "verdict": "partial", "notes": "<why>" }` — you got partway and need another iteration.
 
 ## Hard rules
 

@@ -26,7 +26,9 @@ type RequireMergeConflictPreflightArgs = RunMergeConflictPreflightArgs & {
 	confirm?: ConfirmMergeConflict
 }
 
-export async function runMergeConflictPreflight(args: RunMergeConflictPreflightArgs): Promise<MergeConflictSummary | null> {
+export async function runMergeConflictPreflight(
+	args: RunMergeConflictPreflightArgs,
+): Promise<MergeConflictSummary | null> {
 	const preflight = await args.git.mergeConflictPreflight(args.destinationRef, args.sourceRef, args.cwd)
 	if (preflight.ok) return null
 	return {
@@ -38,7 +40,9 @@ export async function runMergeConflictPreflight(args: RunMergeConflictPreflightA
 	}
 }
 
-export async function requireMergeConflictPreflight(args: RequireMergeConflictPreflightArgs): Promise<MergeConflictSummary | null> {
+export async function requireMergeConflictPreflight(
+	args: RequireMergeConflictPreflightArgs,
+): Promise<MergeConflictSummary | null> {
 	const conflict = await runMergeConflictPreflight(args)
 	if (!conflict) return null
 	if (args.confirm && (await args.confirm(conflict))) return conflict
@@ -67,5 +71,8 @@ function formatConflictFiles(summary: MergeConflictSummary): string[] {
 }
 
 function indent(text: string): string {
-	return text.split('\n').map((line) => `  ${line}`).join('\n')
+	return text
+		.split('\n')
+		.map((line) => `  ${line}`)
+		.join('\n')
 }

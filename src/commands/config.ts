@@ -25,7 +25,8 @@ export async function showConfig(): Promise<void> {
 function formatConfigReferenceEntry(entry: ConfigReferenceEntry): string {
 	const defaultText = 'default' in entry ? `  default=${JSON.stringify(entry.default)}` : ''
 	const lines = [`${entry.path}${defaultText}`, `  ${entry.description}`]
-	if (entry.examples !== undefined) lines.push(`  examples: ${entry.examples.map((example) => JSON.stringify(example)).join(', ')}`)
+	if (entry.examples !== undefined)
+		lines.push(`  examples: ${entry.examples.map((example) => JSON.stringify(example)).join(', ')}`)
 	return `${lines.join('\n')}\n`
 }
 
@@ -34,9 +35,14 @@ if (import.meta.vitest) {
 
 	describe('formatConfigReferenceEntry', () => {
 		test('renders compact path, default, description, and examples', () => {
-			expect(formatConfigReferenceEntry({ path: 'work.worktreeCleanupAge', default: '24h', description: 'Age threshold.', examples: ['24h', '7d'] })).toBe(
-				'work.worktreeCleanupAge  default="24h"\n  Age threshold.\n  examples: "24h", "7d"\n',
-			)
+			expect(
+				formatConfigReferenceEntry({
+					path: 'work.worktreeCleanupAge',
+					default: '24h',
+					description: 'Age threshold.',
+					examples: ['24h', '7d'],
+				}),
+			).toBe('work.worktreeCleanupAge  default="24h"\n  Age threshold.\n  examples: "24h", "7d"\n')
 		})
 	})
 }

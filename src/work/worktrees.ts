@@ -85,11 +85,16 @@ async function findRegisteredWorktree(git: GitOps, worktreePath: string): Promis
 
 function reuseRegisteredWorktree(existing: GitWorktree, wt: TurnWorktree): TurnWorktree {
 	if (existing.branch === wt.branch) return wt
-	throw new Error(`worktree path '${wt.worktreePath}' is registered for branch '${existing.branch ?? '(detached)'}', expected '${wt.branch}'; run Change ship or abort Cleanup, or move the worktree aside`)
+	throw new Error(
+		`worktree path '${wt.worktreePath}' is registered for branch '${existing.branch ?? '(detached)'}', expected '${wt.branch}'; run Change ship or abort Cleanup, or move the worktree aside`,
+	)
 }
 
 async function assertNoStaleWorktreePath(worktreePath: string): Promise<void> {
-	if (await pathExists(worktreePath)) throw new Error(`worktree path '${worktreePath}' already exists but is not a registered git worktree; run Change ship or abort Cleanup, or move it aside`)
+	if (await pathExists(worktreePath))
+		throw new Error(
+			`worktree path '${worktreePath}' already exists but is not a registered git worktree; run Change ship or abort Cleanup, or move it aside`,
+		)
 }
 
 async function createWorktree(wt: TurnWorktree, git: GitOps): Promise<void> {
@@ -97,11 +102,21 @@ async function createWorktree(wt: TurnWorktree, git: GitOps): Promise<void> {
 	await git.worktreeAdd(wt.worktreePath, wt.branch)
 }
 
-export async function copyWorktreeEntries(projectRoot: string, worktreePath: string, entries: string[], log?: (m: string) => void): Promise<void> {
+export async function copyWorktreeEntries(
+	projectRoot: string,
+	worktreePath: string,
+	entries: string[],
+	log?: (m: string) => void,
+): Promise<void> {
 	for (const entry of entries) await copyWorktreeEntry(projectRoot, worktreePath, entry, log)
 }
 
-async function copyWorktreeEntry(projectRoot: string, worktreePath: string, entry: string, log?: (m: string) => void): Promise<void> {
+async function copyWorktreeEntry(
+	projectRoot: string,
+	worktreePath: string,
+	entry: string,
+	log?: (m: string) => void,
+): Promise<void> {
 	const src = path.join(projectRoot, entry)
 	const dst = path.join(worktreePath, entry)
 	try {
@@ -143,14 +158,26 @@ async function sweepOrphanWorktrees(args: {
 	for (const w of worktrees) await sweepLaneWorktreeIfOrphan(args, laneRoot, minAgeMs, now, w)
 }
 
-async function sweepChangeWorktreeIfOrphan(args: { orphanCheck: (changeId: string, branch: string) => Promise<boolean>; git: GitOps }, root: string, minAgeMs: number, now: number, w: GitWorktree): Promise<void> {
+async function sweepChangeWorktreeIfOrphan(
+	args: { orphanCheck: (changeId: string, branch: string) => Promise<boolean>; git: GitOps },
+	root: string,
+	minAgeMs: number,
+	now: number,
+	w: GitWorktree,
+): Promise<void> {
 	const candidate = await changeOrphanWorktreeCandidate(root, minAgeMs, now, w)
 	if (!candidate) return
 	if (!(await args.orphanCheck(candidate.changeId, candidate.branch))) return
 	await destroyWorktree(candidate, args.git)
 }
 
-async function sweepLaneWorktreeIfOrphan(args: { laneOrphanCheck?: (laneId: string) => Promise<boolean>; git: GitOps }, root: string, minAgeMs: number, now: number, w: GitWorktree): Promise<void> {
+async function sweepLaneWorktreeIfOrphan(
+	args: { laneOrphanCheck?: (laneId: string) => Promise<boolean>; git: GitOps },
+	root: string,
+	minAgeMs: number,
+	now: number,
+	w: GitWorktree,
+): Promise<void> {
 	if (!args.laneOrphanCheck) return
 	const candidate = await laneOrphanWorktreeCandidate(root, minAgeMs, now, w)
 	if (!candidate) return
@@ -158,19 +185,34 @@ async function sweepLaneWorktreeIfOrphan(args: { laneOrphanCheck?: (laneId: stri
 	await destroyWorktree(candidate, args.git)
 }
 
-async function changeOrphanWorktreeCandidate(root: string, minAgeMs: number, now: number, w: GitWorktree): Promise<TurnWorktree | null> {
+async function changeOrphanWorktreeCandidate(
+	root: string,
+	minAgeMs: number,
+	now: number,
+	w: GitWorktree,
+): Promise<TurnWorktree | null> {
 	if (!isUnderWorktreeRoot(root, w.path)) return null
 	return candidateInsideChangeWorktreeRoot(root, minAgeMs, now, w)
 }
 
-async function candidateInsideChangeWorktreeRoot(root: string, minAgeMs: number, now: number, w: GitWorktree): Promise<TurnWorktree | null> {
+async function candidateInsideChangeWorktreeRoot(
+	root: string,
+	minAgeMs: number,
+	now: number,
+	w: GitWorktree,
+): Promise<TurnWorktree | null> {
 	const ids = worktreeIdsFromPath(root, w.path)
 	if (!ids) return null
 	if (!(await worktreeOldEnough(w.path, minAgeMs, now))) return null
 	return { worktreePath: w.path, changeId: ids.changeId, branch: worktreeBranch(w, ids.branchSlug) }
 }
 
-async function laneOrphanWorktreeCandidate(root: string, minAgeMs: number, now: number, w: GitWorktree): Promise<TurnWorktree | null> {
+async function laneOrphanWorktreeCandidate(
+	root: string,
+	minAgeMs: number,
+	now: number,
+	w: GitWorktree,
+): Promise<TurnWorktree | null> {
 	if (!isUnderWorktreeRoot(root, w.path)) return null
 	const laneId = laneIdFromPath(root, w.path)
 	if (!laneId) return null
@@ -225,7 +267,14 @@ if (import.meta.vitest) {
 	const { describe, test, expect, beforeEach, afterEach } = import.meta.vitest
 	const { createRepoGit } = await import('../utils/git-ops.ts')
 	const { setupTestRepo } = await import('../test-utils/git-repo.ts')
-	const { mkdir: fsMkdir, mkdtemp, readFile: fsReadFile, rm: fsRm, writeFile: fsWriteFile, stat: fsStat } = await import('node:fs/promises')
+	const {
+		mkdir: fsMkdir,
+		mkdtemp,
+		readFile: fsReadFile,
+		rm: fsRm,
+		writeFile: fsWriteFile,
+		stat: fsStat,
+	} = await import('node:fs/promises')
 	const { tmpdir } = await import('node:os')
 
 	describe('ensureTrowelDir', () => {
@@ -323,15 +372,33 @@ if (import.meta.vitest) {
 		})
 
 		test('ensureWorktree creates a new worktree at .trowel/worktrees/changes/<changeId>/<slug>/', async () => {
-			const wt = await ensureWorktree({ changeId: 'p1', branch: 'feature-a', projectRoot, copyToWorktree: [], git })
+			const wt = await ensureWorktree({
+				changeId: 'p1',
+				branch: 'feature-a',
+				projectRoot,
+				copyToWorktree: [],
+				git,
+			})
 			expect(wt.worktreePath).toBe(path.join(projectRoot, '.trowel', 'worktrees', 'changes', 'p1', 'feature-a'))
 			const s = await fsStat(path.join(wt.worktreePath, 'README.md'))
 			expect(s.isFile()).toBe(true)
 		})
 
 		test('ensureWorktree is idempotent: second call reuses the existing worktree', async () => {
-			const first = await ensureWorktree({ changeId: 'p1', branch: 'feature-a', projectRoot, copyToWorktree: [], git })
-			const second = await ensureWorktree({ changeId: 'p1', branch: 'feature-a', projectRoot, copyToWorktree: [], git })
+			const first = await ensureWorktree({
+				changeId: 'p1',
+				branch: 'feature-a',
+				projectRoot,
+				copyToWorktree: [],
+				git,
+			})
+			const second = await ensureWorktree({
+				changeId: 'p1',
+				branch: 'feature-a',
+				projectRoot,
+				copyToWorktree: [],
+				git,
+			})
 			expect(second.worktreePath).toBe(first.worktreePath)
 			const list = await git.worktreeList()
 			const matches = list.filter((w) => w.path === first.worktreePath)
@@ -340,7 +407,13 @@ if (import.meta.vitest) {
 
 		test('ensureWorktree copies copyToWorktree entries on first creation', async () => {
 			await fsWriteFile(path.join(projectRoot, '.env.local'), 'SECRET=1\n')
-			const wt = await ensureWorktree({ changeId: 'p1', branch: 'feature-a', projectRoot, copyToWorktree: ['.env.local'], git })
+			const wt = await ensureWorktree({
+				changeId: 'p1',
+				branch: 'feature-a',
+				projectRoot,
+				copyToWorktree: ['.env.local'],
+				git,
+			})
 			const copied = await fsReadFile(path.join(wt.worktreePath, '.env.local'), 'utf8')
 			expect(copied).toBe('SECRET=1\n')
 		})
@@ -349,7 +422,9 @@ if (import.meta.vitest) {
 			const wtPath = path.join(projectRoot, '.trowel', 'worktrees', 'changes', 'p1', 'feature-a')
 			await fsMkdir(path.dirname(wtPath), { recursive: true })
 			await git.worktreeAdd(wtPath, 'feature-b')
-			await expect(ensureWorktree({ changeId: 'p1', branch: 'feature-a', projectRoot, copyToWorktree: [], git })).rejects.toThrow(/registered for branch 'feature-b'/)
+			await expect(
+				ensureWorktree({ changeId: 'p1', branch: 'feature-a', projectRoot, copyToWorktree: [], git }),
+			).rejects.toThrow(/registered for branch 'feature-b'/)
 			expect((await git.worktreeList()).find((w) => w.path === wtPath)).toBeDefined()
 			expect((await fsStat(wtPath)).isDirectory()).toBe(true)
 		})
@@ -358,12 +433,20 @@ if (import.meta.vitest) {
 			const wtPath = path.join(projectRoot, '.trowel', 'worktrees', 'changes', 'p1', 'feature-a')
 			await fsMkdir(wtPath, { recursive: true })
 			await fsWriteFile(path.join(wtPath, 'keep.txt'), 'do not delete\n')
-			await expect(ensureWorktree({ changeId: 'p1', branch: 'feature-a', projectRoot, copyToWorktree: [], git })).rejects.toThrow(/already exists/)
+			await expect(
+				ensureWorktree({ changeId: 'p1', branch: 'feature-a', projectRoot, copyToWorktree: [], git }),
+			).rejects.toThrow(/already exists/)
 			expect(await fsReadFile(path.join(wtPath, 'keep.txt'), 'utf8')).toBe('do not delete\n')
 		})
 
 		test('resetWorktree discards uncommitted changes but preserves gitignored files', async () => {
-			const wt = await ensureWorktree({ changeId: 'p1', branch: 'feature-a', projectRoot, copyToWorktree: [], git })
+			const wt = await ensureWorktree({
+				changeId: 'p1',
+				branch: 'feature-a',
+				projectRoot,
+				copyToWorktree: [],
+				git,
+			})
 			await fsWriteFile(path.join(wt.worktreePath, '.gitignore'), 'keep/\n')
 			await fsMkdir(path.join(wt.worktreePath, 'keep'), { recursive: true })
 			await fsWriteFile(path.join(wt.worktreePath, 'keep', 'a.txt'), 'gitignored\n')
@@ -375,7 +458,13 @@ if (import.meta.vitest) {
 		})
 
 		test('destroyWorktree removes the worktree from git and from disk; second call is idempotent', async () => {
-			const wt = await ensureWorktree({ changeId: 'p1', branch: 'feature-a', projectRoot, copyToWorktree: [], git })
+			const wt = await ensureWorktree({
+				changeId: 'p1',
+				branch: 'feature-a',
+				projectRoot,
+				copyToWorktree: [],
+				git,
+			})
 			await fsWriteFile(path.join(wt.worktreePath, 'dirty.txt'), 'leftover\n')
 			await destroyWorktree(wt, git)
 			expect((await git.worktreeList()).find((w) => w.path === wt.worktreePath)).toBeUndefined()
@@ -384,8 +473,20 @@ if (import.meta.vitest) {
 		})
 
 		test('sweepOrphanWorktrees removes orphans older than cleanupAge and keeps active ones', async () => {
-			const wtOrphan = await ensureWorktree({ changeId: 'p1', branch: 'feature-a', projectRoot, copyToWorktree: [], git })
-			const wtActive = await ensureWorktree({ changeId: 'p1', branch: 'feature-b', projectRoot, copyToWorktree: [], git })
+			const wtOrphan = await ensureWorktree({
+				changeId: 'p1',
+				branch: 'feature-a',
+				projectRoot,
+				copyToWorktree: [],
+				git,
+			})
+			const wtActive = await ensureWorktree({
+				changeId: 'p1',
+				branch: 'feature-b',
+				projectRoot,
+				copyToWorktree: [],
+				git,
+			})
 
 			await sweepOrphanWorktrees({
 				projectRoot,
@@ -400,7 +501,13 @@ if (import.meta.vitest) {
 		})
 
 		test('sweepOrphanWorktrees skips worktrees younger than cleanupAge even when orphanCheck says orphan', async () => {
-			const wt = await ensureWorktree({ changeId: 'p1', branch: 'feature-a', projectRoot, copyToWorktree: [], git })
+			const wt = await ensureWorktree({
+				changeId: 'p1',
+				branch: 'feature-a',
+				projectRoot,
+				copyToWorktree: [],
+				git,
+			})
 			await sweepOrphanWorktrees({
 				projectRoot,
 				git,

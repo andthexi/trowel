@@ -13,27 +13,27 @@ The `Backend` concept is split. What was previously one interface that bundled *
 
 PR-flow operations — `openDraftPr`, `markPrReady`, `fetchPrFeedback`, `getPrState` — live as **free utility functions** in `src/work/pr-flow.ts`, taking a `gh: GhRunner` plus primitives (slice, branch, prNumber). They are not methods on any storage; the loop calls them directly when `usePrs: true`.
 
-Storage / flag compatibility is enforced by **capability primitives**. Each storage declares which capabilities it opts into (today the only one is `prFlow: boolean`). Flags that require a capability the storage doesn't expose are rejected at **config load**, with a precise error message. Capabilities are storage *opinions*, not pure technical-can-do — a storage author may decline a capability for UX coherence.
+Storage / flag compatibility is enforced by **capability primitives**. Each storage declares which capabilities it opts into (today the only one is `prFlow: boolean`). Flags that require a capability the storage doesn't expose are rejected at **config load**, with a precise error message. Capabilities are storage _opinions_, not pure technical-can-do — a storage author may decline a capability for UX coherence.
 
 The new `Storage` interface shape:
 
 ```ts
 interface Storage {
-  readonly name: string
-  readonly defaultBranchPrefix: string
-  readonly capabilities: { prFlow: boolean }
+	readonly name: string
+	readonly defaultBranchPrefix: string
+	readonly capabilities: { prFlow: boolean }
 
-  // PRD CRUD
-  createPrd(spec: PrdSpec): Promise<{ id: string; branch: string }>
-  branchForExisting(id: string): Promise<string>
-  findPrd(id: string): Promise<PrdRecord | null>
-  listPrds(opts: { state: 'open' | 'closed' | 'all' }): Promise<PrdSummary[]>
-  closePrd(id: string): Promise<void>
+	// PRD CRUD
+	createPrd(spec: PrdSpec): Promise<{ id: string; branch: string }>
+	branchForExisting(id: string): Promise<string>
+	findPrd(id: string): Promise<PrdRecord | null>
+	listPrds(opts: { state: 'open' | 'closed' | 'all' }): Promise<PrdSummary[]>
+	closePrd(id: string): Promise<void>
 
-  // Slice CRUD
-  createSlice(prdId: string, spec: SliceSpec): Promise<Slice>
-  findSlices(prdId: string): Promise<Slice[]>          // raw; no prState/branchAhead/bucket
-  updateSlice(prdId: string, sliceId: string, patch: SlicePatch): Promise<void>
+	// Slice CRUD
+	createSlice(prdId: string, spec: SliceSpec): Promise<Slice>
+	findSlices(prdId: string): Promise<Slice[]> // raw; no prState/branchAhead/bucket
+	updateSlice(prdId: string, sliceId: string, patch: SlicePatch): Promise<void>
 }
 ```
 
@@ -56,6 +56,7 @@ The `Slice` shape simplifies — `prState`, `branchAhead`, and `bucket` are remo
 ## Consequences
 
 ### Code structure
+
 - **New module `src/work/pr-flow.ts`** exports `openDraftPr`, `markPrReady`, `fetchPrFeedback`, `getPrState`, each taking `gh: GhRunner` + the primitives it needs. No class, no `this`.
 - **`src/work/loop.ts`** absorbs `classifySlice`, `reconcileSlices`, `prepareImplement`/`landImplement`, `prepareReview`/`landReview`, `prepareAddress`/`landAddress`. These become free functions or methods on a `LoopDriver` instance, parameterized by `Storage` + `GitOps` + config flags. They orchestrate storage mutations + GitOps + PR-flow utils + sandbox spawn.
 - **`src/backends/`** is renamed to `src/storages/`. `src/storages/implementations/file.ts` and `src/storages/implementations/issue.ts` shrink substantially — only their CRUD methods survive.
@@ -64,12 +65,14 @@ The `Slice` shape simplifies — `prState`, `branchAhead`, and `bucket` are remo
 - **Existing per-phase commands (`trowel implement`, `trowel review`, `trowel address`)** call into the loop's phase functions directly, bypassing `classifySlice`. The error message for `trowel review` against a storage without `prFlow` becomes "review requires capability `prFlow`; storage `<name>` does not declare it" — surfaced at the command layer, not from a backend's throw.
 
 ### Config schema
+
 - **`config.work.perSliceBranches: boolean`** is added, default `true`.
 - **`config.work.usePrs: boolean`** survives, default `false`. Validation: requires capability `prFlow` on the chosen storage; otherwise config-load errors.
 - **`config.work.review: boolean`** survives, default `false`. Validation: requires `usePrs: true`.
 - **`config.backend`** → **`config.storage`**. CLI flag `--backend` → `--storage`. No compatibility alias.
 
 ### Slice shape
+
 - **Storage-returned `Slice`**: `{ id, title, body, state, readyForAgent, needsRevision, blockedBy }`. No computed fields.
 - **Loop-internal slice view**: the loop wraps the storage's `Slice` into a richer in-memory type (`ClassifiedSlice` or similar) that adds `prState`, `branchAhead`, `bucket` when needed for classification. This wrapping happens inside the loop and is invisible to commands consuming `findSlices` for display (status, list).
 - **`trowel status` and `trowel list`** that today render the slice's `bucket` either call the loop's classifier directly with the storage's raw slice, or read pre-classified output from a shared classification helper. Either way, the per-storage-`bucket`-assignment path in `findSlices` goes away.
@@ -80,21 +83,24 @@ The `Slice` shape simplifies — `prState`, `branchAhead`, and `bucket` are remo
 - **`PrdSummary` gains a `createdAt: string` field** (ISO timestamp). The `issue` storage reads native `created_at` from the GitHub issue object; the `file` storage reads it from `PrdStore`. Storages return unsorted; sorting is the consumer's responsibility. The current `file.ts:listPrds` internal `summaries.sort((a, b) => b.createdAt.localeCompare(a.createdAt))` is moved out into the command layer (e.g. `src/commands/list.ts`) so the rule "newest-first" applies uniformly regardless of storage, and other consumers can sort differently if they wish.
 
 ### Capability validation
+
 - Validation runs at **config load**, after the storage instance is constructed but before any work happens. The validator reads `storage.capabilities` and walks the user's `config.work.*` flags. Any flag that requires a missing capability triggers a precise error: `config.work.<flag> requires capability '<cap>', but storage '<name>' does not declare it`.
 - The `capabilities` field on `Storage` is a readonly object; storages declare it at construction. Future capabilities can be added as new boolean fields; missing capabilities default `false` at the validator's read.
 
 ### Migration / staging
+
 - The pivot is large enough to land in multiple commits / PRs. A reasonable order:
-  1. Introduce `Storage` type alongside `Backend` (or rename `Backend` directly — the codebase is small enough).
-  2. Move `classifySlice` + `reconcileSlices` to the loop. `Slice` drops `bucket`/`prState`/`branchAhead`.
-  3. Move `prepare*`/`land*` from storages to the loop. Storages lose all phase methods.
-  4. Extract PR-flow utils to `src/work/pr-flow.ts`.
-  5. Add `capabilities` + config-validation.
-  6. Promote `perSliceBranches` to a top-level flag.
-  7. Rename `--backend` / `config.backend` and finalize file moves.
+    1. Introduce `Storage` type alongside `Backend` (or rename `Backend` directly — the codebase is small enough).
+    2. Move `classifySlice` + `reconcileSlices` to the loop. `Slice` drops `bucket`/`prState`/`branchAhead`.
+    3. Move `prepare*`/`land*` from storages to the loop. Storages lose all phase methods.
+    4. Extract PR-flow utils to `src/work/pr-flow.ts`.
+    5. Add `capabilities` + config-validation.
+    6. Promote `perSliceBranches` to a top-level flag.
+    7. Rename `--backend` / `config.backend` and finalize file moves.
 - The two earlier ADRs (`2026-05-13-unified-gitops-via-module-factory.md`, `2026-05-13-file-backend-no-auto-commits.md`) are orthogonal and can land before or after this pivot in any order. They reference `BackendDeps`; their references update when this pivot's rename lands.
 
 ### Supersession (deferred to implementation)
+
 - **`2026-05-12-unified-loop-via-backend-primitives.md`** is superseded. The per-role primitives it added to the `Backend` interface move off the storage into the loop driver. The "throw on unsupported phase" pattern goes away (there are no unsupported phases at the storage layer because storages no longer have phase methods).
 - **`2026-05-11-backend-owns-slice-bucket-classification.md`** is superseded. Bucket classification moves to the loop; the storage no longer assigns buckets inside `findSlices`.
 - **`2026-05-11-optional-pr-flow-on-issue-backend.md`** is superseded. The `usePrs` flag survives but is no longer storage-bound — it's a universal flag, capability-gated.

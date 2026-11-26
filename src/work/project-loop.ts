@@ -25,7 +25,16 @@ export type ProjectLoopDeps = {
 	storage: Storage
 	git: GitOps
 	gh: GhOps
-	spawnTurn: (changeId: string, args: { role: Role; slice?: ClassifiedSlice; change?: Pick<Change, 'id' | 'title' | 'body'>; branch: string; turnIn: TurnIn }) => Promise<TurnOut>
+	spawnTurn: (
+		changeId: string,
+		args: {
+			role: Role
+			slice?: ClassifiedSlice
+			change?: Pick<Change, 'id' | 'title' | 'body'>
+			branch: string
+			turnIn: TurnIn
+		},
+	) => Promise<TurnOut>
 	log: (msg: string) => void
 	config: ProjectLoopConfig
 	projectRoot?: string
@@ -53,7 +62,12 @@ type ProjectLoopState = {
 	idlePolls: number
 }
 
-type ChangeWorkSnapshot = { change: Change; slices: ClassifiedSlice[]; state: ReturnType<typeof computeChangeState>; facts: ChangeStateFacts }
+type ChangeWorkSnapshot = {
+	change: Change
+	slices: ClassifiedSlice[]
+	state: ReturnType<typeof computeChangeState>
+	facts: ChangeStateFacts
+}
 
 export async function runProjectLoop(deps: ProjectLoopDeps, opts: ProjectLoopOptions = {}): Promise<void> {
 	const state = projectLoopState(deps, opts)
@@ -103,7 +117,11 @@ function effectiveConcurrency(configCap: number | null): number {
 	return Math.max(1, Math.floor(cap))
 }
 
-async function findNextClaim(state: ProjectLoopState, claimed: Set<string>, claimedBranches: Set<string>): Promise<Claim | null> {
+async function findNextClaim(
+	state: ProjectLoopState,
+	claimed: Set<string>,
+	claimedBranches: Set<string>,
+): Promise<Claim | null> {
 	for (const snapshot of await readProjectSnapshots(state.deps)) {
 		const claim = actionableClaimForSnapshot(state, snapshot, claimed, claimedBranches)
 		if (claim) return claim
@@ -122,20 +140,39 @@ async function readProjectSnapshots(deps: ProjectLoopDeps): Promise<ChangeWorkSn
 	const snapshots: ChangeWorkSnapshot[] = []
 	for (const change of changes) {
 		const slices = await reader.findSlices(change.id)
-		const facts = await collectChangeStateFacts(change, slices, { gh: deps.gh, git: deps.git, needsRevisionLabel: deps.config.needsRevisionLabel })
-		snapshots.push({ change, slices, facts, state: computeChangeState(change, slices, facts, { needsRevisionLabel: deps.config.needsRevisionLabel }) })
+		const facts = await collectChangeStateFacts(change, slices, {
+			gh: deps.gh,
+			git: deps.git,
+			needsRevisionLabel: deps.config.needsRevisionLabel,
+		})
+		snapshots.push({
+			change,
+			slices,
+			facts,
+			state: computeChangeState(change, slices, facts, { needsRevisionLabel: deps.config.needsRevisionLabel }),
+		})
 	}
 	return snapshots
 }
 
-function actionableClaimForSnapshot(state: ProjectLoopState, snapshot: ChangeWorkSnapshot, claimed: Set<string>, claimedBranches: Set<string>): Claim | null {
+function actionableClaimForSnapshot(
+	state: ProjectLoopState,
+	snapshot: ChangeWorkSnapshot,
+	claimed: Set<string>,
+	claimedBranches: Set<string>,
+): Claim | null {
 	if (snapshot.state === 'needs-revision') return closeOutReviewClaim(state, snapshot, claimed, claimedBranches)
 	if (snapshot.state === 'open') return sliceClaim(state, snapshot.change, snapshot.slices, claimed, claimedBranches)
 	reportProjectState(state, snapshot)
 	return null
 }
 
-function closeOutReviewClaim(state: ProjectLoopState, snapshot: ChangeWorkSnapshot, claimed: Set<string>, claimedBranches: Set<string>): Claim | null {
+function closeOutReviewClaim(
+	state: ProjectLoopState,
+	snapshot: ChangeWorkSnapshot,
+	claimed: Set<string>,
+	claimedBranches: Set<string>,
+): Claim | null {
 	const change = snapshot.change
 	const key = closeOutReviewKey(change.id)
 	const branchKey = change.changeBranch
@@ -147,11 +184,20 @@ function closeOutReviewClaim(state: ProjectLoopState, snapshot: ChangeWorkSnapsh
 	return { kind: 'close-out-review', change, key, branchKey }
 }
 
-function sliceClaim(state: ProjectLoopState, change: Change, slices: ClassifiedSlice[], claimed: Set<string>, claimedBranches: Set<string>): Claim | null {
+function sliceClaim(
+	state: ProjectLoopState,
+	change: Change,
+	slices: ClassifiedSlice[],
+	claimed: Set<string>,
+	claimedBranches: Set<string>,
+): Claim | null {
 	const config = sliceConfig(state.deps.config)
 	for (const slice of slices) {
 		const key = sliceKey(change.id, slice.id)
-		const branchKey = schedulerBranchKey(slice, { perSliceBranches: state.deps.config.perSliceBranches, changeBranch: change.changeBranch })
+		const branchKey = schedulerBranchKey(slice, {
+			perSliceBranches: state.deps.config.perSliceBranches,
+			changeBranch: change.changeBranch,
+		})
 		if (state.failedSlices.has(key)) continue
 		if (state.deferredSlices.has(key)) continue
 		if (!claimAvailable(state, key, branchKey, claimed, claimedBranches)) continue
@@ -166,12 +212,21 @@ function sliceConfig(config: ProjectLoopConfig): ClassifySliceConfig {
 	return { pr: config.pr, audit: config.audit, perSliceBranches: config.perSliceBranches }
 }
 
-function schedulerBranchKey(slice: Pick<Slice, 'sliceBranch'>, opts: { perSliceBranches: boolean; changeBranch: string }): string | null {
+function schedulerBranchKey(
+	slice: Pick<Slice, 'sliceBranch'>,
+	opts: { perSliceBranches: boolean; changeBranch: string },
+): string | null {
 	if (slice.sliceBranch !== null) return slice.sliceBranch
 	return opts.perSliceBranches ? null : opts.changeBranch
 }
 
-function claimAvailable(state: ProjectLoopState, key: string, branchKey: string | null, claimed: Set<string>, claimedBranches: Set<string>): boolean {
+function claimAvailable(
+	state: ProjectLoopState,
+	key: string,
+	branchKey: string | null,
+	claimed: Set<string>,
+	claimedBranches: Set<string>,
+): boolean {
 	if (state.running.has(key)) return false
 	if (claimed.has(key)) return false
 	if (branchKey === null) return true
@@ -196,19 +251,26 @@ async function processSliceClaim(state: ProjectLoopState, claim: Extract<Claim, 
 	try {
 		const outcome = await processSlice(claim.change.id, claim.slice, loopDepsForChange(state, claim.change))
 		if (outcome === 'partial') {
-			state.deps.log(`[work change-${claim.change.id} slice-${claim.slice.id}] partial; skipping for the rest of this run`)
+			state.deps.log(
+				`[work change-${claim.change.id} slice-${claim.slice.id}] partial; skipping for the rest of this run`,
+			)
 			state.failedSlices.add(claim.key)
 		}
 		if (outcome === 'skipped') state.failedSlices.add(claim.key)
 		if (outcome === 'deferred') state.deferredSlices.add(claim.key)
 	} catch (error) {
 		const msg = error instanceof Error ? error.message : String(error)
-		state.deps.log(`[work change-${claim.change.id} slice-${claim.slice.id}] error: ${msg}; skipping for the rest of this run`)
+		state.deps.log(
+			`[work change-${claim.change.id} slice-${claim.slice.id}] error: ${msg}; skipping for the rest of this run`,
+		)
 		state.failedSlices.add(claim.key)
 	}
 }
 
-async function processCloseOutReviewClaim(state: ProjectLoopState, claim: Extract<Claim, { kind: 'close-out-review' }>): Promise<void> {
+async function processCloseOutReviewClaim(
+	state: ProjectLoopState,
+	claim: Extract<Claim, { kind: 'close-out-review' }>,
+): Promise<void> {
 	state.attemptedCloseOutReviews.add(claim.change.id)
 	try {
 		const outcome = await runCloseOutReview(claim.change, {
@@ -219,10 +281,15 @@ async function processCloseOutReviewClaim(state: ProjectLoopState, claim: Extrac
 			needsRevisionLabel: state.deps.config.needsRevisionLabel,
 			projectRoot: state.deps.projectRoot,
 		})
-		if (outcome === 'partial') state.deps.log(`[work change-${claim.change.id}] partial; skipping Close-out PR revision for the rest of this run`)
+		if (outcome === 'partial')
+			state.deps.log(
+				`[work change-${claim.change.id}] partial; skipping Close-out PR revision for the rest of this run`,
+			)
 	} catch (error) {
 		const msg = error instanceof Error ? error.message : String(error)
-		state.deps.log(`[work change-${claim.change.id}] error: ${msg}; skipping Close-out PR revision for the rest of this run`)
+		state.deps.log(
+			`[work change-${claim.change.id}] error: ${msg}; skipping Close-out PR revision for the rest of this run`,
+		)
 	}
 }
 
@@ -232,7 +299,13 @@ function loopDepsForChange(state: ProjectLoopState, change: Change) {
 		git: state.deps.git,
 		gh: state.deps.gh,
 		changeBranch: change.changeBranch,
-		spawnTurn: (args: { role: Role; slice?: ClassifiedSlice; change?: Pick<Change, 'id' | 'title' | 'body'>; branch: string; turnIn: TurnIn }) => state.deps.spawnTurn(change.id, args),
+		spawnTurn: (args: {
+			role: Role
+			slice?: ClassifiedSlice
+			change?: Pick<Change, 'id' | 'title' | 'body'>
+			branch: string
+			turnIn: TurnIn
+		}) => state.deps.spawnTurn(change.id, args),
 		log: state.deps.log,
 		config: state.deps.config,
 		projectRoot: state.deps.projectRoot,
@@ -257,12 +330,16 @@ async function handleProjectIdle(state: ProjectLoopState): Promise<boolean> {
 }
 
 async function projectHasNonTerminalChanges(state: ProjectLoopState): Promise<boolean> {
-	return (await readProjectSnapshots(state.deps)).some((snapshot) => snapshot.state !== 'done' && snapshot.state !== 'aborted')
+	return (await readProjectSnapshots(state.deps)).some(
+		(snapshot) => snapshot.state !== 'done' && snapshot.state !== 'aborted',
+	)
 }
 
 function logIdlePoll(state: ProjectLoopState): void {
-	if (state.idlePolls === 1) state.deps.log(`[work] no actionable work; polling every ${state.deps.config.loopPollSeconds}s`)
-	else if (state.idlePolls % 10 === 0) state.deps.log(`[work] still no actionable work after ${state.idlePolls} polls`)
+	if (state.idlePolls === 1)
+		state.deps.log(`[work] no actionable work; polling every ${state.deps.config.loopPollSeconds}s`)
+	else if (state.idlePolls % 10 === 0)
+		state.deps.log(`[work] still no actionable work after ${state.idlePolls} polls`)
 }
 
 function reportProjectState(state: ProjectLoopState, snapshot: ChangeWorkSnapshot): void {
@@ -285,7 +362,8 @@ function projectStateMessage(snapshot: ChangeWorkSnapshot): string {
 		case 'needs-revision':
 			return `[work change-${change.id}] state=needs-revision; Close-out PR needs revision; restart work to retry Reviewer if needed`
 		case 'awaiting-review':
-			if (closeOutPr?.isDraft) return `[work change-${change.id}] state=awaiting-review; existing draft Close-out PR #${closeOutPr.number}; make it ready or close it before retrying`
+			if (closeOutPr?.isDraft)
+				return `[work change-${change.id}] state=awaiting-review; existing draft Close-out PR #${closeOutPr.number}; make it ready or close it before retrying`
 			return `[work change-${change.id}] state=awaiting-review; Close-out PR awaiting review or merge; run: ${ship}`
 		case 'landed':
 			return `[work change-${change.id}] non-work state=landed; merged to Target branch but not finalized; run: ${ship}`
@@ -376,7 +454,14 @@ if (import.meta.vitest) {
 			gh,
 			spawnTurn: async () => ({ verdict: 'partial', commits: 0 }),
 			log: () => {},
-			config: { pr: false, audit: false, perSliceBranches: true, maxConcurrent: 1, mergeNoVerify: false, loopPollSeconds: 30 },
+			config: {
+				pr: false,
+				audit: false,
+				perSliceBranches: true,
+				maxConcurrent: 1,
+				mergeNoVerify: false,
+				loopPollSeconds: 30,
+			},
 			...overrides,
 		}
 	}
@@ -386,16 +471,18 @@ if (import.meta.vitest) {
 			const old = change({ id: 'old', createdAt: '2026-01-01T00:00:00.000Z', changeBranch: 'change-old' })
 			const newer = change({ id: 'new', createdAt: '2026-01-02T00:00:00.000Z', changeBranch: 'change-new' })
 			const calls: string[] = []
-			await runProjectLoop(deps({
-				storage: storage([newer, old], {
-					old: [slice({ id: 's-old', sliceBranch: 'change-old/slice' })],
-					new: [slice({ id: 's-new', sliceBranch: 'change-new/slice' })],
+			await runProjectLoop(
+				deps({
+					storage: storage([newer, old], {
+						old: [slice({ id: 's-old', sliceBranch: 'change-old/slice' })],
+						new: [slice({ id: 's-new', sliceBranch: 'change-new/slice' })],
+					}),
+					spawnTurn: async (changeId, args) => {
+						calls.push(`${changeId}:${args.slice?.id}`)
+						return { verdict: 'partial', commits: 0 }
+					},
 				}),
-				spawnTurn: async (changeId, args) => {
-					calls.push(`${changeId}:${args.slice?.id}`)
-					return { verdict: 'partial', commits: 0 }
-				},
-			}))
+			)
 			expect(calls).toEqual(['old:s-old', 'new:s-new'])
 		})
 
@@ -404,25 +491,38 @@ if (import.meta.vitest) {
 			const b = change({ id: 'b', createdAt: '2026-01-02T00:00:00.000Z', changeBranch: 'change-b' })
 			let releaseFirst!: () => void
 			let firstStarted!: () => void
-			const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve })
-			const startedGate = new Promise<void>((resolve) => { firstStarted = resolve })
+			const firstGate = new Promise<void>((resolve) => {
+				releaseFirst = resolve
+			})
+			const startedGate = new Promise<void>((resolve) => {
+				firstStarted = resolve
+			})
 			const events: string[] = []
-			const running = runProjectLoop(deps({
-				storage: storage([a, b], {
-					a: [slice({ id: 's-a', sliceBranch: 'shared' })],
-					b: [slice({ id: 's-b', sliceBranch: 'shared' })],
+			const running = runProjectLoop(
+				deps({
+					storage: storage([a, b], {
+						a: [slice({ id: 's-a', sliceBranch: 'shared' })],
+						b: [slice({ id: 's-b', sliceBranch: 'shared' })],
+					}),
+					config: {
+						pr: false,
+						audit: false,
+						perSliceBranches: true,
+						maxConcurrent: 2,
+						mergeNoVerify: false,
+						loopPollSeconds: 30,
+					},
+					spawnTurn: async (changeId) => {
+						events.push(`${changeId}:start`)
+						if (changeId === 'a') {
+							firstStarted()
+							await firstGate
+						}
+						events.push(`${changeId}:finish`)
+						return { verdict: 'partial', commits: 0 }
+					},
 				}),
-				config: { pr: false, audit: false, perSliceBranches: true, maxConcurrent: 2, mergeNoVerify: false, loopPollSeconds: 30 },
-				spawnTurn: async (changeId) => {
-					events.push(`${changeId}:start`)
-					if (changeId === 'a') {
-						firstStarted()
-						await firstGate
-					}
-					events.push(`${changeId}:finish`)
-					return { verdict: 'partial', commits: 0 }
-				},
-			}))
+			)
 			await startedGate
 			expect(events).toEqual(['a:start'])
 			releaseFirst()
@@ -433,21 +533,35 @@ if (import.meta.vitest) {
 		test('runs one Close-out Reviewer claim for a needs-revision Change', async () => {
 			const c = change({ id: '3', changeBranch: 'change-3' })
 			const { gh } = recordingGhOps({
-				findAnyPrByHead: async (head) => (head === 'change-3' ? { number: 12, state: 'OPEN', labels: [{ name: 'needs-revision' }] } : null),
+				findAnyPrByHead: async (head) =>
+					head === 'change-3' ? { number: 12, state: 'OPEN', labels: [{ name: 'needs-revision' }] } : null,
 				findPrNumberByHead: async () => 12,
-				fetchPrThread: async () => [{ author: { login: 'reviewer' }, createdAt: '2026-01-01T00:00:00.000Z', body: 'please revise' }],
+				fetchPrThread: async () => [
+					{ author: { login: 'reviewer' }, createdAt: '2026-01-01T00:00:00.000Z', body: 'please revise' },
+				],
 			})
 			const calls: string[] = []
-			await runProjectLoop(deps({
-				storage: storage([c], { 3: [slice({ closedAt: '2026-06-04T00:00:00.000Z', readyForAgent: false })] }),
-				git: noopGitOps({ commitsAhead: async () => 1 }),
-				gh,
-				config: { pr: true, audit: false, perSliceBranches: true, maxConcurrent: 1, mergeNoVerify: false, loopPollSeconds: 30 },
-				spawnTurn: async (changeId, args) => {
-					calls.push(`${changeId}:${args.role}:${args.change?.id}:${args.branch}`)
-					return { verdict: 'partial', commits: 0 }
-				},
-			}))
+			await runProjectLoop(
+				deps({
+					storage: storage([c], {
+						3: [slice({ closedAt: '2026-06-04T00:00:00.000Z', readyForAgent: false })],
+					}),
+					git: noopGitOps({ commitsAhead: async () => 1 }),
+					gh,
+					config: {
+						pr: true,
+						audit: false,
+						perSliceBranches: true,
+						maxConcurrent: 1,
+						mergeNoVerify: false,
+						loopPollSeconds: 30,
+					},
+					spawnTurn: async (changeId, args) => {
+						calls.push(`${changeId}:${args.role}:${args.change?.id}:${args.branch}`)
+						return { verdict: 'partial', commits: 0 }
+					},
+				}),
+			)
 			expect(calls).toEqual(['3:review:3:change-3'])
 		})
 
@@ -455,22 +569,36 @@ if (import.meta.vitest) {
 			const c = change({ id: '3', changeBranch: 'change-3' })
 			const logs: string[] = []
 			const { gh } = recordingGhOps({
-				findAnyPrByHead: async (head) => (head === 'change-3' ? { number: 12, state: 'OPEN', labels: [{ name: 'needs-revision' }] } : null),
+				findAnyPrByHead: async (head) =>
+					head === 'change-3' ? { number: 12, state: 'OPEN', labels: [{ name: 'needs-revision' }] } : null,
 				findPrNumberByHead: async () => 12,
-				fetchPrThread: async () => [{ author: { login: 'reviewer' }, createdAt: '2025-12-31T23:59:59.000Z', body: 'old revise' }],
+				fetchPrThread: async () => [
+					{ author: { login: 'reviewer' }, createdAt: '2025-12-31T23:59:59.000Z', body: 'old revise' },
+				],
 			})
 			let spawnCalls = 0
-			await runProjectLoop(deps({
-				storage: storage([c], { 3: [slice({ closedAt: '2026-06-04T00:00:00.000Z', readyForAgent: false })] }),
-				git: noopGitOps({ commitsAhead: async () => 1 }),
-				gh,
-				log: (m) => logs.push(m),
-				config: { pr: true, audit: false, perSliceBranches: true, maxConcurrent: 1, mergeNoVerify: false, loopPollSeconds: 30 },
-				spawnTurn: async () => {
-					spawnCalls += 1
-					return { verdict: 'ready', commits: 0 }
-				},
-			}))
+			await runProjectLoop(
+				deps({
+					storage: storage([c], {
+						3: [slice({ closedAt: '2026-06-04T00:00:00.000Z', readyForAgent: false })],
+					}),
+					git: noopGitOps({ commitsAhead: async () => 1 }),
+					gh,
+					log: (m) => logs.push(m),
+					config: {
+						pr: true,
+						audit: false,
+						perSliceBranches: true,
+						maxConcurrent: 1,
+						mergeNoVerify: false,
+						loopPollSeconds: 30,
+					},
+					spawnTurn: async () => {
+						spawnCalls += 1
+						return { verdict: 'ready', commits: 0 }
+					},
+				}),
+			)
 			expect(spawnCalls).toBe(0)
 			expect(logs.join('\n')).toContain('no Fresh PR feedback after latest commit')
 		})

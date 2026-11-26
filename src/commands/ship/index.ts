@@ -46,7 +46,12 @@ async function runShip(changeId: string, rt: ShipRuntime): Promise<void> {
 	try {
 		context = await offerSlicePrMergesBeforeCloseOut(context, rt)
 		if (shipMayRunCleanup(context.state))
-			await refuseCurrentCleanupBranch({ change: context.change, slices: context.slices, targetBranch: context.targetBranch, rt })
+			await refuseCurrentCleanupBranch({
+				change: context.change,
+				slices: context.slices,
+				targetBranch: context.targetBranch,
+				rt,
+			})
 		await shipByState(context, rt)
 		shipSucceeded = true
 	} finally {
@@ -88,7 +93,9 @@ async function shipByState(context: ShipContext, rt: ShipRuntime): Promise<void>
 			)
 			return
 		case 'needs-revision':
-			throw new Error(`Change ${context.change.id} Close-out PR needs revision. Run: trowel change work ${context.change.id}`)
+			throw new Error(
+				`Change ${context.change.id} Close-out PR needs revision. Run: trowel change work ${context.change.id}`,
+			)
 		case 'landed':
 			await finalizeLandedChange(context.change, rt)
 			await cleanupAfterShip(context.change, context.targetBranch, rt, true)
@@ -104,11 +111,21 @@ async function shipByState(context: ShipContext, rt: ShipRuntime): Promise<void>
 
 async function loadShipContext(changeId: string, rt: ShipRuntime): Promise<ShipContext> {
 	const change = await loadChange(changeId, rt)
-	const slices = await classifySlicesForChange({ storage: rt.storage, gh: rt.gh, changeId, pr: rt.pr, needsRevisionLabel: rt.needsRevisionLabel })
+	const slices = await classifySlicesForChange({
+		storage: rt.storage,
+		gh: rt.gh,
+		changeId,
+		pr: rt.pr,
+		needsRevisionLabel: rt.needsRevisionLabel,
+	})
 	return {
 		change,
 		slices,
-		state: await classifyChange(change, slices, { gh: rt.gh, git: rt.git, needsRevisionLabel: rt.needsRevisionLabel }),
+		state: await classifyChange(change, slices, {
+			gh: rt.gh,
+			git: rt.git,
+			needsRevisionLabel: rt.needsRevisionLabel,
+		}),
 		targetBranch: change.targetBranch,
 	}
 }
@@ -134,14 +151,18 @@ async function requireCleanTree(rt: ShipRuntime): Promise<void> {
 	if (!(await rt.git.isWorkingTreeClean())) throw new Error('working tree is dirty; commit or stash before shipping')
 }
 
-async function loadChange(changeId: string, rt: ShipRuntime): Promise<NonNullable<Awaited<ReturnType<Storage['findChange']>>>> {
+async function loadChange(
+	changeId: string,
+	rt: ShipRuntime,
+): Promise<NonNullable<Awaited<ReturnType<Storage['findChange']>>>> {
 	const change = await rt.storage.findChange(changeId)
 	if (!change) throw new Error(`Change '${changeId}' not found`)
 	return change
 }
 
 function notReadyError(changeId: string, blockers: ClassifiedSlice[]): Error {
-	const sliceLines = blockers.length > 0 ? blockers.map((s) => `  ${s.id}  ${s.state}  ${s.title}`).join('\n') : '  (none)'
+	const sliceLines =
+		blockers.length > 0 ? blockers.map((s) => `  ${s.id}  ${s.state}  ${s.title}`).join('\n') : '  (none)'
 	return new Error(
 		`Change ${changeId} is open and not ready to ship.\n\nNon-done slices:\n${sliceLines}\n\nRun: trowel change work ${changeId}`,
 	)
@@ -170,7 +191,9 @@ async function shipViaMerge(change: Change, targetBranch: string, rt: ShipRuntim
 }
 
 async function confirmShipConflict(summary: MergeConflictSummary, rt: ShipRuntime): Promise<boolean> {
-	return rt.confirm(`Merge conflict preflight predicted conflicts.\n${formatMergeConflictDetails(summary)}\n\nAttempt merge anyway? [y/N]`)
+	return rt.confirm(
+		`Merge conflict preflight predicted conflicts.\n${formatMergeConflictDetails(summary)}\n\nAttempt merge anyway? [y/N]`,
+	)
 }
 
 async function shipViaPr(change: Change, targetBranch: string, rt: ShipRuntime): Promise<boolean> {
@@ -187,7 +210,9 @@ async function shipViaPr(change: Change, targetBranch: string, rt: ShipRuntime):
 	)
 	const existing = await rt.gh.findAnyPrByHead(change.changeBranch)
 	if (existing?.state === 'OPEN' && existing.isDraft) {
-		rt.stdout(`[ship change-${change.id}] Close-out PR #${existing.number} is draft; make it ready or close it before retrying\n`)
+		rt.stdout(
+			`[ship change-${change.id}] Close-out PR #${existing.number} is draft; make it ready or close it before retrying\n`,
+		)
 		return false
 	}
 	const prNumber = existing?.state === 'OPEN' ? existing.number : await rt.gh.findPrNumberByHead(change.changeBranch)
@@ -197,7 +222,10 @@ async function shipViaPr(change: Change, targetBranch: string, rt: ShipRuntime):
 		rt.stdout(`[ship change-${change.id}] Close-out PR #${prNumber} is not mergeable: ${mergeability.reason}\n`)
 		return false
 	}
-	if (!(await optionalConfirm(rt, `Merge Close-out PR #${prNumber} for Change ${change.id} "${change.title}"? [y/N]`))) return false
+	if (
+		!(await optionalConfirm(rt, `Merge Close-out PR #${prNumber} for Change ${change.id} "${change.title}"? [y/N]`))
+	)
+		return false
 	await rt.gh.mergePr(prNumber, rt.mergeMethod)
 	return await branchCleanupAllowedAfterCloseOut(change.id, rt)
 }
@@ -212,10 +240,19 @@ async function branchCleanupAllowedAfterCloseOut(changeId: string, rt: ShipRunti
 }
 
 async function offerSlicePrMergesBeforeCloseOut(context: ShipContext, rt: ShipRuntime): Promise<ShipContext> {
-	if (!rt.pr || !rt.interactive || context.state === 'aborted' || context.state === 'done' || context.state === 'landed') return context
+	if (
+		!rt.pr ||
+		!rt.interactive ||
+		context.state === 'aborted' ||
+		context.state === 'done' ||
+		context.state === 'landed'
+	)
+		return context
 	const draftPrs = context.slices.filter((slice) => slice.prState === 'draft' && slice.sliceBranch !== null)
 	for (const slice of draftPrs) await reportDraftSlicePr(context.change, slice, rt)
-	const candidates = context.slices.filter((slice) => slice.state === 'awaiting-review' && slice.prState === 'ready' && slice.sliceBranch !== null)
+	const candidates = context.slices.filter(
+		(slice) => slice.state === 'awaiting-review' && slice.prState === 'ready' && slice.sliceBranch !== null,
+	)
 	if (candidates.length === 0) return context
 	for (const slice of candidates) await offerSlicePrMerge(context.change, slice, rt)
 	return loadShipContext(context.change.id, rt)
@@ -225,7 +262,9 @@ async function reportDraftSlicePr(change: Change, slice: ClassifiedSlice, rt: Sh
 	const branch = slice.sliceBranch
 	if (branch === null) return
 	const prNumber = await rt.gh.findPrNumberByHead(branch)
-	rt.stdout(`[ship change-${change.id} slice-${slice.id}] Slice PR #${prNumber} is draft; make it ready or close it before retrying\n`)
+	rt.stdout(
+		`[ship change-${change.id} slice-${slice.id}] Slice PR #${prNumber} is draft; make it ready or close it before retrying\n`,
+	)
 }
 
 async function offerSlicePrMerge(change: Change, slice: ClassifiedSlice, rt: ShipRuntime): Promise<void> {
@@ -238,13 +277,19 @@ async function offerSlicePrMerge(change: Change, slice: ClassifiedSlice, rt: Shi
 		rt.stdout(`${tag} PR #${prNumber} is not mergeable: ${mergeability.reason}\n`)
 		return
 	}
-	if (!(await optionalConfirm(rt, `Merge Slice PR #${prNumber} for Slice ${slice.id} "${slice.title}"? [y/N]`))) return
+	if (!(await optionalConfirm(rt, `Merge Slice PR #${prNumber} for Slice ${slice.id} "${slice.title}"? [y/N]`)))
+		return
 	await rt.gh.mergePr(prNumber, rt.mergeMethod)
 	rt.stdout(`${tag} merged PR #${prNumber}\n`)
 	await finalizeSliceAfterObservedMerge(change.id, slice, prNumber, rt)
 }
 
-async function finalizeSliceAfterObservedMerge(changeId: string, slice: ClassifiedSlice, prNumber: number, rt: ShipRuntime): Promise<void> {
+async function finalizeSliceAfterObservedMerge(
+	changeId: string,
+	slice: ClassifiedSlice,
+	prNumber: number,
+	rt: ShipRuntime,
+): Promise<void> {
 	const tag = `[ship change-${changeId} slice-${slice.id}]`
 	const observed = await waitForSliceMergedState(changeId, slice.id, rt)
 	if (observed?.state === 'done') return
@@ -253,13 +298,28 @@ async function finalizeSliceAfterObservedMerge(changeId: string, slice: Classifi
 		rt.stdout(`${tag} finalized landed slice\n`)
 		return
 	}
-	rt.stdout(`${tag} merged PR #${prNumber} but Slice was not observed landed after ${rt.mergeabilityPollSeconds}s; leaving unfinalized\n`)
+	rt.stdout(
+		`${tag} merged PR #${prNumber} but Slice was not observed landed after ${rt.mergeabilityPollSeconds}s; leaving unfinalized\n`,
+	)
 }
 
-async function waitForSliceMergedState(changeId: string, sliceId: string, rt: ShipRuntime): Promise<ClassifiedSlice | null> {
+async function waitForSliceMergedState(
+	changeId: string,
+	sliceId: string,
+	rt: ShipRuntime,
+): Promise<ClassifiedSlice | null> {
 	const deadline = Date.now() + rt.mergeabilityPollSeconds * 1000
 	while (true) {
-		const slice = (await classifySlicesForChange({ storage: rt.storage, gh: rt.gh, changeId, pr: rt.pr, needsRevisionLabel: rt.needsRevisionLabel })).find((s) => s.id === sliceId) ?? null
+		const slice =
+			(
+				await classifySlicesForChange({
+					storage: rt.storage,
+					gh: rt.gh,
+					changeId,
+					pr: rt.pr,
+					needsRevisionLabel: rt.needsRevisionLabel,
+				})
+			).find((s) => s.id === sliceId) ?? null
 		if (slice?.state === 'landed' || slice?.state === 'done') return slice
 		const remaining = deadline - Date.now()
 		if (remaining <= 0) return slice
@@ -276,7 +336,8 @@ async function waitForMergeablePr(prNumber: number, rt: ShipRuntime): Promise<Pr
 		const check = describePrMergeability(await rt.gh.viewPrMergeability(prNumber), rt.mergeabilityPollSeconds)
 		if (check.mergeable || !check.retryableUnknown) return check
 		const remaining = deadline - Date.now()
-		if (remaining <= 0) return { mergeable: false, reason: `mergeability unknown after ${rt.mergeabilityPollSeconds}s` }
+		if (remaining <= 0)
+			return { mergeable: false, reason: `mergeability unknown after ${rt.mergeabilityPollSeconds}s` }
 		await rt.sleep(Math.min(1000, remaining))
 	}
 }
@@ -297,7 +358,12 @@ function describePrMergeability(facts: PrMergeabilityFacts, pollSeconds: number)
 	return { mergeable: false, reason: `GitHub reported ${status !== 'CLEAN' ? status : mergeable}` }
 }
 
-async function cleanupAfterShip(change: Change, targetBranch: string, rt: ShipRuntime, branchCleanupAllowed: boolean): Promise<void> {
+async function cleanupAfterShip(
+	change: Change,
+	targetBranch: string,
+	rt: ShipRuntime,
+	branchCleanupAllowed: boolean,
+): Promise<void> {
 	const slices = await rt.storage.findSlices(change.id)
 	await cleanupChange({
 		change,
@@ -320,20 +386,28 @@ async function syncLocalTargetBranchWhenCurrent(targetBranch: string, rt: ShipRu
 		await rt.git.fetch(targetBranch)
 		await rt.git.fastForward(`origin/${targetBranch}`)
 	} catch (error) {
-		rt.stdout(`Warning: could not fast-forward local Target branch '${targetBranch}': ${(error as Error).message}\n`)
+		rt.stdout(
+			`Warning: could not fast-forward local Target branch '${targetBranch}': ${(error as Error).message}\n`,
+		)
 	}
 }
 
 async function ensureRemoteChangeBranch(branch: string, rt: ShipRuntime): Promise<void> {
 	await rt.git.fetch(branch).catch(() => undefined)
 	if (!(await rt.git.remoteBranchExists(branch))) {
-		await requiredConfirm(rt, `Remote Change branch origin/${branch} does not exist. Publish Change branch before shipping? [Y/n]`)
+		await requiredConfirm(
+			rt,
+			`Remote Change branch origin/${branch} does not exist. Publish Change branch before shipping? [Y/n]`,
+		)
 		await rt.git.pushSetUpstream(branch)
 		return
 	}
 	const ahead = await rt.git.commitsAhead(branch, `origin/${branch}`)
 	if (ahead <= 0) return
-	await requiredConfirm(rt, `Change branch has ${ahead} local commit(s) not on origin/${branch}. Push before shipping? [Y/n]`)
+	await requiredConfirm(
+		rt,
+		`Change branch has ${ahead} local commit(s) not on origin/${branch}. Push before shipping? [Y/n]`,
+	)
 	await rt.git.push(branch)
 }
 
@@ -348,7 +422,10 @@ async function optionalConfirm(rt: ShipRuntime, msg: string): Promise<boolean> {
 
 function listOpenPrsFor(base: CommandBase): (branch: string) => Promise<OpenPr[]> {
 	return async (branch) =>
-		(await base.gh.listOpenPrs({ base: branch })).map((pr) => ({ number: pr.number, url: pr.url ?? `#${pr.number}` }))
+		(await base.gh.listOpenPrs({ base: branch })).map((pr) => ({
+			number: pr.number,
+			url: pr.url ?? `#${pr.number}`,
+		}))
 }
 
 async function buildShipRuntime(): Promise<{ base: CommandBase; rt: ShipRuntime }> {
@@ -434,7 +511,8 @@ if (import.meta.vitest) {
 				],
 				'3',
 				{
-					findChange: async (id) => fakeChange(id, { closedAt: changeClosed ? '2026-06-04T00:00:00.000Z' : null }),
+					findChange: async (id) =>
+						fakeChange(id, { closedAt: changeClosed ? '2026-06-04T00:00:00.000Z' : null }),
 					finalizeChange: async (id) => {
 						closed.push(id)
 						changeClosed = true
@@ -515,9 +593,13 @@ if (import.meta.vitest) {
 		})
 
 		test('done Change exits successfully through cleanup', async () => {
-			const storage = fakeSliceStorage([fakeClassifiedSlice({ state: 'done', closedAt: '2026-06-04T00:00:00.000Z' })], '3', {
-				findChange: async (id) => fakeChange(id, { closedAt: '2026-06-04T00:00:00.000Z' }),
-			})
+			const storage = fakeSliceStorage(
+				[fakeClassifiedSlice({ state: 'done', closedAt: '2026-06-04T00:00:00.000Z' })],
+				'3',
+				{
+					findChange: async (id) => fakeChange(id, { closedAt: '2026-06-04T00:00:00.000Z' }),
+				},
+			)
 			const { rt, out } = makeRt({
 				storage,
 				gh: recordingGhOps({ findAnyPrByHead: async () => ({ number: 9, state: 'MERGED' }) }).gh,
@@ -527,9 +609,13 @@ if (import.meta.vitest) {
 		})
 
 		test('PR mode fails loudly when the Change branch equals the Target branch', async () => {
-			const storage = fakeSliceStorage([fakeClassifiedSlice({ state: 'done', closedAt: '2026-06-04T00:00:00.000Z' })], '3', {
-				findChange: async (id) => fakeChange(id, { changeBranch: 'main', targetBranch: 'main' }),
-			})
+			const storage = fakeSliceStorage(
+				[fakeClassifiedSlice({ state: 'done', closedAt: '2026-06-04T00:00:00.000Z' })],
+				'3',
+				{
+					findChange: async (id) => fakeChange(id, { changeBranch: 'main', targetBranch: 'main' }),
+				},
+			)
 			const { rt, ghCalls } = makeRt({
 				storage,
 				pr: true,
@@ -542,7 +628,9 @@ if (import.meta.vitest) {
 				}),
 			})
 
-			await expect(runShip('3', rt)).rejects.toThrow(/ship\.pr: true.*Change branch 'main' equals Target branch 'main'/)
+			await expect(runShip('3', rt)).rejects.toThrow(
+				/ship\.pr: true.*Change branch 'main' equals Target branch 'main'/,
+			)
 			expect(ghCalls.map((call) => call[0])).not.toContain('createPr')
 		})
 
@@ -659,8 +747,12 @@ if (import.meta.vitest) {
 		test('non-PR mode merges ready Changes, closes, preserves the main checkout, and applies local delete policy', async () => {
 			const { rt, gitCalls, closed } = makeRt({ deleteBranchPolicy: 'always' })
 			await runShip('3', rt)
-			expect(gitCalls).toContain('mergeNoFfIn(/tmp/trowel-ship-test-project/.trowel/worktrees/changes/3/__merge-change,change-3-x)')
-			expect(gitCalls).toContain('pushHeadTo(/tmp/trowel-ship-test-project/.trowel/worktrees/changes/3/__merge-change,main)')
+			expect(gitCalls).toContain(
+				'mergeNoFfIn(/tmp/trowel-ship-test-project/.trowel/worktrees/changes/3/__merge-change,change-3-x)',
+			)
+			expect(gitCalls).toContain(
+				'pushHeadTo(/tmp/trowel-ship-test-project/.trowel/worktrees/changes/3/__merge-change,main)',
+			)
 			expect(gitCalls.find((call) => call.startsWith('checkout'))).toBeUndefined()
 			expect(closed).toEqual(['3'])
 			expect(gitCalls).toContain('deleteBranch(change-3-x)')
@@ -702,7 +794,12 @@ if (import.meta.vitest) {
 			const { gh, calls } = recordingGhOps({
 				findPrNumberByHead: async () => 9,
 				findAnyPrByHead: async () => null,
-				viewPrMergeability: async () => ({ state: 'OPEN', isDraft: false, mergeable: 'MERGEABLE', mergeStateStatus: 'BLOCKED' }),
+				viewPrMergeability: async () => ({
+					state: 'OPEN',
+					isDraft: false,
+					mergeable: 'MERGEABLE',
+					mergeStateStatus: 'BLOCKED',
+				}),
 			})
 			const { rt, out } = makeRt({
 				gh,
@@ -717,7 +814,9 @@ if (import.meta.vitest) {
 
 			expect(confirmCalls).toBe(0)
 			expect(calls.map((c) => c[0])).not.toContain('mergePr')
-			expect(out.join('')).toContain('Close-out PR #9 is not mergeable: blocked by branch protection or required review')
+			expect(out.join('')).toContain(
+				'Close-out PR #9 is not mergeable: blocked by branch protection or required review',
+			)
 		})
 
 		test('PR mode polls unknown Close-out mergeability before prompting', async () => {
@@ -750,7 +849,12 @@ if (import.meta.vitest) {
 		})
 
 		test('PR mode prompts for mergeable Slice PRs, reclassifies, finalizes, then rechecks Change readiness', async () => {
-			const slice = fakeClassifiedSlice({ id: 's1', title: 'Parser', sliceBranch: 'change-3/slice-s1-parser', closedAt: null })
+			const slice = fakeClassifiedSlice({
+				id: 's1',
+				title: 'Parser',
+				sliceBranch: 'change-3/slice-s1-parser',
+				closedAt: null,
+			})
 			let slicePrMerged = false
 			const finalized: string[] = []
 			const storage = fakeSliceStorage([slice], '3', {
@@ -764,9 +868,17 @@ if (import.meta.vitest) {
 				listOpenPrs: async () =>
 					slicePrMerged
 						? []
-						: [{ number: 12, headRefName: 'change-3/slice-s1-parser', isDraft: false, reviewDecision: 'APPROVED' }],
+						: [
+								{
+									number: 12,
+									headRefName: 'change-3/slice-s1-parser',
+									isDraft: false,
+									reviewDecision: 'APPROVED',
+								},
+							],
 				findPrNumberByHead: async (head) => (head === 'change-3/slice-s1-parser' ? 12 : 9),
-				findAnyPrByHead: async (head) => (head === 'change-3/slice-s1-parser' && slicePrMerged ? { number: 12, state: 'MERGED' } : null),
+				findAnyPrByHead: async (head) =>
+					head === 'change-3/slice-s1-parser' && slicePrMerged ? { number: 12, state: 'MERGED' } : null,
 				mergePr: async (prNumber) => {
 					if (prNumber === 12) slicePrMerged = true
 				},
@@ -787,8 +899,18 @@ if (import.meta.vitest) {
 		})
 
 		test('declining one Slice PR continues offering later mergeable Slice PRs, then reports remaining non-done slices', async () => {
-			const first = fakeClassifiedSlice({ id: 's1', title: 'Parser', sliceBranch: 'change-3/slice-s1-parser', closedAt: null })
-			const second = fakeClassifiedSlice({ id: 's2', title: 'Renderer', sliceBranch: 'change-3/slice-s2-renderer', closedAt: null })
+			const first = fakeClassifiedSlice({
+				id: 's1',
+				title: 'Parser',
+				sliceBranch: 'change-3/slice-s1-parser',
+				closedAt: null,
+			})
+			const second = fakeClassifiedSlice({
+				id: 's2',
+				title: 'Renderer',
+				sliceBranch: 'change-3/slice-s2-renderer',
+				closedAt: null,
+			})
 			let secondMerged = false
 			const finalized: string[] = []
 			const storage = fakeSliceStorage([first, second], '3', {
@@ -801,10 +923,13 @@ if (import.meta.vitest) {
 			const { gh, calls } = recordingGhOps({
 				listOpenPrs: async () => [
 					{ number: 11, headRefName: 'change-3/slice-s1-parser', isDraft: false },
-					...(secondMerged ? [] : [{ number: 12, headRefName: 'change-3/slice-s2-renderer', isDraft: false }]),
+					...(secondMerged
+						? []
+						: [{ number: 12, headRefName: 'change-3/slice-s2-renderer', isDraft: false }]),
 				],
 				findPrNumberByHead: async (head) => (head === 'change-3/slice-s1-parser' ? 11 : 12),
-				findAnyPrByHead: async (head) => (head === 'change-3/slice-s2-renderer' && secondMerged ? { number: 12, state: 'MERGED' } : null),
+				findAnyPrByHead: async (head) =>
+					head === 'change-3/slice-s2-renderer' && secondMerged ? { number: 12, state: 'MERGED' } : null,
 				mergePr: async (prNumber) => {
 					if (prNumber === 12) secondMerged = true
 				},
@@ -824,7 +949,12 @@ if (import.meta.vitest) {
 		})
 
 		test('non-interactive PR mode does not merge Slice PRs automatically', async () => {
-			const slice = fakeClassifiedSlice({ id: 's1', title: 'Parser', sliceBranch: 'change-3/slice-s1-parser', closedAt: null })
+			const slice = fakeClassifiedSlice({
+				id: 's1',
+				title: 'Parser',
+				sliceBranch: 'change-3/slice-s1-parser',
+				closedAt: null,
+			})
 			const storage = fakeSliceStorage([slice], '3', { findChange: async (id) => fakeChange(id) })
 			const { gh, calls } = recordingGhOps({
 				listOpenPrs: async () => [{ number: 12, headRefName: 'change-3/slice-s1-parser', isDraft: false }],
@@ -851,7 +981,14 @@ if (import.meta.vitest) {
 		})
 
 		test('PR mode reports draft Slice PR guidance before refusing an open Change', async () => {
-			const slice = fakeClassifiedSlice({ id: 's1', title: 'Parser', sliceBranch: 'change-3/slice-s1-parser', implementedAt: '2026-06-04T00:00:00.000Z', prState: 'draft', closedAt: null })
+			const slice = fakeClassifiedSlice({
+				id: 's1',
+				title: 'Parser',
+				sliceBranch: 'change-3/slice-s1-parser',
+				implementedAt: '2026-06-04T00:00:00.000Z',
+				prState: 'draft',
+				closedAt: null,
+			})
 			const storage = fakeSliceStorage([slice], '3', { findChange: async (id) => fakeChange(id) })
 			const { gh } = recordingGhOps({
 				listOpenPrs: async () => [{ number: 12, headRefName: 'change-3/slice-s1-parser', isDraft: true }],
@@ -908,7 +1045,9 @@ if (import.meta.vitest) {
 
 			expect(calls.map((c) => c[0])).not.toContain('createPr')
 			expect(calls.map((c) => c[0])).not.toContain('mergePr')
-			expect(gitCalls).toContain('mergeNoFfIn(/tmp/trowel-ship-test-project/.trowel/worktrees/changes/3/__merge-change,change-3-x)')
+			expect(gitCalls).toContain(
+				'mergeNoFfIn(/tmp/trowel-ship-test-project/.trowel/worktrees/changes/3/__merge-change,change-3-x)',
+			)
 			expect(closed).toEqual(['3'])
 			expect(gitCalls).toContain('deleteBranch(change-3-x)')
 		})
@@ -977,9 +1116,13 @@ if (import.meta.vitest) {
 
 		test('already done Change still best-effort syncs the local Target branch after cleanup', async () => {
 			const gitCalls: string[] = []
-			const storage = fakeSliceStorage([fakeClassifiedSlice({ state: 'done', closedAt: '2026-06-04T00:00:00.000Z' })], '3', {
-				findChange: async (id) => fakeChange(id, { closedAt: '2026-06-04T00:00:00.000Z' }),
-			})
+			const storage = fakeSliceStorage(
+				[fakeClassifiedSlice({ state: 'done', closedAt: '2026-06-04T00:00:00.000Z' })],
+				'3',
+				{
+					findChange: async (id) => fakeChange(id, { closedAt: '2026-06-04T00:00:00.000Z' }),
+				},
+			)
 			const { rt } = makeRt({
 				storage,
 				gh: recordingGhOps({ findAnyPrByHead: async () => ({ number: 9, state: 'MERGED' }) }).gh,
@@ -1002,9 +1145,13 @@ if (import.meta.vitest) {
 		})
 
 		test('Target sync failures warn and do not fail Ship', async () => {
-			const storage = fakeSliceStorage([fakeClassifiedSlice({ state: 'done', closedAt: '2026-06-04T00:00:00.000Z' })], '3', {
-				findChange: async (id) => fakeChange(id, { closedAt: '2026-06-04T00:00:00.000Z' }),
-			})
+			const storage = fakeSliceStorage(
+				[fakeClassifiedSlice({ state: 'done', closedAt: '2026-06-04T00:00:00.000Z' })],
+				'3',
+				{
+					findChange: async (id) => fakeChange(id, { closedAt: '2026-06-04T00:00:00.000Z' }),
+				},
+			)
 			const { rt, out } = makeRt({
 				storage,
 				gh: recordingGhOps({ findAnyPrByHead: async () => ({ number: 9, state: 'MERGED' }) }).gh,

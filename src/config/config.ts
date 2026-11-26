@@ -4,7 +4,13 @@ import path from 'node:path'
 
 import { differ } from 'valleyed'
 
-import { assertSupportedHarnessConfigKeys, defaultConfig, partialConfigPipe, type Config, type PartialConfig } from './schema.ts'
+import {
+	assertSupportedHarnessConfigKeys,
+	defaultConfig,
+	partialConfigPipe,
+	type Config,
+	type PartialConfig,
+} from './schema.ts'
 import { validateJson } from '../utils/parse-json.ts'
 import { resolveProjectRoot } from '../utils/project.ts'
 
@@ -51,7 +57,12 @@ export async function loadConfig(cwd: string = process.cwd(), home: string = hom
 	return { config: state.config, projectRoot, loaded: state.loaded }
 }
 
-async function applyConfigLayer(state: ConfigLoadState, layer: InitableLayer, projectRoot: string | null, home: string): Promise<void> {
+async function applyConfigLayer(
+	state: ConfigLoadState,
+	layer: InitableLayer,
+	projectRoot: string | null,
+	home: string,
+): Promise<void> {
 	const layerPath = pathForLayer(layer, projectRoot, home)
 	if (!layerPath) return
 	const content = await loadPartialConfig(layerPath)
@@ -67,7 +78,11 @@ const PATH_FOR_LAYER: Record<InitableLayer, (projectRoot: string | null, home: s
 	project: (projectRoot) => (projectRoot ? path.join(projectRoot, '.trowel', 'config.json') : null),
 }
 
-export function pathForLayer(layer: InitableLayer, projectRoot: string | null, home: string = homedir()): string | null {
+export function pathForLayer(
+	layer: InitableLayer,
+	projectRoot: string | null,
+	home: string = homedir(),
+): string | null {
 	return PATH_FOR_LAYER[layer](projectRoot, home)
 }
 
@@ -121,7 +136,12 @@ if (import.meta.vitest) {
 
 		test('applies sparse global and project harness blocks independently, including null clears', async () => {
 			await writeLayer(path.join(home, '.trowel', 'config.json'), {
-				harness: { type: 'hermes', claude: { model: 'claude-global' }, codex: { model: 'codex-global' }, hermes: { model: 'hermes-global', profile: 'work' } },
+				harness: {
+					type: 'hermes',
+					claude: { model: 'claude-global' },
+					codex: { model: 'codex-global' },
+					hermes: { model: 'hermes-global', profile: 'work' },
+				},
 			})
 			await writeLayer(path.join(project, '.trowel', 'config.json'), {
 				harness: { codex: { model: null }, hermes: { profile: null } },
@@ -137,10 +157,10 @@ if (import.meta.vitest) {
 			expect(resolved.loaded.map((l) => l.layer)).toEqual(['global', 'project'])
 		})
 
-
-
 		test('ignores legacy private project config files', async () => {
-			await writeLayer(path.join(home, '.trowel', 'config.json'), { harness: { claude: { model: 'global-model' } } })
+			await writeLayer(path.join(home, '.trowel', 'config.json'), {
+				harness: { claude: { model: 'global-model' } },
+			})
 			await writeLayer(path.join(home, '.trowel', 'projects', project.replace(/^\//, ''), 'config.json'), {
 				harness: { claude: { model: 'private-model' } },
 			})

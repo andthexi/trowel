@@ -6,7 +6,13 @@ import { getStorage } from '../../storages/registry.ts'
 import type { Change, Slice, Storage, StorageDeps } from '../../storages/types.ts'
 import { collectChangeStateFacts, computeChangeState } from '../../utils/change-state.ts'
 import { createGh, type GhOps } from '../../utils/gh-ops.ts'
-import { branchStableGitFacts, branchStableGitOps, createRepoGit, type GitOps, type ReadOnlyGitFacts } from '../../utils/git-ops.ts'
+import {
+	branchStableGitFacts,
+	branchStableGitOps,
+	createRepoGit,
+	type GitOps,
+	type ReadOnlyGitFacts,
+} from '../../utils/git-ops.ts'
 import { classifySlicesForChange } from '../../work/slice-states.ts'
 import type { ClassifiedSlice } from '../../work/slice-types.ts'
 
@@ -42,12 +48,23 @@ async function runStatus(changeId: string, rt: StatusRuntime): Promise<void> {
 		pr: rt.pr,
 		needsRevisionLabel: rt.needsRevisionLabel,
 	})
-	const facts = await collectChangeStateFacts(change, slices, { gh: rt.gh, git: rt.git, needsRevisionLabel: rt.needsRevisionLabel })
+	const facts = await collectChangeStateFacts(change, slices, {
+		gh: rt.gh,
+		git: rt.git,
+		needsRevisionLabel: rt.needsRevisionLabel,
+	})
 	const state = computeChangeState(change, slices, facts, { needsRevisionLabel: rt.needsRevisionLabel })
 	writeStatusText(rt.stdout, renderStatus({ ...change, state, closeOutPr: facts.closeOutPr }, slices))
 }
 
-async function buildStatusStorage(): Promise<{ storage: Storage; projectRoot: string; gh: GhOps; git: ReadOnlyGitFacts; pr: boolean; needsRevisionLabel?: string }> {
+async function buildStatusStorage(): Promise<{
+	storage: Storage
+	projectRoot: string
+	gh: GhOps
+	git: ReadOnlyGitFacts
+	pr: boolean
+	needsRevisionLabel?: string
+}> {
 	const { config, projectRoot } = await loadConfig()
 	if (!projectRoot) {
 		process.stderr.write('trowel status: no project root found\n')
@@ -93,7 +110,9 @@ async function exitOnStatusError(fn: () => Promise<void>): Promise<void> {
 
 export async function statusChange(changeId: string, deps: StatusCommandDeps = {}): Promise<void> {
 	const { storage, gh, git, pr, needsRevisionLabel } = await (deps.buildStatusStorage ?? buildStatusStorage)()
-	await exitOnStatusError(() => runStatus(changeId, statusRuntime(storage, gh, git, pr, deps.stdout, needsRevisionLabel)))
+	await exitOnStatusError(() =>
+		runStatus(changeId, statusRuntime(storage, gh, git, pr, deps.stdout, needsRevisionLabel)),
+	)
 }
 
 function writeStatusText(stdout: (s: string) => void, text: string): void {
@@ -150,7 +169,8 @@ if (import.meta.vitest) {
 		changeBranch: 'change/ab12cd-feature',
 	}
 	const renderedChange = { ...change, state: 'open' as const }
-	const unmergedGit = () => branchStableGitFacts(noopGitOps({ remoteBranchExists: async () => false, branchExists: async () => false }))
+	const unmergedGit = () =>
+		branchStableGitFacts(noopGitOps({ remoteBranchExists: async () => false, branchExists: async () => false }))
 	const rawStatusSlice = (overrides: Partial<ClassifiedSlice> = {}): ClassifiedSlice => ({
 		id: '42',
 		title: 'Implement tab parser',
@@ -244,7 +264,9 @@ if (import.meta.vitest) {
 	}
 
 	function expectNoBranchMutations(calls: string[]): void {
-		expect(calls.filter((call) => /^(checkout|createLocalBranch|createRemoteBranch|deleteBranch)\(/.test(call))).toEqual([])
+		expect(
+			calls.filter((call) => /^(checkout|createLocalBranch|createRemoteBranch|deleteBranch)\(/.test(call)),
+		).toEqual([])
 	}
 
 	describe('status commands are entity reads', () => {
@@ -253,37 +275,35 @@ if (import.meta.vitest) {
 			const { gh } = recordingGhOps()
 			let buf = ''
 			await expectCompletesWhileMutationLockHeld(async (projectRoot) => {
-				await statusChange(
-					change.id,
-					{
-						buildStatusStorage: async () => ({ storage, projectRoot, gh, git: unmergedGit(), pr: false }),
-						stdout: (s) => (buf += s),
-					},
-				)
+				await statusChange(change.id, {
+					buildStatusStorage: async () => ({ storage, projectRoot, gh, git: unmergedGit(), pr: false }),
+					stdout: (s) => (buf += s),
+				})
 			})
 			expect(buf).toContain('State:               open')
 		})
 
 		test('change status uses branch-stable git facts without mutating the checkout', async () => {
-			const doneSlice = rawStatusSlice({ state: 'done', closedAt: '2026-06-04T00:00:00.000Z', readyForAgent: false })
+			const doneSlice = rawStatusSlice({
+				state: 'done',
+				closedAt: '2026-06-04T00:00:00.000Z',
+				readyForAgent: false,
+			})
 			const storage = fakeStorage({ change, rawSlices: [doneSlice] })
 			const { gh } = recordingGhOps({ findAnyPrByHead: async () => null })
 			const gitCalls: string[] = []
 			let buf = ''
 
-			await statusChange(
-				change.id,
-				{
-					buildStatusStorage: async () => ({
-						storage,
-						projectRoot: process.cwd(),
-						gh,
-						git: branchStableGitFacts(branchSensitiveGit(gitCalls)),
-						pr: false,
-					}),
-					stdout: (s) => (buf += s),
-				},
-			)
+			await statusChange(change.id, {
+				buildStatusStorage: async () => ({
+					storage,
+					projectRoot: process.cwd(),
+					gh,
+					git: branchStableGitFacts(branchSensitiveGit(gitCalls)),
+					pr: false,
+				}),
+				stdout: (s) => (buf += s),
+			})
 
 			expect(buf).toContain('State:               landed')
 			expect(gitCalls).toContain(`remoteBranchExists(${change.changeBranch})`)
@@ -302,16 +322,21 @@ if (import.meta.vitest) {
 			const { gh } = recordingGhOps({ findAnyPrByHead: async () => ({ number: 7, state: 'MERGED' }) })
 			let buf = ''
 
-			await statusChange(
-				change.id,
-				{
-					buildStatusStorage: async () => ({ storage, projectRoot: process.cwd(), gh, git: unmergedGit(), pr: false }),
-					stdout: (s) => (buf += s),
-				},
-			)
+			await statusChange(change.id, {
+				buildStatusStorage: async () => ({
+					storage,
+					projectRoot: process.cwd(),
+					gh,
+					git: unmergedGit(),
+					pr: false,
+				}),
+				stdout: (s) => (buf += s),
+			})
 
 			expect(buf).toContain('State:               landed')
-			expect(buf).toContain(`Guidance:            merged to Target branch but not finalized; run trowel change ship ${change.id}`)
+			expect(buf).toContain(
+				`Guidance:            merged to Target branch but not finalized; run trowel change ship ${change.id}`,
+			)
 			expect(closed).toEqual([])
 		})
 	})
@@ -333,9 +358,9 @@ if (import.meta.vitest) {
 		test('error when Change not found', async () => {
 			const storage = fakeStorage({ change: null, rawSlices: [] })
 			const { gh } = recordingGhOps()
-			await expect(runStatus('zzzzzz', { storage, gh, git: unmergedGit(), pr: false, stdout: () => {} })).rejects.toThrow(
-				/'zzzzzz' not found/,
-			)
+			await expect(
+				runStatus('zzzzzz', { storage, gh, git: unmergedGit(), pr: false, stdout: () => {} }),
+			).rejects.toThrow(/'zzzzzz' not found/)
 		})
 
 		test('pr:true renders a ready storage slice with an open non-draft PR as awaiting-review', async () => {
@@ -357,7 +382,11 @@ if (import.meta.vitest) {
 			})
 			const { gh } = recordingGhOps({
 				listOpenPrs: async () => [
-					{ number: 130, headRefName: `change-${change.id}/slice-124-read-query-shape-validation`, isDraft: false },
+					{
+						number: 130,
+						headRefName: `change-${change.id}/slice-124-read-query-shape-validation`,
+						isDraft: false,
+					},
 				],
 			})
 			let buf = ''
@@ -394,7 +423,9 @@ if (import.meta.vitest) {
 		})
 
 		test('"open" section appears for open slices', () => {
-			const out = renderStatus(renderedChange, [slice({ id: '147', title: 'Audit log', state: 'open', readyForAgent: true })])
+			const out = renderStatus(renderedChange, [
+				slice({ id: '147', title: 'Audit log', state: 'open', readyForAgent: true }),
+			])
 			expect(out).toMatch(/^ {2}open$/m)
 			expect(out).toMatch(/147 +Audit log/)
 		})
@@ -405,7 +436,9 @@ if (import.meta.vitest) {
 		})
 
 		test('"needs-revision" section appears for needsRevision slices', () => {
-			const out = renderStatus(renderedChange, [slice({ id: '150', title: 'Fix me', state: 'needs-revision', needsRevision: true })])
+			const out = renderStatus(renderedChange, [
+				slice({ id: '150', title: 'Fix me', state: 'needs-revision', needsRevision: true }),
+			])
 			expect(out).toMatch(/^ {2}needs-revision$/m)
 		})
 
@@ -427,7 +460,13 @@ if (import.meta.vitest) {
 
 		test('"blocked" section shows blockedBy ids in the right column', () => {
 			const out = renderStatus(renderedChange, [
-				slice({ id: '146', title: 'SSO admin UI', state: 'blocked', readyForAgent: true, blockedBy: ['145', '147'] }),
+				slice({
+					id: '146',
+					title: 'SSO admin UI',
+					state: 'blocked',
+					readyForAgent: true,
+					blockedBy: ['145', '147'],
+				}),
 			])
 			expect(out).toMatch(/^ {2}blocked$/m)
 			expect(out).toContain('blocked by: 145, 147')

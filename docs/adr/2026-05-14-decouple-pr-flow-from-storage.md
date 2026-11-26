@@ -10,11 +10,11 @@ That gate is now removed. **PR-flow is a behavior driven by `config.work.*` flag
 
 The post-pivot flag matrix collapses to one table, identical across every storage:
 
-| `usePrs` | `review` | behavior |
-|---|---|---|
-| `false` | — | implementer pushes; if `perSliceBranches: true` the loop host-merges the slice branch into the integration branch (`git merge --no-ff`); slice closes |
-| `true` | `false` | implementer pushes; loop opens a draft PR (slice → integration); loop returns `progress` and exits the slice — human reviews |
-| `true` | `true` | implementer pushes; loop opens a draft PR; reviewer / addresser phases run against the PR; loop marks the PR ready and the slice closes when the agent reaches a `ready` verdict |
+| `usePrs` | `review` | behavior                                                                                                                                                                         |
+| -------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `false`  | —        | implementer pushes; if `perSliceBranches: true` the loop host-merges the slice branch into the integration branch (`git merge --no-ff`); slice closes                            |
+| `true`   | `false`  | implementer pushes; loop opens a draft PR (slice → integration); loop returns `progress` and exits the slice — human reviews                                                     |
+| `true`   | `true`   | implementer pushes; loop opens a draft PR; reviewer / addresser phases run against the PR; loop marks the PR ready and the slice closes when the agent reaches a `ready` verdict |
 
 Flag combination validity is enforced **at config load**, storage-independent:
 
@@ -37,55 +37,62 @@ The `Slice` returned by `findSlices` becomes truly raw: `{ id, title, body, stat
 ## Consequences
 
 ### Storage interface
+
 ```ts
 interface Storage {
-  readonly name: string
-  readonly defaultBranchPrefix: string
-  // no `capabilities` field
+	readonly name: string
+	readonly defaultBranchPrefix: string
+	// no `capabilities` field
 
-  createPrd(spec: PrdSpec): Promise<{ id: string; branch: string }>
-  branchForExisting(id: string): Promise<string>
-  findPrd(id: string): Promise<PrdRecord | null>
-  listPrds(opts: { state: 'open' | 'closed' | 'all' }): Promise<PrdSummary[]>
-  closePrd(id: string): Promise<void>
+	createPrd(spec: PrdSpec): Promise<{ id: string; branch: string }>
+	branchForExisting(id: string): Promise<string>
+	findPrd(id: string): Promise<PrdRecord | null>
+	listPrds(opts: { state: 'open' | 'closed' | 'all' }): Promise<PrdSummary[]>
+	closePrd(id: string): Promise<void>
 
-  createSlice(prdId: string, spec: SliceSpec): Promise<Slice>
-  findSlices(prdId: string): Promise<Slice[]>  // raw — no prState/branchAhead
-  updateSlice(prdId: string, sliceId: string, patch: SlicePatch): Promise<void>
+	createSlice(prdId: string, spec: SliceSpec): Promise<Slice>
+	findSlices(prdId: string): Promise<Slice[]> // raw — no prState/branchAhead
+	updateSlice(prdId: string, sliceId: string, patch: SlicePatch): Promise<void>
 }
 ```
 
 ### Config schema
+
 - `config.work.usePrs: boolean` survives, default `false`. New validation: errors at config load if `perSliceBranches: false`.
 - `config.work.review: boolean` survives, default `false`. Validation unchanged (requires `usePrs: true`).
 - `config.work.perSliceBranches: boolean` survives, default `true`. Unchanged.
 - `config.preconditions.requireGhAuth` retires (the field is removed from the schema). `requireCleanTree` and `requireGitRoot` stay — those are state checks, not software checks.
 
 ### Loop
+
 - `src/work/loop.ts` calls `enrichSlicePrStates(deps.gh, prdId, raw)` whenever `config.work.usePrs: true`, regardless of storage. The existing `if (!storage.capabilities.prFlow) return raw` gates retire.
 - `reconcileSlices` (`src/work/reconcile.ts`) runs when `usePrs: true`, regardless of storage. The current capability gate retires.
 - `src/work/phases.ts`: `requirePrFlow` is deleted. `prepareReview` / `landReview` / `prepareAddress` / `landAddress` no longer throw based on storage; the `usePrs` check inside `landImplement` is preserved (it picks PR vs host-merge).
 
 ### Storage implementations
+
 - `src/storages/implementations/issue.ts`: `capabilities: { prFlow: true }` removed. `findSlices` stops calling `enrichSlicePrStates` internally — returns raw slices. The test `declares capabilities.prFlow = true` is deleted; tests that depended on storage-side PR-state enrichment are rewritten to enrich at the loop layer.
 - `src/storages/implementations/file.ts`: `capabilities: { prFlow: false }` removed. `findSlices` keeps returning `prState: null, branchAhead: false` until the type is fully simplified; once `Slice` drops those fields, the `null`/`false` literals go away. Tests asserting `prepareReview` throws `'review requires capability prFlow'` are deleted — `prepareReview` no longer throws on the file storage; if `usePrs: true && perSliceBranches: true`, it really does open a PR.
 - `src/storages/registry.ts`: `storageCapabilities` is removed.
 
 ### Commands
+
 - The `trowel review` / `trowel address` per-phase command wrappers in `src/commands/{review,address}.ts` no longer special-case the file storage. They run on any storage where `usePrs: true && review: true` is configured. Refusal messages that referenced `capability 'prFlow'` retire.
 - `_loop-wiring.ts`: the `which claude` preflight at `buildLoopWiring` retires. The `await tryExec('which', ['claude'])` block is removed; the loop spawns `claude` and lets it fail naturally if absent. Discovery moves to `trowel doctor` (deferred).
 - A new `trowel doctor` command is **scoped but not implemented in this ADR**. It will enumerate trowel's tool dependencies (`git`, `gh`, `claude`) and check their availability + auth state given the project's resolved config (e.g. only nag about `gh` if `config.work.usePrs: true`). Implementation is a separate session.
 
 ### Bucket classification
+
 - `in-flight` bucket: previously documented as reachable only under `usePrs: true && prFlow capability`. Now reachable under `usePrs: true` on any storage.
 - `draft` bucket: same — was file-storage-impossible by capability, now reachable.
 
 ### CONTEXT.md
+
 - The `Capability` glossary entry is deleted (moved to `Flagged ambiguities` as a historical note).
 - `Storage`, `Flag`, `Bucket`, Relationships, Example dialogue, and Out of scope entries are updated to drop capability references and reflect the new flag-only model.
 
 ## Supersession notes
 
-- **[2026-05-13-storage-behavior-separation.md](./2026-05-13-storage-behavior-separation.md)** — *amended*, not superseded. The Storage/loop split, the PR-flow utils, the `perSliceBranches` flag promotion, and the `Slice` shape simplification all stand. The `Capability` primitive that ADR introduced is the only piece this ADR retires.
-- **[2026-05-11-optional-pr-flow-on-issue-backend.md](./2026-05-11-optional-pr-flow-on-issue-backend.md)** — already marked superseded by 2026-05-13; the supersession deepens here. `usePrs` is no longer storage-bound *and* no longer capability-gated; it is a uniform flag, validated against other flags only.
+- **[2026-05-13-storage-behavior-separation.md](./2026-05-13-storage-behavior-separation.md)** — _amended_, not superseded. The Storage/loop split, the PR-flow utils, the `perSliceBranches` flag promotion, and the `Slice` shape simplification all stand. The `Capability` primitive that ADR introduced is the only piece this ADR retires.
+- **[2026-05-11-optional-pr-flow-on-issue-backend.md](./2026-05-11-optional-pr-flow-on-issue-backend.md)** — already marked superseded by 2026-05-13; the supersession deepens here. `usePrs` is no longer storage-bound _and_ no longer capability-gated; it is a uniform flag, validated against other flags only.
 - **[2026-05-11-afk-loop-asymmetric-across-backends.md](./2026-05-11-afk-loop-asymmetric-across-backends.md)** — superseded. The asymmetry (issue storage = full state machine; file storage = implementer-only) was the original reason for the `prFlow` gate. Under this ADR the loop is symmetric across storages; asymmetry, when it exists, comes from the user's flag choices, not the storage choice.

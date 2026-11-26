@@ -1,6 +1,6 @@
 # Slices are backend-managed; `file` backend stores them locally
 
-The earlier repo-wide lock "slices are *always* GitHub issues" is overturned. Each backend now owns slice storage to match the backend's own storage model: the `file` backend persists slices as local directories alongside the PRD; the `issue` backend continues to use GitHub sub-issues. The `Backend` interface returns a uniform `Slice` shape across backends; the storage details are private.
+The earlier repo-wide lock "slices are _always_ GitHub issues" is overturned. Each backend now owns slice storage to match the backend's own storage model: the `file` backend persists slices as local directories alongside the PRD; the `issue` backend continues to use GitHub sub-issues. The `Backend` interface returns a uniform `Slice` shape across backends; the storage details are private.
 
 On disk for the `file` backend:
 
@@ -20,12 +20,12 @@ The uniform `Slice` shape becomes:
 
 ```ts
 type Slice = {
-  id: string
-  title: string
-  body: string
-  state: 'OPEN' | 'CLOSED'
-  readyForAgent: boolean
-  needsRevision: boolean
+	id: string
+	title: string
+	body: string
+	state: 'OPEN' | 'CLOSED'
+	readyForAgent: boolean
+	needsRevision: boolean
 }
 ```
 

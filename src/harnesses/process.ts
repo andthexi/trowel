@@ -11,7 +11,11 @@ export function waitForChildExit(child: ChildProcess): Promise<number> {
 	})
 }
 
-export function spawnHarness(command: string, args: string[], opts: { cwd: string; stdio: 'inherit' | ['pipe', 'pipe', 'pipe']; env?: Record<string, string | undefined> }): ChildProcess {
+export function spawnHarness(
+	command: string,
+	args: string[],
+	opts: { cwd: string; stdio: 'inherit' | ['pipe', 'pipe', 'pipe']; env?: Record<string, string | undefined> },
+): ChildProcess {
 	return spawn(command, args, { cwd: opts.cwd, env: opts.env ?? process.env, stdio: opts.stdio })
 }
 
@@ -26,13 +30,20 @@ function printSpawnHandle(child: ChildProcess, prompt?: string): HarnessSpawnHan
 	return { child, waitForExit: waitForChildExit(child) }
 }
 
-export function spawnPrintCommand(command: string, commandArgs: string[], opts: { cwd: string; prompt?: string; logStream: Writable }): HarnessSpawnHandle {
+export function spawnPrintCommand(
+	command: string,
+	commandArgs: string[],
+	opts: { cwd: string; prompt?: string; logStream: Writable },
+): HarnessSpawnHandle {
 	const child = spawnHarness(command, commandArgs, { cwd: opts.cwd, stdio: ['pipe', 'pipe', 'pipe'] })
 	pipeHarnessOutput(child, opts.logStream)
 	return printSpawnHandle(child, opts.prompt)
 }
 
-export async function detectCliVersion(command: string, flags: string[]): Promise<{ installed: boolean; version?: string }> {
+export async function detectCliVersion(
+	command: string,
+	flags: string[],
+): Promise<{ installed: boolean; version?: string }> {
 	for (const flag of flags) {
 		const r = await tryExec(command, [flag])
 		if (!r.ok) continue

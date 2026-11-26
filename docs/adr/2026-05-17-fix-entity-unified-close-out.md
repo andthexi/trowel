@@ -45,7 +45,7 @@ Branch deletion at Close-out is gated by `config.close.deleteBranch`. `'always'`
 
 - New entity, new commands, new storage methods, new config knobs (`config.docs.fixesDir`, `config.labels.fix`).
 - `trowel change work` adopts a scope token: `trowel change work prd <id>` / `trowel change work fix <id>`. Old `trowel change work <prd-id>` shape retires.
-- `trowel fix` becomes a *create-only* interactive grill (mirror of `trowel change start`); execution flows through `trowel change work fix <id>`.
+- `trowel fix` becomes a _create-only_ interactive grill (mirror of `trowel change start`); execution flows through `trowel change work fix <id>`.
 - `runLoop` is refactored to operate over `LoopEntity = { kind: 'prd' | 'fix'; ... }`; today's PRD-only signature retires.
 - Close-out is a new phase between "last actionable unit done" and "loop exits"; it is idempotent (re-running `trowel change work` on an already-shipped entity is a no-op or a Reconciliation-only pass).
 - Historical Reconciliation behavior was later superseded by ADR `2026-06-04-read-commands-do-not-finalize.md`; Ship now owns Change-level Finalization after a landed Close-out.

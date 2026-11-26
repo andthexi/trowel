@@ -35,7 +35,9 @@ export async function refuseCurrentCleanupBranch(args: CleanupPreflightArgs): Pr
 	const candidates = await cleanupLocalBranchCandidates(args.change, args.slices, args.targetBranch, args.rt.git)
 	const current = await args.rt.git.currentBranch()
 	if (!candidates.includes(current)) return
-	throw new Error(`Change ${args.change.id} cleanup may delete current branch '${current}'. Switch branches first, then retry.`)
+	throw new Error(
+		`Change ${args.change.id} cleanup may delete current branch '${current}'. Switch branches first, then retry.`,
+	)
 }
 
 async function cleanupChangeWorktrees(changeId: string, rt: CleanupRuntime): Promise<void> {
@@ -73,18 +75,29 @@ async function cleanupLocalBranches(args: CleanupChangeArgs): Promise<void> {
 	for (const branch of deletable) await args.rt.git.deleteBranch(branch)
 }
 
-async function cleanupLocalBranchCandidates(change: Pick<Change, 'id' | 'changeBranch'>, slices: Pick<Slice, 'id' | 'sliceBranch'>[], targetBranch: string, git: GitOps): Promise<string[]> {
+async function cleanupLocalBranchCandidates(
+	change: Pick<Change, 'id' | 'changeBranch'>,
+	slices: Pick<Slice, 'id' | 'sliceBranch'>[],
+	targetBranch: string,
+	git: GitOps,
+): Promise<string[]> {
 	const local = new Set(await git.listLocalBranches())
 	const candidates = new Set<string>([change.changeBranch])
 	for (const slice of slices) if (slice.sliceBranch !== null) candidates.add(slice.sliceBranch)
 	return [...candidates].filter((branch) => branch !== targetBranch && local.has(branch))
 }
 
-async function branchDeletionAllowedByPolicy(changeId: string, branches: string[], rt: CleanupRuntime): Promise<boolean> {
+async function branchDeletionAllowedByPolicy(
+	changeId: string,
+	branches: string[],
+	rt: CleanupRuntime,
+): Promise<boolean> {
 	if (rt.deleteBranchPolicy === 'never') return false
 	if (rt.deleteBranchPolicy === 'always') return true
 	if (!rt.interactive) {
-		rt.stdout(`Skipping local branch deletion for Change ${changeId}; prompt policy requires an interactive terminal.\n`)
+		rt.stdout(
+			`Skipping local branch deletion for Change ${changeId}; prompt policy requires an interactive terminal.\n`,
+		)
 		return false
 	}
 	return rt.confirm(promptForLocalBranchSet(changeId, branches))
@@ -110,7 +123,9 @@ async function hasCommitsNotOnRemote(branch: string, rt: CleanupRuntime): Promis
 		await rt.git.fetch(branch)
 		ahead = await rt.git.commitsAhead(branch, `origin/${branch}`)
 	} catch (error) {
-		rt.stdout(`Skipped local branch '${branch}': could not verify commits against origin/${branch}: ${(error as Error).message}.\n`)
+		rt.stdout(
+			`Skipped local branch '${branch}': could not verify commits against origin/${branch}: ${(error as Error).message}.\n`,
+		)
 		return true
 	}
 	if (ahead <= 0) return false
@@ -218,7 +233,12 @@ if (import.meta.vitest) {
 				],
 			})
 
-			await cleanupChange({ change: { id: '42', changeBranch: 'change-42-x' }, slices: [], targetBranch: 'main', rt: cleanupRt(projectRoot, git) })
+			await cleanupChange({
+				change: { id: '42', changeBranch: 'change-42-x' },
+				slices: [],
+				targetBranch: 'main',
+				rt: cleanupRt(projectRoot, git),
+			})
 
 			await expect(stat(path.join(projectRoot, '.trowel', 'worktrees', 'changes', '42'))).rejects.toThrow()
 			expect((await stat(otherWt)).isDirectory()).toBe(true)
@@ -228,53 +248,100 @@ if (import.meta.vitest) {
 		})
 
 		test('computes local Cleanup branch candidates from stored branch metadata only', async () => {
-			const localBranches = new Set(['change-42-x', '42/s1-a', '42/s2-b', '42/stale-old-title', 'change-42/slice-stale-old-title', 'unrelated'])
-			const { git } = fakeCleanupGit({ current: 'main', localBranches, remoteBranches: new Set(), ahead: new Map(), worktrees: [] })
+			const localBranches = new Set([
+				'change-42-x',
+				'42/s1-a',
+				'42/s2-b',
+				'42/stale-old-title',
+				'change-42/slice-stale-old-title',
+				'unrelated',
+			])
+			const { git } = fakeCleanupGit({
+				current: 'main',
+				localBranches,
+				remoteBranches: new Set(),
+				ahead: new Map(),
+				worktrees: [],
+			})
 
-			await expect(cleanupLocalBranchCandidates({ id: '42', changeBranch: 'change-42-x' }, [fakeSlice('s1', 'A'), fakeSlice('s2', 'B')], 'main', git))
-				.resolves.toEqual(['change-42-x', '42/s1-a', '42/s2-b'])
+			await expect(
+				cleanupLocalBranchCandidates(
+					{ id: '42', changeBranch: 'change-42-x' },
+					[fakeSlice('s1', 'A'), fakeSlice('s2', 'B')],
+					'main',
+					git,
+				),
+			).resolves.toEqual(['change-42-x', '42/s1-a', '42/s2-b'])
 		})
 
 		test('filters the Target branch from Change and Slice branch deletion candidates', async () => {
 			const localBranches = new Set(['main', 'change-42-x', '42/s2-b'])
-			const { git } = fakeCleanupGit({ current: 'main', localBranches, remoteBranches: new Set(), ahead: new Map(), worktrees: [] })
+			const { git } = fakeCleanupGit({
+				current: 'main',
+				localBranches,
+				remoteBranches: new Set(),
+				ahead: new Map(),
+				worktrees: [],
+			})
 
-			await expect(cleanupLocalBranchCandidates({ id: '42', changeBranch: 'main' }, [{ id: 's1', sliceBranch: 'main' }, fakeSlice('s2', 'B')], 'main', git))
-				.resolves.toEqual(['42/s2-b'])
+			await expect(
+				cleanupLocalBranchCandidates(
+					{ id: '42', changeBranch: 'main' },
+					[{ id: 's1', sliceBranch: 'main' }, fakeSlice('s2', 'B')],
+					'main',
+					git,
+				),
+			).resolves.toEqual(['42/s2-b'])
 		})
 
 		test('does not refuse the current Target branch when Target is the only matching Cleanup branch', async () => {
 			const localBranches = new Set(['main'])
-			const { git } = fakeCleanupGit({ current: 'main', localBranches, remoteBranches: new Set(), ahead: new Map(), worktrees: [] })
+			const { git } = fakeCleanupGit({
+				current: 'main',
+				localBranches,
+				remoteBranches: new Set(),
+				ahead: new Map(),
+				worktrees: [],
+			})
 
-			await expect(refuseCurrentCleanupBranch({
-				change: { id: '42', changeBranch: 'main' },
-				slices: [{ id: 's1', sliceBranch: 'main' }],
-				targetBranch: 'main',
-				rt: { git, deleteBranchPolicy: 'always' },
-			})).resolves.toBeUndefined()
+			await expect(
+				refuseCurrentCleanupBranch({
+					change: { id: '42', changeBranch: 'main' },
+					slices: [{ id: 's1', sliceBranch: 'main' }],
+					targetBranch: 'main',
+					rt: { git, deleteBranchPolicy: 'always' },
+				}),
+			).resolves.toBeUndefined()
 		})
 
 		test('refuses before prompting when the current branch is a Cleanup candidate', async () => {
 			const wt = path.join(projectRoot, '.trowel', 'worktrees', 'changes', '42', 'a')
 			await mkdir(wt, { recursive: true })
 			const localBranches = new Set(['main', 'change-42-x'])
-			const state = { current: 'change-42-x', localBranches, remoteBranches: new Set<string>(), ahead: new Map<string, number>(), worktrees: [{ path: wt, branch: 'change-42-x', head: '1' }] }
+			const state = {
+				current: 'change-42-x',
+				localBranches,
+				remoteBranches: new Set<string>(),
+				ahead: new Map<string, number>(),
+				worktrees: [{ path: wt, branch: 'change-42-x', head: '1' }],
+			}
 			const { git, calls } = fakeCleanupGit(state)
 			const prompts: string[] = []
 
-			await expect(cleanupChange({
-				change: { id: '42', changeBranch: 'change-42-x' },
-				slices: [],
-				targetBranch: 'main',
-				rt: cleanupRt(projectRoot, git, {
-					deleteBranchPolicy: 'prompt',
-					confirm: async (message) => {
-						prompts.push(message)
-						return true
-					},
+			await expect(
+				cleanupChange({
+					change: { id: '42', changeBranch: 'change-42-x' },
+					slices: [],
+					targetBranch: 'main',
+					rt: cleanupRt(projectRoot, git, {
+						deleteBranchPolicy: 'prompt',
+						confirm: async (message) => {
+							prompts.push(message)
+							return true
+						},
+					}),
 				}),
-			})).rejects.toThrow(/Switch branches first/)
+			).rejects.toThrow(/Switch branches first/)
 			expect(prompts).toEqual([])
 			expect(state.current).toBe('change-42-x')
 			expect(calls.find((call) => call.startsWith('worktreeRemove'))).toBeUndefined()
@@ -284,17 +351,41 @@ if (import.meta.vitest) {
 
 		test('deletes non-current branches without checking out the Target branch', async () => {
 			const localBranches = new Set(['main', 'change-42-x'])
-			const { git, calls } = fakeCleanupGit({ current: 'main', localBranches, remoteBranches: new Set(), ahead: new Map(), worktrees: [] })
+			const { git, calls } = fakeCleanupGit({
+				current: 'main',
+				localBranches,
+				remoteBranches: new Set(),
+				ahead: new Map(),
+				worktrees: [],
+			})
 
-			await cleanupChange({ change: { id: '42', changeBranch: 'change-42-x' }, slices: [], targetBranch: 'main', rt: cleanupRt(projectRoot, git, { deleteBranchPolicy: 'always' }) })
+			await cleanupChange({
+				change: { id: '42', changeBranch: 'change-42-x' },
+				slices: [],
+				targetBranch: 'main',
+				rt: cleanupRt(projectRoot, git, { deleteBranchPolicy: 'always' }),
+			})
 
 			expect(calls).toContain('deleteBranch(change-42-x)')
 			expect(calls.find((call) => call.startsWith('checkout'))).toBeUndefined()
 		})
 
 		test('prompt policy asks once for the stored local branch set', async () => {
-			const localBranches = new Set(['change-42-x', '42/s1-a', '42/s2-b', '42/stale-old-title', 'change-42/slice-stale-old-title', 'unrelated'])
-			const { git, calls } = fakeCleanupGit({ current: 'main', localBranches, remoteBranches: new Set(), ahead: new Map(), worktrees: [] })
+			const localBranches = new Set([
+				'change-42-x',
+				'42/s1-a',
+				'42/s2-b',
+				'42/stale-old-title',
+				'change-42/slice-stale-old-title',
+				'unrelated',
+			])
+			const { git, calls } = fakeCleanupGit({
+				current: 'main',
+				localBranches,
+				remoteBranches: new Set(),
+				ahead: new Map(),
+				worktrees: [],
+			})
 			const prompts: string[] = []
 
 			await cleanupChange({
@@ -324,7 +415,13 @@ if (import.meta.vitest) {
 			const wt = path.join(projectRoot, '.trowel', 'worktrees', 'changes', '42', 'a')
 			await mkdir(wt, { recursive: true })
 			const localBranches = new Set(['change-42-x'])
-			const { git, calls } = fakeCleanupGit({ current: 'main', localBranches, remoteBranches: new Set(), ahead: new Map(), worktrees: [{ path: wt, branch: 'change-42-x', head: '1' }] })
+			const { git, calls } = fakeCleanupGit({
+				current: 'main',
+				localBranches,
+				remoteBranches: new Set(),
+				ahead: new Map(),
+				worktrees: [{ path: wt, branch: 'change-42-x', head: '1' }],
+			})
 			let out = ''
 
 			await cleanupChange({
@@ -357,7 +454,10 @@ if (import.meta.vitest) {
 				current: 'main',
 				localBranches,
 				remoteBranches: new Set([changeBranch, sliceBranch]),
-				ahead: new Map([[changeBranch, 2], [sliceBranch, 0]]),
+				ahead: new Map([
+					[changeBranch, 2],
+					[sliceBranch, 0],
+				]),
 				worktrees: [],
 			})
 			let out = ''
@@ -366,7 +466,12 @@ if (import.meta.vitest) {
 				change: { id: '42', changeBranch },
 				slices: [fakeSlice('s1', 'A')],
 				targetBranch: 'main',
-				rt: cleanupRt(projectRoot, git, { deleteBranchPolicy: 'always', stdout: (s) => { out += s } }),
+				rt: cleanupRt(projectRoot, git, {
+					deleteBranchPolicy: 'always',
+					stdout: (s) => {
+						out += s
+					},
+				}),
 			})
 
 			expect(localBranches.has(changeBranch)).toBe(true)

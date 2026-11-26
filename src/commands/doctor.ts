@@ -36,7 +36,9 @@ async function addGitCheck(checks: Check[], git: ReturnType<typeof createRepoGit
 	checks.push({
 		tag: supportsPreflight ? 'ok' : 'X',
 		label: 'git',
-		detail: supportsPreflight ? `${gitFmt.detail}  merge conflict preflight supported` : `${gitFmt.detail}  missing merge conflict preflight support (upgrade Git for git merge-tree --write-tree)`,
+		detail: supportsPreflight
+			? `${gitFmt.detail}  merge conflict preflight supported`
+			: `${gitFmt.detail}  missing merge conflict preflight support (upgrade Git for git merge-tree --write-tree)`,
 		failsDoctor: !supportsPreflight,
 	})
 }
@@ -57,7 +59,9 @@ async function addHarnessChecks(checks: Check[], configuredHarness: string | nul
 }
 
 function harnessCheck(kind: string, version: { installed: boolean; version?: string }, isConfigured: boolean): Check {
-	return version.installed ? installedHarnessCheck(kind, version, isConfigured) : missingHarnessCheck(kind, isConfigured)
+	return version.installed
+		? installedHarnessCheck(kind, version, isConfigured)
+		: missingHarnessCheck(kind, isConfigured)
 }
 
 function installedHarnessCheck(kind: string, version: { version?: string }, isConfigured: boolean): Check {
@@ -89,7 +93,12 @@ function versionDetail(version: { version?: string }): string {
 async function addGhCheck(checks: Check[], gh: ReturnType<typeof createGh>): Promise<void> {
 	const ghV = await gh.detectVersion()
 	if (!ghV.installed) {
-		checks.push({ tag: 'X', label: 'gh', detail: 'not installed (install from https://cli.github.com/)', failsDoctor: true })
+		checks.push({
+			tag: 'X',
+			label: 'gh',
+			detail: 'not installed (install from https://cli.github.com/)',
+			failsDoctor: true,
+		})
 		return
 	}
 	checks.push(await authenticatedGhCheck(gh, ghV))
@@ -100,7 +109,9 @@ async function authenticatedGhCheck(gh: ReturnType<typeof createGh>, ghV: { vers
 	return {
 		tag: ghAuthed ? 'ok' : 'X',
 		label: 'gh',
-		detail: ghAuthed ? `${versionDetail(ghV)}  authenticated` : `${versionDetail(ghV)}  not authenticated (run \`gh auth login\`)`,
+		detail: ghAuthed
+			? `${versionDetail(ghV)}  authenticated`
+			: `${versionDetail(ghV)}  not authenticated (run \`gh auth login\`)`,
 		failsDoctor: !ghAuthed,
 	}
 }
@@ -125,7 +136,9 @@ function projectRootCheck(projectRoot: string | null): Check {
 }
 
 function configLayersDetail(resolved: ConfigResolution): string {
-	return resolved.loaded.length === 0 ? 'none (hard-coded defaults only)' : resolved.loaded.map((l) => `${l.layer}@${l.path}`).join(', ')
+	return resolved.loaded.length === 0
+		? 'none (hard-coded defaults only)'
+		: resolved.loaded.map((l) => `${l.layer}@${l.path}`).join(', ')
 }
 
 function exitWithDoctorChecks(checks: Check[]): never {

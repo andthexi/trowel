@@ -26,7 +26,12 @@ function assignedBranches(slices: Slice[], changeId: string): string[] {
  * Enrich non-finalized slices with their `prState`. Open PRs are fetched in one bulk call;
  * branches without an open PR are checked for a merged PR so the Slice can enter `landed`.
  */
-export async function enrichSlicesFromOpenPrs(gh: GhOps, changeId: string, slices: Slice[], opts: { needsRevisionLabel?: string } = {}): Promise<EnrichedSlice[]> {
+export async function enrichSlicesFromOpenPrs(
+	gh: GhOps,
+	changeId: string,
+	slices: Slice[],
+	opts: { needsRevisionLabel?: string } = {},
+): Promise<EnrichedSlice[]> {
 	const activeSlices = slices.filter((s) => s.closedAt === null)
 	if (activeSlices.length === 0) return slices.map(defaultPrFacts)
 	const branches = assignedBranches(activeSlices, changeId)
@@ -34,7 +39,13 @@ export async function enrichSlicesFromOpenPrs(gh: GhOps, changeId: string, slice
 	return Promise.all(slices.map(async (s) => enrichSliceFromPrs(gh, changeId, s, openPrsByBranch, opts)))
 }
 
-async function enrichSliceFromPrs(gh: GhOps, changeId: string, slice: Slice, openPrsByBranch: Map<string, OpenPrForState>, opts: { needsRevisionLabel?: string }): Promise<EnrichedSlice> {
+async function enrichSliceFromPrs(
+	gh: GhOps,
+	changeId: string,
+	slice: Slice,
+	openPrsByBranch: Map<string, OpenPrForState>,
+	opts: { needsRevisionLabel?: string },
+): Promise<EnrichedSlice> {
 	if (slice.closedAt !== null) return defaultPrFacts(slice)
 	const branch = sliceBranchFor(changeId, slice)
 	if (branch === null) return { ...slice, prState: null, needsRevision: false }
@@ -73,7 +84,11 @@ function initialPrStateMap(branches: string[]): Map<string, SlicePrState> {
 type OpenPrForState = Awaited<ReturnType<GhOps['listOpenPrs']>>[number]
 
 function enrichSliceFromOpenPr(slice: Slice, pr: OpenPrForState, opts: { needsRevisionLabel?: string }): EnrichedSlice {
-	return { ...slice, prState: prStateForOpenPr(pr), needsRevision: prNeedsRevision(pr, opts.needsRevisionLabel ?? 'needs-revision') }
+	return {
+		...slice,
+		prState: prStateForOpenPr(pr),
+		needsRevision: prNeedsRevision(pr, opts.needsRevisionLabel ?? 'needs-revision'),
+	}
 }
 
 function defaultPrFacts(slice: Slice): EnrichedSlice {
@@ -103,7 +118,12 @@ export type ReviewFeedback = {
 	headCommitTime: string
 }
 
-export async function fetchFreshnessMarkedPrFeedback(gh: GhOps, git: GitOps, prNumber: number, branch: string): Promise<ReviewFeedback> {
+export async function fetchFreshnessMarkedPrFeedback(
+	gh: GhOps,
+	git: GitOps,
+	prNumber: number,
+	branch: string,
+): Promise<ReviewFeedback> {
 	const [feedback, headCommitTime] = await Promise.all([fetchPrFeedback(gh, prNumber), prHeadCommitTime(git, branch)])
 	const headTime = parseTimestamp(headCommitTime, 'PR branch head commit time')
 	const marked = feedback.map((entry) => ({ ...entry, fresh: parseOptionalTimestamp(entry.createdAt) >= headTime }))
@@ -170,17 +190,28 @@ if (import.meta.vitest) {
 
 	describe('enrichSlicesFromOpenPrs', () => {
 		const makeSlice = (overrides: Partial<Slice> = {}): Slice => ({
-			id: '57', title: 'Implement Parser', body: 'b',
-			closedAt: null, implementedAt: null, auditedAt: null, readyForAgent: true,
-			blockedBy: [], sliceBranch: `change-42/slice-${overrides.id ?? '57'}-implement-parser`,
+			id: '57',
+			title: 'Implement Parser',
+			body: 'b',
+			closedAt: null,
+			implementedAt: null,
+			auditedAt: null,
+			readyForAgent: true,
+			blockedBy: [],
+			sliceBranch: `change-42/slice-${overrides.id ?? '57'}-implement-parser`,
 			...overrides,
 		})
 
 		test('populates prState=draft for slices whose slice branch has an open draft PR; leaves others null', async () => {
 			const { gh } = recordingGhOps({
-				listOpenPrs: async () => [{ number: 1, headRefName: 'change-42/slice-57-implement-parser', isDraft: true }],
+				listOpenPrs: async () => [
+					{ number: 1, headRefName: 'change-42/slice-57-implement-parser', isDraft: true },
+				],
 			})
-			const slices = [makeSlice({ id: '57', title: 'Implement Parser' }), makeSlice({ id: '58', title: 'Wire CLI' })]
+			const slices = [
+				makeSlice({ id: '57', title: 'Implement Parser' }),
+				makeSlice({ id: '58', title: 'Wire CLI' }),
+			]
 			const out = await enrichSlicesFromOpenPrs(gh, '42', slices)
 			expect(out[0]!.prState).toBe('draft')
 			expect(out[1]!.prState).toBeNull()
@@ -188,7 +219,9 @@ if (import.meta.vitest) {
 
 		test('populates prState=ready for slices whose slice branch has an open non-draft PR', async () => {
 			const { gh } = recordingGhOps({
-				listOpenPrs: async () => [{ number: 1, headRefName: 'change-42/slice-57-implement-parser', isDraft: false }],
+				listOpenPrs: async () => [
+					{ number: 1, headRefName: 'change-42/slice-57-implement-parser', isDraft: false },
+				],
 			})
 			const out = await enrichSlicesFromOpenPrs(gh, '42', [makeSlice({ id: '57', title: 'Implement Parser' })])
 			expect(out[0]!.prState).toBe('ready')
@@ -205,7 +238,14 @@ if (import.meta.vitest) {
 
 		test('derives needsRevision from an open PR needs-revision label', async () => {
 			const { gh } = recordingGhOps({
-				listOpenPrs: async () => [{ number: 1, headRefName: 'change-42/slice-57-implement-parser', isDraft: false, labels: [{ name: 'needs-revision' }] }],
+				listOpenPrs: async () => [
+					{
+						number: 1,
+						headRefName: 'change-42/slice-57-implement-parser',
+						isDraft: false,
+						labels: [{ name: 'needs-revision' }],
+					},
+				],
 			})
 			const out = await enrichSlicesFromOpenPrs(gh, '42', [makeSlice({ id: '57', title: 'Implement Parser' })])
 			expect(out[0]!).toMatchObject({ prState: 'ready', needsRevision: true })
@@ -213,7 +253,14 @@ if (import.meta.vitest) {
 
 		test('derives needsRevision from an open PR review decision', async () => {
 			const { gh } = recordingGhOps({
-				listOpenPrs: async () => [{ number: 1, headRefName: 'change-42/slice-57-implement-parser', isDraft: false, reviewDecision: 'CHANGES_REQUESTED' }],
+				listOpenPrs: async () => [
+					{
+						number: 1,
+						headRefName: 'change-42/slice-57-implement-parser',
+						isDraft: false,
+						reviewDecision: 'CHANGES_REQUESTED',
+					},
+				],
 			})
 			const out = await enrichSlicesFromOpenPrs(gh, '42', [makeSlice({ id: '57', title: 'Implement Parser' })])
 			expect(out[0]!).toMatchObject({ prState: 'ready', needsRevision: true })
@@ -221,7 +268,9 @@ if (import.meta.vitest) {
 
 		test('reports no needsRevision when no PR review signal exists', async () => {
 			const { gh } = recordingGhOps({
-				listOpenPrs: async () => [{ number: 1, headRefName: 'change-42/slice-57-implement-parser', isDraft: false, labels: [] }],
+				listOpenPrs: async () => [
+					{ number: 1, headRefName: 'change-42/slice-57-implement-parser', isDraft: false, labels: [] },
+				],
 			})
 			const out = await enrichSlicesFromOpenPrs(gh, '42', [makeSlice({ id: '57', title: 'Implement Parser' })])
 			expect(out[0]!).toMatchObject({ prState: 'ready', needsRevision: false })
@@ -243,7 +292,11 @@ if (import.meta.vitest) {
 					{ number: 2, headRefName: 'change-142/slice-146-other', isDraft: false },
 				],
 			})
-			const out = await getPrStates(gh, ['change-142/slice-145-session-middleware', 'change-142/slice-146-other', 'change-142/slice-147-missing'])
+			const out = await getPrStates(gh, [
+				'change-142/slice-145-session-middleware',
+				'change-142/slice-146-other',
+				'change-142/slice-147-missing',
+			])
 			expect(out.get('change-142/slice-145-session-middleware')).toBe('draft')
 			expect(out.get('change-142/slice-146-other')).toBe('ready')
 			expect(out.get('change-142/slice-147-missing')).toBeNull()
@@ -261,9 +314,26 @@ if (import.meta.vitest) {
 	describe('fetchPrFeedback', () => {
 		test('returns all three kinds merged and sorted by createdAt ascending', async () => {
 			const { gh } = recordingGhOps({
-				fetchPrLineComments: async () => [{ user: { login: 'a' }, created_at: '2026-05-11T12:00:00Z', body: 'line late', path: 'a.ts', line: 1 }],
-				fetchPrReviews: async () => [{ author: { login: 'b' }, submittedAt: '2026-05-11T10:00:00Z', body: 'review early', state: 'COMMENTED' }],
-				fetchPrThread: async () => [{ author: { login: 'c' }, createdAt: '2026-05-11T11:00:00Z', body: 'thread middle' }],
+				fetchPrLineComments: async () => [
+					{
+						user: { login: 'a' },
+						created_at: '2026-05-11T12:00:00Z',
+						body: 'line late',
+						path: 'a.ts',
+						line: 1,
+					},
+				],
+				fetchPrReviews: async () => [
+					{
+						author: { login: 'b' },
+						submittedAt: '2026-05-11T10:00:00Z',
+						body: 'review early',
+						state: 'COMMENTED',
+					},
+				],
+				fetchPrThread: async () => [
+					{ author: { login: 'c' }, createdAt: '2026-05-11T11:00:00Z', body: 'thread middle' },
+				],
 			})
 			const out = await fetchPrFeedback(gh, 168)
 			expect(out).toHaveLength(3)
@@ -274,27 +344,74 @@ if (import.meta.vitest) {
 			const { gh } = recordingGhOps({
 				fetchPrLineComments: async () => [],
 				fetchPrReviews: async () => [],
-				fetchPrThread: async () => [{ author: { login: 'reviewer-c' }, createdAt: '2026-05-11T12:00:00Z', body: 'free-form thread comment' }],
+				fetchPrThread: async () => [
+					{
+						author: { login: 'reviewer-c' },
+						createdAt: '2026-05-11T12:00:00Z',
+						body: 'free-form thread comment',
+					},
+				],
 			})
-			expect(await fetchPrFeedback(gh, 168)).toEqual([{ kind: 'thread', author: 'reviewer-c', createdAt: '2026-05-11T12:00:00Z', body: 'free-form thread comment', fresh: true }])
+			expect(await fetchPrFeedback(gh, 168)).toEqual([
+				{
+					kind: 'thread',
+					author: 'reviewer-c',
+					createdAt: '2026-05-11T12:00:00Z',
+					body: 'free-form thread comment',
+					fresh: true,
+				},
+			])
 		})
 
 		test('returns review summaries as `review` entries (with state)', async () => {
 			const { gh } = recordingGhOps({
 				fetchPrLineComments: async () => [],
-				fetchPrReviews: async () => [{ author: { login: 'reviewer-b' }, submittedAt: '2026-05-11T11:00:00Z', body: 'overall approach is wrong', state: 'CHANGES_REQUESTED' }],
+				fetchPrReviews: async () => [
+					{
+						author: { login: 'reviewer-b' },
+						submittedAt: '2026-05-11T11:00:00Z',
+						body: 'overall approach is wrong',
+						state: 'CHANGES_REQUESTED',
+					},
+				],
 				fetchPrThread: async () => [],
 			})
-			expect(await fetchPrFeedback(gh, 168)).toEqual([{ kind: 'review', author: 'reviewer-b', createdAt: '2026-05-11T11:00:00Z', body: 'overall approach is wrong', state: 'CHANGES_REQUESTED', fresh: true }])
+			expect(await fetchPrFeedback(gh, 168)).toEqual([
+				{
+					kind: 'review',
+					author: 'reviewer-b',
+					createdAt: '2026-05-11T11:00:00Z',
+					body: 'overall approach is wrong',
+					state: 'CHANGES_REQUESTED',
+					fresh: true,
+				},
+			])
 		})
 
 		test('returns line comments as `line` entries', async () => {
 			const { gh } = recordingGhOps({
-				fetchPrLineComments: async () => [{ user: { login: 'reviewer-a' }, created_at: '2026-05-11T10:00:00Z', body: 'extract this into a helper', path: 'src/foo.ts', line: 42 }],
+				fetchPrLineComments: async () => [
+					{
+						user: { login: 'reviewer-a' },
+						created_at: '2026-05-11T10:00:00Z',
+						body: 'extract this into a helper',
+						path: 'src/foo.ts',
+						line: 42,
+					},
+				],
 				fetchPrReviews: async () => [],
 				fetchPrThread: async () => [],
 			})
-			expect(await fetchPrFeedback(gh, 168)).toMatchObject([{ kind: 'line', author: 'reviewer-a', createdAt: '2026-05-11T10:00:00Z', body: 'extract this into a helper', path: 'src/foo.ts', line: 42 }])
+			expect(await fetchPrFeedback(gh, 168)).toMatchObject([
+				{
+					kind: 'line',
+					author: 'reviewer-a',
+					createdAt: '2026-05-11T10:00:00Z',
+					body: 'extract this into a helper',
+					path: 'src/foo.ts',
+					line: 42,
+				},
+			])
 		})
 
 		test('marks feedback fresh when created at or after branch head commit time', async () => {
@@ -321,7 +438,9 @@ if (import.meta.vitest) {
 			const { gh } = recordingGhOps({
 				fetchPrLineComments: async () => [],
 				fetchPrReviews: async () => [],
-				fetchPrThread: async () => [{ author: { login: 'reviewer' }, createdAt: '2026-06-10T10:30:00Z', body: 'new in UTC' }],
+				fetchPrThread: async () => [
+					{ author: { login: 'reviewer' }, createdAt: '2026-06-10T10:30:00Z', body: 'new in UTC' },
+				],
 			})
 			const git = noopGitOps({ commitDate: async () => '2026-06-10T12:00:00+02:00' })
 			const out = await fetchFreshnessMarkedPrFeedback(gh, git, 168, 'feature')
@@ -332,7 +451,9 @@ if (import.meta.vitest) {
 		test('drops review summaries with empty body', async () => {
 			const { gh } = recordingGhOps({
 				fetchPrLineComments: async () => [],
-				fetchPrReviews: async () => [{ author: { login: 'r' }, submittedAt: 't', body: '', state: 'COMMENTED' }],
+				fetchPrReviews: async () => [
+					{ author: { login: 'r' }, submittedAt: 't', body: '', state: 'COMMENTED' },
+				],
 				fetchPrThread: async () => [],
 			})
 			expect(await fetchPrFeedback(gh, 1)).toEqual([])

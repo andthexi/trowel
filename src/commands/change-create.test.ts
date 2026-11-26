@@ -14,13 +14,22 @@ const spec = {
 }
 
 test.each([
-	'not JSON', 'null', '{}', '',
+	'not JSON',
+	'null',
+	'{}',
+	'',
 	JSON.stringify({ outcome: 'no-change', reason: 'none' }),
 	JSON.stringify({ outcome: 'existing-change', changeId: '1', reason: 'exists' }),
 	JSON.stringify({ ...spec, change: { title: 3, body: 'body' } }),
 	JSON.stringify({ ...spec, slices: [{ ...spec.slices[0], readyForAgent: 'true' }] }),
 	...[-1, 0, 1, 0.5].map((ref) => JSON.stringify({ ...spec, slices: [{ ...spec.slices[0], blockedBy: [ref] }] })),
-	JSON.stringify({ ...spec, slices: [{ ...spec.slices[0], blockedBy: [1] }, { ...spec.slices[1], blockedBy: [0] }] }),
+	JSON.stringify({
+		...spec,
+		slices: [
+			{ ...spec.slices[0], blockedBy: [1] },
+			{ ...spec.slices[1], blockedBy: [0] },
+		],
+	}),
 ])('rejects invalid input before any git or storage mutation %#', async (raw) => {
 	const { rt, calls } = makeFakes({ startChangeOut: null, cleanTree: false })
 	await expect(runChangeCreate(rt, raw)).rejects.toThrow()
@@ -37,7 +46,10 @@ test('accepts empty slices and preserves string content without deduplication', 
 	const raw = JSON.stringify({ ...spec, change: { title: '', body: '  body\n' }, slices: [] })
 	await runChangeCreate(rt, raw)
 	await runChangeCreate(rt, raw)
-	expect(calls.createChange).toEqual([{ title: '', body: '  body\n' }, { title: '', body: '  body\n' }])
+	expect(calls.createChange).toEqual([
+		{ title: '', body: '  body\n' },
+		{ title: '', body: '  body\n' },
+	])
 	expect(calls.createSlice).toEqual([])
 })
 
@@ -54,12 +66,15 @@ test.each([true, false])('matches post-Grill materialisation with cleanTree=%s',
 })
 
 test.each(['record', 'branch', 'metadata', 'fetch', 'checkout', 'stash', 'slice', 'blockers', 'readiness'] as const)(
-	'preserves start recovery on %s failure', async (stage) => {
+	'preserves start recovery on %s failure',
+	async (stage) => {
 		const opts = { startChangeOut: JSON.stringify(spec), cleanTree: false, currentBranch: 'develop' }
 		const start = makeFakes(opts)
 		const create = makeFakes(opts)
 		for (const { rt } of [start, create]) {
-			const fail = async () => { throw new Error(`failed at ${stage}`) }
+			const fail = async () => {
+				throw new Error(`failed at ${stage}`)
+			}
 			if (stage === 'record') rt.storage.createChange = fail
 			if (stage === 'branch') rt.git.createRemoteBranch = fail
 			if (stage === 'metadata') rt.storage.updateChangeMetadata = fail
@@ -82,7 +97,10 @@ test.each(['record', 'branch', 'metadata', 'fetch', 'checkout', 'stash', 'slice'
 test('reports partial Change identity and completed Slice ids without retrying', async () => {
 	const { rt, calls } = makeFakes({ startChangeOut: null, createSliceIds: ['12'] })
 	const createSlice = rt.storage.createSlice
-	rt.storage.createSlice = vi.fn(createSlice).mockImplementationOnce(createSlice).mockRejectedValueOnce(new Error('slice API down'))
+	rt.storage.createSlice = vi
+		.fn(createSlice)
+		.mockImplementationOnce(createSlice)
+		.mockRejectedValueOnce(new Error('slice API down'))
 	await expect(runChangeCreate(rt, JSON.stringify(spec))).rejects.toThrow(/slice API down/)
 	const out = calls.stdout.join('')
 	expect(out).toContain('Partial creation: Change pid')
@@ -95,15 +113,29 @@ test('reports partial Change identity and completed Slice ids without retrying',
 
 test('creates caller JSON on the invocation target without Grill or prompts', async () => {
 	const { runChangeCreate } = await import('./change-create')
-	const { rt, calls, gitState } = makeFakes({ startChangeOut: null, currentBranch: 'develop', createSliceIds: ['12', '13'] })
-	rt.confirm = vi.fn(() => { throw new Error('must not prompt') })
-	rt.runInteractive = vi.fn(() => { throw new Error('must not launch a harness') })
-	rt.readStartChangeOut = vi.fn(() => { throw new Error('must not read Grill output') })
-	rt.preflight = vi.fn(() => { throw new Error('must not run Grill preflight') })
+	const { rt, calls, gitState } = makeFakes({
+		startChangeOut: null,
+		currentBranch: 'develop',
+		createSliceIds: ['12', '13'],
+	})
+	rt.confirm = vi.fn(() => {
+		throw new Error('must not prompt')
+	})
+	rt.runInteractive = vi.fn(() => {
+		throw new Error('must not launch a harness')
+	})
+	rt.readStartChangeOut = vi.fn(() => {
+		throw new Error('must not read Grill output')
+	})
+	rt.preflight = vi.fn(() => {
+		throw new Error('must not run Grill preflight')
+	})
 	await runChangeCreate(rt, JSON.stringify(spec))
 	expect(calls.createChange).toEqual([spec.change])
 	expect(calls.createSlice.map((call) => call.spec)).toEqual(spec.slices.map(({ title, body }) => ({ title, body })))
-	expect(calls.updateChangeMetadata).toEqual([{ changeId: 'pid', patch: { targetBranch: 'develop', changeBranch: 'change-pid-caller-change' } }])
+	expect(calls.updateChangeMetadata).toEqual([
+		{ changeId: 'pid', patch: { targetBranch: 'develop', changeBranch: 'change-pid-caller-change' } },
+	])
 	expect(calls.setSliceBlockers).toEqual([
 		{ changeId: 'pid', sliceId: '12', blockedBy: [] },
 		{ changeId: 'pid', sliceId: '13', blockedBy: ['12'] },

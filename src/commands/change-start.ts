@@ -45,8 +45,14 @@ function resolveChangeStartSpec(rt: ChangeStartRuntime): Promise<ChangeStartGril
 		confirm: rt.confirm,
 		parseOut: parseStartChangeOut,
 		printResumePreview: (spec) => printResumePreview(rt, spec),
-		runInteractive: () => rt.runInteractive({ promptText: rt.changeStartPromptText, cwd: rt.projectRoot, initialPrompt: rt.initialPrompt }),
-		missingOutMessage: 'Change not created. Working tree has grill changes; review with `git status`, then `git checkout .` to discard or stash/commit to keep.\n',
+		runInteractive: () =>
+			rt.runInteractive({
+				promptText: rt.changeStartPromptText,
+				cwd: rt.projectRoot,
+				initialPrompt: rt.initialPrompt,
+			}),
+		missingOutMessage:
+			'Change not created. Working tree has grill changes; review with `git status`, then `git checkout .` to discard or stash/commit to keep.\n',
 		missingOutError: 'start-change-out.json missing — grill aborted',
 		resumePrompt: 'Continue with the spec above? (no → discard and start a fresh grill)',
 		invalidPrompt: 'Discard the invalid file and start a fresh grill? (no → abort)',
@@ -71,7 +77,9 @@ function printCreatedChangeStart(rt: ChangeStartRuntime, created: CreatedChangeS
 	rt.stdout(`\nCreated Change ${created.changeId}\n`)
 	rt.stdout(`Change branch: ${created.changeBranch} (you are now on it)\n`)
 	printCreatedChangeStartSlices(rt, created)
-	rt.stdout('\nReview `git status` for uncommitted files (CONTEXT/ADR edits from the grill, and on file storage, the Change/slice artifacts). Commit at your discretion.\n')
+	rt.stdout(
+		'\nReview `git status` for uncommitted files (CONTEXT/ADR edits from the grill, and on file storage, the Change/slice artifacts). Commit at your discretion.\n',
+	)
 	rt.stdout(`\nNext: trowel change work ${created.changeId}\n`)
 }
 
@@ -126,18 +134,20 @@ function blockedBySuffix(slice: ChangeStartSpec['slices'][number]): string {
 
 export async function changeStart(opts: { request?: string }): Promise<void> {
 	const rtBase = await buildGrillCommandRuntime('change start', 'start-change', 'start-change-out.json')
-	await exitOnCommandError('change start', () => runChangeStart({
-		projectRoot: rtBase.projectRoot,
-		storage: rtBase.storage,
-		git: rtBase.git,
-		changeStartPromptText: rtBase.promptText,
-		runInteractive: rtBase.runInteractive,
-		initialPrompt: opts.request,
-		readStartChangeOut: rtBase.readOut,
-		preflight: rtBase.preflight,
-		stdout: rtBase.stdout,
-		confirm: rtBase.confirm,
-	}))
+	await exitOnCommandError('change start', () =>
+		runChangeStart({
+			projectRoot: rtBase.projectRoot,
+			storage: rtBase.storage,
+			git: rtBase.git,
+			changeStartPromptText: rtBase.promptText,
+			runInteractive: rtBase.runInteractive,
+			initialPrompt: opts.request,
+			readStartChangeOut: rtBase.readOut,
+			preflight: rtBase.preflight,
+			stdout: rtBase.stdout,
+			confirm: rtBase.confirm,
+		}),
+	)
 }
 
 if (import.meta.vitest) {
@@ -147,7 +157,11 @@ if (import.meta.vitest) {
 	const { mkdtemp, mkdir, writeFile, readFile, rm, stat } = await import('node:fs/promises')
 	const { tmpdir } = await import('node:os')
 
-	async function setupTmp(): Promise<{ projectRoot: string; startChangeOutPath: string; cleanup: () => Promise<void> }> {
+	async function setupTmp(): Promise<{
+		projectRoot: string
+		startChangeOutPath: string
+		cleanup: () => Promise<void>
+	}> {
 		const projectRoot = await mkdtemp(path.join(tmpdir(), 'trowel-change-start-cleanup-'))
 		await mkdir(path.join(projectRoot, '.trowel'), { recursive: true })
 		const startChangeOutPath = path.join(projectRoot, '.trowel', 'start-change-out.json')
@@ -171,7 +185,10 @@ if (import.meta.vitest) {
 		}
 	}
 
-	function attachStartChangeOutFile(rt: ChangeStartRuntime, tmp: { projectRoot: string; startChangeOutPath: string }): void {
+	function attachStartChangeOutFile(
+		rt: ChangeStartRuntime,
+		tmp: { projectRoot: string; startChangeOutPath: string },
+	): void {
 		rt.projectRoot = tmp.projectRoot
 		rt.readStartChangeOut = () => readStartChangeOutFile(tmp.startChangeOutPath)
 	}
@@ -196,7 +213,10 @@ if (import.meta.vitest) {
 		await writeFile(tmp.startChangeOutPath, JSON.stringify(spec))
 	}
 
-	function makeAttachedFakes(tmp: { projectRoot: string; startChangeOutPath: string }, opts: Parameters<typeof makeFakes>[0]) {
+	function makeAttachedFakes(
+		tmp: { projectRoot: string; startChangeOutPath: string },
+		opts: Parameters<typeof makeFakes>[0],
+	) {
 		const fakes = makeFakes(opts)
 		attachStartChangeOutFile(fakes.rt, tmp)
 		return fakes
@@ -209,10 +229,16 @@ if (import.meta.vitest) {
 		expect(gitState.current).toBe('main')
 	}
 
-	async function expectAttachedStartChangeOutAbort(tmp: { projectRoot: string; startChangeOutPath: string }, opts: Parameters<typeof makeFakes>[0], error: RegExp): Promise<void> {
+	async function expectAttachedStartChangeOutAbort(
+		tmp: { projectRoot: string; startChangeOutPath: string },
+		opts: Parameters<typeof makeFakes>[0],
+		error: RegExp,
+	): Promise<void> {
 		const { rt, calls } = makeAttachedFakes(tmp, opts)
 		let interactiveCalled = false
-		rt.runInteractive = async () => { interactiveCalled = true }
+		rt.runInteractive = async () => {
+			interactiveCalled = true
+		}
 		rt.confirm = async () => false
 		await expect(runChangeStart(rt)).rejects.toThrow(error)
 		expect(interactiveCalled).toBe(false)
@@ -263,11 +289,14 @@ if (import.meta.vitest) {
 		test('legacy start-out.json is ignored; only start-change-out.json controls resume', async () => {
 			const tmp = await setupTmp()
 			try {
-				await writeFile(path.join(tmp.projectRoot, '.trowel', 'start-out.json'), JSON.stringify({
-					outcome: 'create-change',
-					change: { title: 'LEGACY', body: 'old' },
-					slices: [{ title: 'legacy-slice', body: 'x', blockedBy: [], readyForAgent: true }],
-				}))
+				await writeFile(
+					path.join(tmp.projectRoot, '.trowel', 'start-out.json'),
+					JSON.stringify({
+						outcome: 'create-change',
+						change: { title: 'LEGACY', body: 'old' },
+						slices: [{ title: 'legacy-slice', body: 'x', blockedBy: [], readyForAgent: true }],
+					}),
+				)
 				const freshSpec = {
 					outcome: 'create-change' as const,
 					change: { title: 'FRESH', body: 'new' },
@@ -333,7 +362,11 @@ if (import.meta.vitest) {
 			try {
 				await writeFile(tmp.startChangeOutPath, JSON.stringify({ slices: [] })) // missing change
 
-				await expectAttachedStartChangeOutAbort(tmp, { startChangeOut: null, currentBranch: 'main' }, /Invalid start-change-out\.json/)
+				await expectAttachedStartChangeOutAbort(
+					tmp,
+					{ startChangeOut: null, currentBranch: 'main' },
+					/Invalid start-change-out\.json/,
+				)
 			} finally {
 				await tmp.cleanup()
 			}
@@ -390,7 +423,9 @@ if (import.meta.vitest) {
 					currentBranch: 'main',
 				})
 				let interactiveCalls = 0
-				rt.runInteractive = async () => { interactiveCalls++ }
+				rt.runInteractive = async () => {
+					interactiveCalls++
+				}
 				rt.confirm = async () => true // continue
 
 				await runChangeStart(rt)
@@ -417,7 +452,9 @@ if (import.meta.vitest) {
 					preflightFailures: ['working tree dirty'],
 				})
 				let interactiveCalled = false
-				rt.runInteractive = async () => { interactiveCalled = true }
+				rt.runInteractive = async () => {
+					interactiveCalled = true
+				}
 				rt.confirm = async () => true // continue
 
 				await runChangeStart(rt)
@@ -440,7 +477,11 @@ if (import.meta.vitest) {
 				}
 				await writeFile(tmp.startChangeOutPath, JSON.stringify(spec))
 
-				await expectAttachedStartChangeOutAbort(tmp, { startChangeOut: null, currentBranch: 'main', preflightFailures: ['working tree dirty'] }, /preflight failed/i)
+				await expectAttachedStartChangeOutAbort(
+					tmp,
+					{ startChangeOut: null, currentBranch: 'main', preflightFailures: ['working tree dirty'] },
+					/preflight failed/i,
+				)
 			} finally {
 				await tmp.cleanup()
 			}
@@ -452,11 +493,14 @@ if (import.meta.vitest) {
 			const tmp = await setupTmp()
 			try {
 				// Stale file left behind by a prior aborted run
-				await writeFile(tmp.startChangeOutPath, JSON.stringify({
-					outcome: 'create-change' as const,
-					change: { title: 'STALE', body: 'should-not-be-read' },
-					slices: [],
-				}))
+				await writeFile(
+					tmp.startChangeOutPath,
+					JSON.stringify({
+						outcome: 'create-change' as const,
+						change: { title: 'STALE', body: 'should-not-be-read' },
+						slices: [],
+					}),
+				)
 
 				const { rt, calls } = makeFakes({
 					startChangeOut: null,
@@ -544,7 +588,10 @@ if (import.meta.vitest) {
 
 	describe('runChangeStart: invalid start-change-out.json', () => {
 		test('schema violation (missing change) → re-raises validation error, BACK_TO restored, no createChange', async () => {
-			await expectRunChangeStartRejectsWithoutCreate(JSON.stringify({ slices: [] }), /Invalid start-change-out\.json/)
+			await expectRunChangeStartRejectsWithoutCreate(
+				JSON.stringify({ slices: [] }),
+				/Invalid start-change-out\.json/,
+			)
 		})
 
 		test('blockedBy cycle → re-raises, no createChange, BACK_TO restored', async () => {
@@ -571,7 +618,13 @@ if (import.meta.vitest) {
 				cleanTree: false,
 			})
 			await runChangeStart(rt)
-			expect(calls.git).toEqual(['stashPush', 'createRemoteBranch(change-pid-t,main)', 'fetch(change-pid-t)', 'checkout(change-pid-t)', 'stashPop'])
+			expect(calls.git).toEqual([
+				'stashPush',
+				'createRemoteBranch(change-pid-t,main)',
+				'fetch(change-pid-t)',
+				'checkout(change-pid-t)',
+				'stashPop',
+			])
 		})
 
 		test('clean tree → no stashPush/stashPop, just checkout', async () => {
@@ -584,7 +637,11 @@ if (import.meta.vitest) {
 				cleanTree: true,
 			})
 			await runChangeStart(rt)
-			expect(calls.git).toEqual(['createRemoteBranch(change-pid-t,main)', 'fetch(change-pid-t)', 'checkout(change-pid-t)'])
+			expect(calls.git).toEqual([
+				'createRemoteBranch(change-pid-t,main)',
+				'fetch(change-pid-t)',
+				'checkout(change-pid-t)',
+			])
 		})
 	})
 
@@ -628,7 +685,9 @@ if (import.meta.vitest) {
 				preflightFailures: ['working tree dirty', 'gh not authenticated'],
 			})
 			let claudeRan = false
-			rt.runInteractive = async () => { claudeRan = true }
+			rt.runInteractive = async () => {
+				claudeRan = true
+			}
 			await expect(runChangeStart(rt)).rejects.toThrow(/working tree dirty[\s\S]*gh not authenticated/i)
 			expect(claudeRan).toBe(false)
 			expect(calls.createChange).toEqual([])
@@ -728,7 +787,11 @@ if (import.meta.vitest) {
 
 			await runChangeStart(rt)
 
-			expect(calls.git).toEqual(['createRemoteBranch(change-abc123-shared-branch,main)', 'fetch(change-abc123-shared-branch)', 'checkout(change-abc123-shared-branch)'])
+			expect(calls.git).toEqual([
+				'createRemoteBranch(change-abc123-shared-branch,main)',
+				'fetch(change-abc123-shared-branch)',
+				'checkout(change-abc123-shared-branch)',
+			])
 			expect(calls.updateSliceMetadata).toEqual([])
 		})
 
@@ -745,7 +808,9 @@ if (import.meta.vitest) {
 				updateChangeMetadataThrows: new Error('storage API down'),
 			})
 
-			await expect(runChangeStart(rt)).rejects.toThrow(/failed to update Change metadata for abc123: storage API down/)
+			await expect(runChangeStart(rt)).rejects.toThrow(
+				/failed to update Change metadata for abc123: storage API down/,
+			)
 			expect(calls.order).toEqual([
 				'createChange(Metadata Failure)',
 				'createRemoteBranch(change-abc123-metadata-failure,main)',
@@ -768,7 +833,9 @@ if (import.meta.vitest) {
 
 			await runChangeStart(rt)
 			expect(calls.order).toContain('createSlice(abc123,One Slice)')
-			expect(calls.order).not.toContain('createRemoteBranch(change-abc123/slice-slice-a-one-slice,change-abc123-lazy-slice-metadata)')
+			expect(calls.order).not.toContain(
+				'createRemoteBranch(change-abc123/slice-slice-a-one-slice,change-abc123-lazy-slice-metadata)',
+			)
 			expect(calls.updateSliceMetadata).toEqual([])
 		})
 

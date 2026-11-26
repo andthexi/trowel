@@ -3,10 +3,10 @@
 A **Slice** carries `blockedBy: string[]` listing the ids of other slices in the same **PRD** that block it. Each backend stores this list using its native idiom; there is no cross-backend body-trailer convention.
 
 - The `issue` backend uses GitHub's REST `dependencies/blocked_by` endpoint family (stable as of API version `2026-03-10`):
-  - Read: `GET /repos/{o}/{r}/issues/{n}/dependencies/blocked_by` → array of issue objects (full pagination supported via `gh api --paginate`).
-  - Write add: `POST /repos/{o}/{r}/issues/{n}/dependencies/blocked_by` with `-F issue_id=<int>` (the **internal id**, not the issue number; `-F` is required so `gh api` types the value as integer — `-f` will fail with HTTP 422).
-  - Write remove: `DELETE /repos/{o}/{r}/issues/{n}/dependencies/blocked_by/<issue_id>` (idempotent: returns 200 on already-removed).
-  - Every issue object now carries `issue_dependencies_summary: { blocked_by, blocking, total_blocked_by, total_blocking }` inline. `findSlices` reads `total_blocked_by` to skip the per-slice `GET` when there are no blockers; only slices with a non-zero count incur the extra round-trip.
+    - Read: `GET /repos/{o}/{r}/issues/{n}/dependencies/blocked_by` → array of issue objects (full pagination supported via `gh api --paginate`).
+    - Write add: `POST /repos/{o}/{r}/issues/{n}/dependencies/blocked_by` with `-F issue_id=<int>` (the **internal id**, not the issue number; `-F` is required so `gh api` types the value as integer — `-f` will fail with HTTP 422).
+    - Write remove: `DELETE /repos/{o}/{r}/issues/{n}/dependencies/blocked_by/<issue_id>` (idempotent: returns 200 on already-removed).
+    - Every issue object now carries `issue_dependencies_summary: { blocked_by, blocking, total_blocked_by, total_blocking }` inline. `findSlices` reads `total_blocked_by` to skip the per-slice `GET` when there are no blockers; only slices with a non-zero count incur the extra round-trip.
 - The `file` backend stores `blockedBy: string[]` as a flat field on each slice's `store.json` (alongside `readyForAgent`, `needsRevision`).
 
 Both `createSlice(prdId, spec)` and `updateSlice(prdId, sliceId, patch)` accept the **full array** of blocker ids. The backend computes the diff against the existing list and emits the right writes:

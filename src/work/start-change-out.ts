@@ -64,9 +64,10 @@ function blockedByReferencesError(slices: Slice[]): string | null {
 	return null
 }
 
-function blockedByReferenceError (slices: Slice[], sliceIndex: number, ref: number): string | null {
+function blockedByReferenceError(slices: Slice[], sliceIndex: number, ref: number): string | null {
 	const isSliceIndex = Number.isInteger(ref) && ref >= 0 && ref < slices.length
-	if (!isSliceIndex) return `slice ${sliceIndex} blockedBy references out-of-range index ${ref} (valid range: 0..${slices.length - 1})`
+	if (!isSliceIndex)
+		return `slice ${sliceIndex} blockedBy references out-of-range index ${ref} (valid range: 0..${slices.length - 1})`
 	if (ref === sliceIndex) return `slice ${sliceIndex} blockedBy contains a self-reference`
 	return null
 }

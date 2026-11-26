@@ -14,8 +14,22 @@ export type TurnOut = {
 type FeedbackFreshness = { fresh: boolean }
 
 export type FeedbackEntry =
-	| ({ kind: 'line'; author: string; createdAt: string; body: string; path: string; line: number; resolved: boolean } & FeedbackFreshness)
-	| ({ kind: 'review'; author: string; createdAt: string; body: string; state: 'COMMENTED' | 'CHANGES_REQUESTED' | 'APPROVED' } & FeedbackFreshness)
+	| ({
+			kind: 'line'
+			author: string
+			createdAt: string
+			body: string
+			path: string
+			line: number
+			resolved: boolean
+	  } & FeedbackFreshness)
+	| ({
+			kind: 'review'
+			author: string
+			createdAt: string
+			body: string
+			state: 'COMMENTED' | 'CHANGES_REQUESTED' | 'APPROVED'
+	  } & FeedbackFreshness)
 	| ({ kind: 'thread'; author: string; createdAt: string; body: string } & FeedbackFreshness)
 
 export type TurnIn = {
@@ -65,7 +79,9 @@ function rejectUnknownVerdictKind(parsed: unknown): void {
 }
 
 function rawVerdictField(parsed: unknown): unknown {
-	return typeof parsed === 'object' && parsed !== null && 'verdict' in parsed ? (parsed as { verdict: unknown }).verdict : undefined
+	return typeof parsed === 'object' && parsed !== null && 'verdict' in parsed
+		? (parsed as { verdict: unknown }).verdict
+		: undefined
 }
 
 function assertVerdictAllowedForRole(kind: VerdictKind, role: Role): VerdictKind {
@@ -74,7 +90,8 @@ function assertVerdictAllowedForRole(kind: VerdictKind, role: Role): VerdictKind
 }
 
 function assertImplementerReadyHasCommits(role: Role, kind: VerdictKind, commits: number): void {
-	if (role === 'implement' && kind === 'ready' && commits === 0) throw new Error('implementer reported ready but made no commits')
+	if (role === 'implement' && kind === 'ready' && commits === 0)
+		throw new Error('implementer reported ready but made no commits')
 }
 
 function toTurnOut(kind: VerdictKind, notes: string | undefined, commits: number): TurnOut {
@@ -135,11 +152,15 @@ if (import.meta.vitest) {
 		})
 
 		test('throws on a non-string notes field (no silent coercion)', () => {
-			expect(() => parseVerdict('{"verdict":"ready","notes":42}', 'implement', 1)).toThrow(/verdict file rejected/i)
+			expect(() => parseVerdict('{"verdict":"ready","notes":42}', 'implement', 1)).toThrow(
+				/verdict file rejected/i,
+			)
 		})
 
 		test('throws when implementer reports ready but made zero commits', () => {
-			expect(() => parseVerdict('{"verdict":"ready"}', 'implement', 0)).toThrow(/implementer.*no commits|no commits.*implementer/i)
+			expect(() => parseVerdict('{"verdict":"ready"}', 'implement', 0)).toThrow(
+				/implementer.*no commits|no commits.*implementer/i,
+			)
 		})
 
 		test('reviewer ready + zero commits stays ready (coercion is implementer-only)', () => {

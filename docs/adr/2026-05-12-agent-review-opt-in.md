@@ -6,11 +6,11 @@
 
 The behavior matrix on the issue backend:
 
-| `usePrs` | `review` | Issue-backend behavior |
-|---|---|---|
-| `false` | (ignored) | Slice branches merged `--no-ff` into the **Integration branch** by the host; no PR, no reviewer, no addresser. (File backend behaves this way regardless of either knob.) |
-| `true` | `false` | Implementer runs, draft PR is opened, slice's loop work stops there. The PR awaits a human reviewer (or external CI) to mark it ready. `classifySlice` returns `'done'` for any slice with `prState: 'draft'` when `review: false`. |
-| `true` | `true` | Full four-state machine: implementer → reviewer → addresser → `gh pr ready`. |
+| `usePrs` | `review`  | Issue-backend behavior                                                                                                                                                                                                              |
+| -------- | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `false`  | (ignored) | Slice branches merged `--no-ff` into the **Integration branch** by the host; no PR, no reviewer, no addresser. (File backend behaves this way regardless of either knob.)                                                           |
+| `true`   | `false`   | Implementer runs, draft PR is opened, slice's loop work stops there. The PR awaits a human reviewer (or external CI) to mark it ready. `classifySlice` returns `'done'` for any slice with `prState: 'draft'` when `review: false`. |
+| `true`   | `true`    | Full four-state machine: implementer → reviewer → addresser → `gh pr ready`.                                                                                                                                                        |
 
 The default flips from "agent reviewer on" (the prior implicit behavior, before the knob existed) to "agent reviewer off" because:
 

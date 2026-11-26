@@ -21,7 +21,6 @@ export function parseSemver(s: string): string | undefined {
 	return m?.[1]
 }
 
-
 if (import.meta.vitest) {
 	const { describe, test, expect } = import.meta.vitest
 

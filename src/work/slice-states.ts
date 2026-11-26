@@ -45,7 +45,9 @@ if (import.meta.vitest) {
 
 		test('pr:true classifies a slice with an open non-draft PR as awaiting-review', async () => {
 			const { gh } = recordingGhOps({
-				listOpenPrs: async () => [{ number: 130, headRefName: 'change-123/slice-124-read-query-shape', isDraft: false }],
+				listOpenPrs: async () => [
+					{ number: 130, headRefName: 'change-123/slice-124-read-query-shape', isDraft: false },
+				],
 			})
 			const out = await classifySlicesForChange({ storage: storageWithSlice(), gh, changeId: '123', pr: true })
 			expect(out[0]!.state).toBe('awaiting-review')
@@ -57,9 +59,9 @@ if (import.meta.vitest) {
 					throw new Error('gh unavailable')
 				},
 			})
-			await expect(classifySlicesForChange({ storage: storageWithSlice(), gh, changeId: '123', pr: true })).rejects.toThrow(
-				/gh unavailable/,
-			)
+			await expect(
+				classifySlicesForChange({ storage: storageWithSlice(), gh, changeId: '123', pr: true }),
+			).rejects.toThrow(/gh unavailable/)
 		})
 	})
 }

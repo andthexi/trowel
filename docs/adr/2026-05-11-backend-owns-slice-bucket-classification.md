@@ -6,14 +6,14 @@
 
 The six buckets, evaluated top-to-bottom (first match wins):
 
-| Bucket | Predicate |
-|---|---|
-| `done` | `state === 'CLOSED'` |
-| `needs-revision` | OPEN + `needsRevision` |
-| `in-flight` | OPEN + has an open PR targeting the integration branch (**`issue` backend only**) |
-| `blocked` | OPEN + at least one id in `Slice.blockedBy` points at a non-`done` slice |
-| `ready` | OPEN + `readyForAgent` + !in-flight + !blocked |
-| `draft` | OPEN + `!readyForAgent` |
+| Bucket           | Predicate                                                                         |
+| ---------------- | --------------------------------------------------------------------------------- |
+| `done`           | `state === 'CLOSED'`                                                              |
+| `needs-revision` | OPEN + `needsRevision`                                                            |
+| `in-flight`      | OPEN + has an open PR targeting the integration branch (**`issue` backend only**) |
+| `blocked`        | OPEN + at least one id in `Slice.blockedBy` points at a non-`done` slice          |
+| `ready`          | OPEN + `readyForAgent` + !in-flight + !blocked                                    |
+| `draft`          | OPEN + `!readyForAgent`                                                           |
 
 `in-flight` is the only bucket whose predicate depends on backend capabilities: the `file` backend has no PR concept (slices are local directories; their implementation does not flow through a GitHub PR), so `in-flight` never fires there. Putting the predicate inside each backend lets the `file` backend skip the bucket entirely without an `if (backend === 'issue')` branch in the orchestrator.
 

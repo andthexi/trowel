@@ -15,22 +15,22 @@ Personal CLI for orchestrating Change-driven repository work — start, slice, a
 
 ## Common commands
 
-| Command | Purpose |
-| --- | --- |
-| `trowel change start [request...]` | Understand a user request by grilling, plan repository work, and create a Change when needed. |
-| `trowel change create [json]` | Create a Change and Slices from caller-supplied JSON without a Grill or harness. |
-| `trowel change list` | List all Changes newest first with computed state. |
-| `trowel change status <change-id>` | Show one Change and its Slice states. |
-| `trowel change work [change-id] [--loop]` | Run project-wide AFK work across Changes, or scope to one Change when a Change id is provided; `--loop` keeps polling for newly actionable work. |
-| `trowel change ship <change-id>` | Ship a finished Change. |
-| `trowel change abort <change-id>` | Abort a Change without shipping it. |
-| `trowel lane start <title...>` | Start a foreground human-in-the-loop implementation Lane in a managed local worktree. |
-| `trowel lane continue <lane-id>` | Open another interactive harness session in an existing Lane worktree. |
-| `trowel lane close <lane-id>` | Confirm, squash the Lane branch into its captured Target branch via the git commit editor, remove the Lane worktree, and apply `ship.deleteBranch`. |
-| `trowel lane list` | List all Lanes newest first with computed state. |
-| `trowel doctor` | Check local tool/config health. |
-| `trowel config` | Print resolved config. |
-| `trowel init [global\|project]` | Write a config layer. |
+| Command                                   | Purpose                                                                                                                                             |
+| ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `trowel change start [request...]`        | Understand a user request by grilling, plan repository work, and create a Change when needed.                                                       |
+| `trowel change create [json]`             | Create a Change and Slices from caller-supplied JSON without a Grill or harness.                                                                    |
+| `trowel change list`                      | List all Changes newest first with computed state.                                                                                                  |
+| `trowel change status <change-id>`        | Show one Change and its Slice states.                                                                                                               |
+| `trowel change work [change-id] [--loop]` | Run project-wide AFK work across Changes, or scope to one Change when a Change id is provided; `--loop` keeps polling for newly actionable work.    |
+| `trowel change ship <change-id>`          | Ship a finished Change.                                                                                                                             |
+| `trowel change abort <change-id>`         | Abort a Change without shipping it.                                                                                                                 |
+| `trowel lane start <title...>`            | Start a foreground human-in-the-loop implementation Lane in a managed local worktree.                                                               |
+| `trowel lane continue <lane-id>`          | Open another interactive harness session in an existing Lane worktree.                                                                              |
+| `trowel lane close <lane-id>`             | Confirm, squash the Lane branch into its captured Target branch via the git commit editor, remove the Lane worktree, and apply `ship.deleteBranch`. |
+| `trowel lane list`                        | List all Lanes newest first with computed state.                                                                                                    |
+| `trowel doctor`                           | Check local tool/config health.                                                                                                                     |
+| `trowel config`                           | Print resolved config.                                                                                                                              |
+| `trowel init [global\|project]`           | Write a config layer.                                                                                                                               |
 
 Storage and harness selection come from the resolved configuration; command invocations do not override them. Run `trowel config` for the effective config plus a generated config reference; `trowel init` also writes `.trowel/schema.json` for editor completion.
 
@@ -42,14 +42,14 @@ Configure storage and the selected harness in the project or global config layer
 
 ```json
 {
-  "storage": "file",
-  "harness": {
-    "type": "hermes",
-    "claude": { "model": null },
-    "codex": { "model": null },
-    "pi": { "model": null },
-    "hermes": { "model": null, "profile": "work" }
-  }
+	"storage": "file",
+	"harness": {
+		"type": "hermes",
+		"claude": { "model": null },
+		"codex": { "model": null },
+		"pi": { "model": null },
+		"hermes": { "model": null, "profile": "work" }
+	}
 }
 ```
 

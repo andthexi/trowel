@@ -31,37 +31,68 @@ async function fixture() {
 	await git('remote', 'add', 'origin', remote)
 	await git('push', '-u', 'origin', 'develop')
 	const ops = createRepoGit(projectRoot)
-	const storage = createFileStorage({ git: ops, gh: DEFAULT_GH_OPS, labels: defaultConfig.labels, changesDir: path.join(projectRoot, 'changes') })
+	const storage = createFileStorage({
+		git: ops,
+		gh: DEFAULT_GH_OPS,
+		labels: defaultConfig.labels,
+		changesDir: path.join(projectRoot, 'changes'),
+	})
 	return { root, projectRoot, git, rt: { projectRoot, git: ops, storage, stdout: () => {} } }
 }
 
 const raw = JSON.stringify({
-	outcome: 'create-change', change: { title: 'Real Git', body: 'body' },
+	outcome: 'create-change',
+	change: { title: 'Real Git', body: 'body' },
 	slices: [
 		{ title: 'First', body: 'one', blockedBy: [1], readyForAgent: true },
 		{ title: 'Second', body: 'two', blockedBy: [], readyForAgent: false },
 	],
 })
 
-test.each(['positional', 'stdin'])('real CLI creates file records via %s without launching configured harness', async (channel) => {
-	const f = await fixture()
-	try {
-		const home = path.join(f.root, 'home')
-		await mkdir(home)
-		await mkdir(path.join(f.projectRoot, '.trowel'))
-		await writeFile(path.join(f.projectRoot, '.trowel/config.json'), JSON.stringify({ storage: 'file', docs: { changesDir: 'changes' }, harness: { type: 'hermes', hermes: { model: null, profile: 'work' } } }))
-		const cli = path.resolve(import.meta.dirname, '../main.ts')
-		const result = spawnSync(process.execPath, ['--import', import.meta.resolve('tsx'), cli, 'change', 'create', ...(channel === 'positional' ? [raw] : [])], {
-			cwd: f.projectRoot, env: { ...process.env, HOME: home }, input: channel === 'stdin' ? raw : '', encoding: 'utf8', timeout: 10_000,
-		})
-		expect(result.status, result.stderr).toBe(0)
-		expect(result.stdout).toContain('Created Change 1')
-		expect(await f.rt.storage.findChange('1')).toMatchObject({ title: 'Real Git', targetBranch: 'develop' })
-		expect(await f.git('branch', '--show-current')).toBe('change-1-real-git')
-	} finally {
-		await rm(f.root, { recursive: true, force: true })
-	}
-})
+test.each(['positional', 'stdin'])(
+	'real CLI creates file records via %s without launching configured harness',
+	async (channel) => {
+		const f = await fixture()
+		try {
+			const home = path.join(f.root, 'home')
+			await mkdir(home)
+			await mkdir(path.join(f.projectRoot, '.trowel'))
+			await writeFile(
+				path.join(f.projectRoot, '.trowel/config.json'),
+				JSON.stringify({
+					storage: 'file',
+					docs: { changesDir: 'changes' },
+					harness: { type: 'hermes', hermes: { model: null, profile: 'work' } },
+				}),
+			)
+			const cli = path.resolve(import.meta.dirname, '../main.ts')
+			const result = spawnSync(
+				process.execPath,
+				[
+					'--import',
+					import.meta.resolve('tsx'),
+					cli,
+					'change',
+					'create',
+					...(channel === 'positional' ? [raw] : []),
+				],
+				{
+					cwd: f.projectRoot,
+					env: { ...process.env, HOME: home },
+					input: channel === 'stdin' ? raw : '',
+					encoding: 'utf8',
+					timeout: 10_000,
+				},
+			)
+			expect(result.status, result.stderr).toBe(0)
+			expect(result.stdout).toContain('Created Change 1')
+			expect(await f.rt.storage.findChange('1')).toMatchObject({ title: 'Real Git', targetBranch: 'develop' })
+			expect(await f.git('branch', '--show-current')).toBe('change-1-real-git')
+		} finally {
+			await rm(f.root, { recursive: true, force: true })
+		}
+	},
+)
 
 test('real git and file storage preserve dirty work and Grill file, resolve forward blockers, and create no commits', async () => {
 	const f = await fixture()
@@ -80,11 +111,27 @@ test('real git and file storage preserve dirty work and Grill file, resolve forw
 		expect(await readFile(out, 'utf8')).toBe('not JSON: unrelated Grill output\n')
 		expect(await readFile(path.join(f.projectRoot, 'tracked.txt'), 'utf8')).toBe('caller edits\n')
 		expect(await readFile(path.join(f.projectRoot, 'untracked.txt'), 'utf8')).toBe('untracked work\n')
-		expect(await f.rt.storage.findChange('1')).toMatchObject({ title: 'Real Git', targetBranch: 'develop', changeBranch: 'change-1-real-git' })
+		expect(await f.rt.storage.findChange('1')).toMatchObject({
+			title: 'Real Git',
+			targetBranch: 'develop',
+			changeBranch: 'change-1-real-git',
+		})
 		const slices = await f.rt.storage.findSlices('1')
 		expect(slices).toEqual([
-			expect.objectContaining({ id: '2', title: 'First', blockedBy: ['3'], readyForAgent: true, sliceBranch: null }),
-			expect.objectContaining({ id: '3', title: 'Second', blockedBy: [], readyForAgent: false, sliceBranch: null }),
+			expect.objectContaining({
+				id: '2',
+				title: 'First',
+				blockedBy: ['3'],
+				readyForAgent: true,
+				sliceBranch: null,
+			}),
+			expect.objectContaining({
+				id: '3',
+				title: 'Second',
+				blockedBy: [],
+				readyForAgent: false,
+				sliceBranch: null,
+			}),
 		])
 		// Persist prior file-storage ids before another stash-backed creation.
 		await f.git('add', 'changes')
@@ -102,23 +149,32 @@ test('real git and file storage preserve dirty work and Grill file, resolve forw
 	}
 })
 
-test.each(['start', 'create'])('preserves existing %s conflict recovery when untracked records and lock collide', async (command) => {
-	const f = await fixture()
-	try {
-		await runChangeCreate(f.rt, raw)
-		const run = command === 'create'
-			? () => runChangeCreate(f.rt, raw)
-			: () => runChangeStart({
-				...f.rt, changeStartPromptText: '', runInteractive: async () => {},
-				readStartChangeOut: async () => raw, preflight: async () => {}, confirm: async () => true,
-			})
-		await expect(run()).rejects.toThrow(/could not restore untracked files from stash/)
-		expect(await f.git('stash', 'list')).not.toBe('')
-		expect(await f.git('branch', '--show-current')).toBe('change-1-real-git')
-	} finally {
-		await rm(f.root, { recursive: true, force: true })
-	}
-})
+test.each(['start', 'create'])(
+	'preserves existing %s conflict recovery when untracked records and lock collide',
+	async (command) => {
+		const f = await fixture()
+		try {
+			await runChangeCreate(f.rt, raw)
+			const run =
+				command === 'create'
+					? () => runChangeCreate(f.rt, raw)
+					: () =>
+							runChangeStart({
+								...f.rt,
+								changeStartPromptText: '',
+								runInteractive: async () => {},
+								readStartChangeOut: async () => raw,
+								preflight: async () => {},
+								confirm: async () => true,
+							})
+			await expect(run()).rejects.toThrow(/could not restore untracked files from stash/)
+			expect(await f.git('stash', 'list')).not.toBe('')
+			expect(await f.git('branch', '--show-current')).toBe('change-1-real-git')
+		} finally {
+			await rm(f.root, { recursive: true, force: true })
+		}
+	},
+)
 
 test('real git restores dirty files on remote failure while retaining partial file-storage record', async () => {
 	const f = await fixture()

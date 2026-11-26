@@ -121,13 +121,21 @@ export const createIssueStorage: StorageFactory = (deps) => {
 		return new Map((await deps.gh.listBlockedBy(issueNumber)).map((b) => [String(b.number), b.id]))
 	}
 
-	async function removeDroppedBlockers(issueNumber: number, currentByNumber: Map<string, number>, target: Set<string>): Promise<void> {
+	async function removeDroppedBlockers(
+		issueNumber: number,
+		currentByNumber: Map<string, number>,
+		target: Set<string>,
+	): Promise<void> {
 		for (const [number, internalId] of currentByNumber) {
 			if (!target.has(number)) await deps.gh.removeBlockedBy(issueNumber, internalId)
 		}
 	}
 
-	async function addNewBlockers(issueNumber: number, currentByNumber: Map<string, number>, blockedBy: string[]): Promise<void> {
+	async function addNewBlockers(
+		issueNumber: number,
+		currentByNumber: Map<string, number>,
+		blockedBy: string[],
+	): Promise<void> {
 		for (const blockerId of blockedBy) {
 			if (currentByNumber.has(blockerId)) continue
 			const blocker = await deps.gh.viewIssue(entityIdToGhNumber(blockerId))
@@ -137,11 +145,16 @@ export const createIssueStorage: StorageFactory = (deps) => {
 
 	return {
 		createChange: async (spec) => {
-			const issue = await deps.gh.createIssue({ title: spec.title, body: spec.body, labels: [deps.labels.change] })
+			const issue = await deps.gh.createIssue({
+				title: spec.title,
+				body: spec.body,
+				labels: [deps.labels.change],
+			})
 			return { id: String(issue.number), title: issue.title }
 		},
 		findChange: async (id) => changeFromIssue(await deps.gh.viewIssue(entityIdToGhNumber(id))),
-		listChanges: async () => (await deps.gh.listIssues({ label: deps.labels.change, state: 'all' })).map(changeFromIssue),
+		listChanges: async () =>
+			(await deps.gh.listIssues({ label: deps.labels.change, state: 'all' })).map(changeFromIssue),
 		finalizeChange: async (id) => {
 			const no = entityIdToGhNumber(id)
 			const issue = await deps.gh.viewIssue(no)
@@ -164,7 +177,8 @@ export const createIssueStorage: StorageFactory = (deps) => {
 
 			return { id: String(issue.number), title: issue.title }
 		},
-		findSlices: async (changeId) => Promise.all((await deps.gh.listSubIssues(entityIdToGhNumber(changeId))).map(sliceFromSubIssue)),
+		findSlices: async (changeId) =>
+			Promise.all((await deps.gh.listSubIssues(entityIdToGhNumber(changeId))).map(sliceFromSubIssue)),
 		setSliceReadyForAgent: async (_changeId, sliceId, ready) => {
 			const label = deps.labels.readyForAgent
 			const opts = ready ? { add: [label] } : { remove: [label] }
@@ -196,11 +210,17 @@ if (import.meta.vitest) {
 		return `${body}\n\n<!-- trowel:${JSON.stringify(metadata)} -->`
 	}
 
-	function createdIssue(number: number, title: string): Awaited<ReturnType<import('../../../utils/gh-ops').GhOps['createIssue']>> {
+	function createdIssue(
+		number: number,
+		title: string,
+	): Awaited<ReturnType<import('../../../utils/gh-ops').GhOps['createIssue']>> {
 		return { number, internalId: number * 1000, title, url: `#${number}` }
 	}
 
-	function issueRecord(number: number, internalId: number): Awaited<ReturnType<import('../../../utils/gh-ops').GhOps['viewIssue']>> {
+	function issueRecord(
+		number: number,
+		internalId: number,
+	): Awaited<ReturnType<import('../../../utils/gh-ops').GhOps['viewIssue']>> {
 		return { internalId, number, title: `Issue ${number}`, state: 'open', body: '', createdAt: '', closedAt: null }
 	}
 
@@ -226,7 +246,10 @@ if (import.meta.vitest) {
 			const storage = createIssueStorage(deps)
 			const result = await storage.createChange({ title: 'Fix Tabs on macOS', body: 'the spec' })
 			expect(result).toEqual({ id: '42', title: 'Fix Tabs on macOS' })
-			expect(calls[0]).toEqual(['createIssue', { title: 'Fix Tabs on macOS', body: 'the spec', labels: ['change'] }])
+			expect(calls[0]).toEqual([
+				'createIssue',
+				{ title: 'Fix Tabs on macOS', body: 'the spec', labels: ['change'] },
+			])
 			expect(calls.find((c) => c[0] === 'editIssueBody')).toBeUndefined()
 		})
 
@@ -236,7 +259,11 @@ if (import.meta.vitest) {
 			})
 			const storage = createIssueStorage(deps)
 
-			const result = await storage.createChange({ title: 'Release Feature', body: 'body', targetBranch: 'release/1.2' })
+			const result = await storage.createChange({
+				title: 'Release Feature',
+				body: 'body',
+				targetBranch: 'release/1.2',
+			})
 
 			expect(result).toEqual({ id: '99', title: 'Release Feature' })
 			expect(calls[0]).toEqual(['createIssue', { title: 'Release Feature', body: 'body', labels: ['change'] }])
@@ -569,7 +596,11 @@ if (import.meta.vitest) {
 
 			expect(calls).toEqual([
 				['viewIssue', 42],
-				['editIssueBody', 42, 'body\n\n<!-- trowel:{"targetBranch":"main","owner":"docs","changeBranch":"change-42-fix-tabs"} -->'],
+				[
+					'editIssueBody',
+					42,
+					'body\n\n<!-- trowel:{"targetBranch":"main","owner":"docs","changeBranch":"change-42-fix-tabs"} -->',
+				],
 			])
 		})
 
@@ -590,7 +621,11 @@ if (import.meta.vitest) {
 
 			expect(calls).toEqual([
 				['viewIssue', 57],
-				['editIssueBody', 57, 'body\n\n<!-- trowel:{"reviewer":"bot","sliceBranch":"change-42/slice-57-slice"} -->'],
+				[
+					'editIssueBody',
+					57,
+					'body\n\n<!-- trowel:{"reviewer":"bot","sliceBranch":"change-42/slice-57-slice"} -->',
+				],
 			])
 		})
 
@@ -614,7 +649,13 @@ if (import.meta.vitest) {
 		test('findSlices accepts null Slice branch metadata before first implementation preparation', async () => {
 			const { deps } = makeDeps({
 				listSubIssues: async () => [
-					{ number: 57, title: 'Slice', body: trowelBody('body', { sliceBranch: null }), state: 'open', labels: [] },
+					{
+						number: 57,
+						title: 'Slice',
+						body: trowelBody('body', { sliceBranch: null }),
+						state: 'open',
+						labels: [],
+					},
 				],
 			})
 			const storage = createIssueStorage(deps)

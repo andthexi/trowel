@@ -36,14 +36,20 @@ export function changeCreationState(git: GitOps, targetBranch: string, stashed: 
 	return {
 		targetBranch,
 		stashed,
-		markMaterialised: () => { materialised = true },
+		markMaterialised: () => {
+			materialised = true
+		},
 		recover: async () => {
 			if (!materialised) await recoverBeforeMaterialisation(git, targetBranch, stashed)
 		},
 	}
 }
 
-export async function materialiseChange(rt: ChangeCreationRuntime, result: ChangeCreationState, spec: CreateChangeStartOut): Promise<CreatedChange> {
+export async function materialiseChange(
+	rt: ChangeCreationRuntime,
+	result: ChangeCreationState,
+	spec: CreateChangeStartOut,
+): Promise<CreatedChange> {
 	return withMutationLock(rt.projectRoot, async () => {
 		const created = await rt.storage.createChange(spec.change)
 		const changeId = created.id
@@ -67,16 +73,26 @@ export async function materialiseChange(rt: ChangeCreationRuntime, result: Chang
 }
 
 function printPartialCreation(rt: ChangeCreationRuntime, created: CreatedChange): void {
-	rt.stdout(`\nPartial creation: Change ${created.changeId}; intended Change branch: ${created.changeBranch} (may not exist yet).\n`)
-	rt.stdout(`Created Slice ids: ${created.realIds.join(', ') || '(none confirmed)'}. Links/readiness may be incomplete.\n`)
-	rt.stdout('Inspect storage, `git status`, and `git stash list` before further action. No automatic rollback or retry; another creation invocation creates a new Change.\n')
+	rt.stdout(
+		`\nPartial creation: Change ${created.changeId}; intended Change branch: ${created.changeBranch} (may not exist yet).\n`,
+	)
+	rt.stdout(
+		`Created Slice ids: ${created.realIds.join(', ') || '(none confirmed)'}. Links/readiness may be incomplete.\n`,
+	)
+	rt.stdout(
+		'Inspect storage, `git status`, and `git stash list` before further action. No automatic rollback or retry; another creation invocation creates a new Change.\n',
+	)
 }
 
 function changeBranchName(changeId: string, title: string): string {
 	return `change-${changeId}-${slugify(title)}`
 }
 
-async function updateChangeMetadataOrThrow(rt: ChangeCreationRuntime, changeId: string, patch: ChangeMetadataPatch): Promise<void> {
+async function updateChangeMetadataOrThrow(
+	rt: ChangeCreationRuntime,
+	changeId: string,
+	patch: ChangeMetadataPatch,
+): Promise<void> {
 	try {
 		await rt.storage.updateChangeMetadata(changeId, patch)
 	} catch (e) {
@@ -84,17 +100,31 @@ async function updateChangeMetadataOrThrow(rt: ChangeCreationRuntime, changeId: 
 	}
 }
 
-async function createChangeStartSlices(rt: ChangeCreationRuntime, changeId: string, spec: CreateChangeStartOut, realIds: string[]): Promise<void> {
+async function createChangeStartSlices(
+	rt: ChangeCreationRuntime,
+	changeId: string,
+	spec: CreateChangeStartOut,
+	realIds: string[],
+): Promise<void> {
 	for (const slice of spec.slices) {
 		const created = await rt.storage.createSlice(changeId, { title: slice.title, body: slice.body })
 		realIds.push(created.id)
 	}
 }
 
-async function updateChangeStartSliceLinks(rt: ChangeCreationRuntime, changeId: string, spec: CreateChangeStartOut, realIds: string[]): Promise<void> {
+async function updateChangeStartSliceLinks(
+	rt: ChangeCreationRuntime,
+	changeId: string,
+	spec: CreateChangeStartOut,
+	realIds: string[],
+): Promise<void> {
 	for (const [i, slice] of spec.slices.entries()) {
 		const sliceId = realIds[i]!
-		await rt.storage.setSliceBlockers(changeId, sliceId, slice.blockedBy.map((idx) => realIds[idx]!))
+		await rt.storage.setSliceBlockers(
+			changeId,
+			sliceId,
+			slice.blockedBy.map((idx) => realIds[idx]!),
+		)
 		await rt.storage.setSliceReadyForAgent(changeId, sliceId, slice.readyForAgent)
 	}
 }

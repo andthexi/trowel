@@ -33,7 +33,8 @@ function stateGuidance(change: StatusChange): string {
 		case 'needs-revision':
 			return `Close-out PR needs revision; run ${work}`
 		case 'awaiting-review':
-			if (change.closeOutPr?.isDraft) return `Close-out PR #${change.closeOutPr.number} is draft; make it ready or close it before retrying`
+			if (change.closeOutPr?.isDraft)
+				return `Close-out PR #${change.closeOutPr.number} is draft; make it ready or close it before retrying`
 			return 'Close-out PR is awaiting review or merge; run ship when mergeable'
 		case 'ready':
 			return `all Slices are done; run ${ship}`
@@ -55,7 +56,12 @@ function renderStateSections(slices: ClassifiedSlice[]): string[] {
 	return lines
 }
 
-function appendStateSection(lines: string[], state: SliceState, slices: ClassifiedSlice[], sliceById: Map<string, ClassifiedSlice>): void {
+function appendStateSection(
+	lines: string[],
+	state: SliceState,
+	slices: ClassifiedSlice[],
+	sliceById: Map<string, ClassifiedSlice>,
+): void {
 	const inState = slices.filter((s) => s.state === state)
 	if (inState.length === 0) return
 	lines.push(`  ${state}`)
@@ -105,4 +111,3 @@ if (import.meta.vitest) {
 		})
 	})
 }
-

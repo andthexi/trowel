@@ -29,7 +29,11 @@ const noopAbortSlice = async (): Promise<void> => {}
 const defaultCreatedEntity = async (): Promise<{ id: string; title: string }> => ({ id: 'x', title: 'x' })
 const emptyChangeSummaries = async (): Promise<Awaited<ReturnType<Storage['listChanges']>>> => []
 
-export function fakeSliceStorage(slices: Slice[], _changeId: string | null = 'p1', overrides: Partial<Storage> = {}): Storage {
+export function fakeSliceStorage(
+	slices: Slice[],
+	_changeId: string | null = 'p1',
+	overrides: Partial<Storage> = {},
+): Storage {
 	return {
 		createChange: defaultCreatedEntity,
 		findChange: defaultFindChange,
@@ -51,10 +55,17 @@ export function fakeSliceStorage(slices: Slice[], _changeId: string | null = 'p1
 }
 
 async function defaultFindChange(id: string): Promise<Change> {
-	return { id, title: 't', body: '', createdAt: '2026-01-01T00:00:00.000Z', closedAt: null, targetBranch: 'main', changeBranch: 'b' }
+	return {
+		id,
+		title: 't',
+		body: '',
+		createdAt: '2026-01-01T00:00:00.000Z',
+		closedAt: null,
+		targetBranch: 'main',
+		changeBranch: 'b',
+	}
 }
 
 async function unusedCreateSlice(): Promise<Slice> {
 	throw new Error('not used')
 }
-

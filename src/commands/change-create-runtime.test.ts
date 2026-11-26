@@ -4,7 +4,7 @@ import { makeFakes } from './change-start.test-utils'
 
 const mocks = vi.hoisted(() => ({ load: vi.fn(), storage: vi.fn() }))
 vi.mock('./runtime', async (importOriginal) => ({
-	...await importOriginal<typeof import('./runtime')>(),
+	...(await importOriginal<typeof import('./runtime')>()),
 	loadCommandBase: mocks.load,
 	buildStorage: mocks.storage,
 }))

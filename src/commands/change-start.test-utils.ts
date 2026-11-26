@@ -66,7 +66,9 @@ export function makeFakes(opts: MakeFakesOpts): { rt: ChangeStartRuntime; calls:
 		},
 		updateChangeMetadata: async (changeId, patch) => {
 			calls.updateChangeMetadata.push({ changeId, patch })
-			calls.order.push(`updateChangeMetadata(${changeId},${patch.targetBranch ?? ''},${patch.changeBranch ?? ''})`)
+			calls.order.push(
+				`updateChangeMetadata(${changeId},${patch.targetBranch ?? ''},${patch.changeBranch ?? ''})`,
+			)
 			if (opts.updateChangeMetadataThrows) throw opts.updateChangeMetadataThrows
 		},
 		createSlice: async (changeId, spec) => {

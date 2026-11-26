@@ -32,10 +32,12 @@ export type Node<Store> = {
 export async function allocateNextId(changesDir: string): Promise<number> {
 	const changes = await loadChanges(changesDir)
 	const ids: number[] = []
-	await Promise.all((changes.map(async (change) => {
-		const node = await loadNode(changesDir, { type: 'change', id: change.store.id })
-		ids.push(change.store.id, ...node.slices.map((slice) => slice.store.id))
-	})))
+	await Promise.all(
+		changes.map(async (change) => {
+			const node = await loadNode(changesDir, { type: 'change', id: change.store.id })
+			ids.push(change.store.id, ...node.slices.map((slice) => slice.store.id))
+		}),
+	)
 	return ids.length === 0 ? 1 : Math.max(...ids) + 1
 }
 
@@ -73,8 +75,7 @@ async function listAllNodesInDir<T extends { id: number }>(dir: string) {
 		const fullPath = path.join(dir, contentPath)
 		const node = await readNodeDir<T>(fullPath)
 		if (!node) return []
-		if (contentPath !== String(node.store.id))
-		assertDeterministicNodeId(contentPath, node.store.id)
+		if (contentPath !== String(node.store.id)) assertDeterministicNodeId(contentPath, node.store.id)
 		return [node]
 	})
 	return (await Promise.all(nodes)).flat()
@@ -85,17 +86,26 @@ function assertDeterministicNodeId(pathName: string, storeId: number): void {
 	throw new Error(`path '${pathName}' does not match store.json id '${storeId}'`)
 }
 
-export async function writeNode<T extends NodeType>(changesDir: string, node: T, data: { store?: NodeStore<T>; body?: string }) {
+export async function writeNode<T extends NodeType>(
+	changesDir: string,
+	node: T,
+	data: { store?: NodeStore<T>; body?: string },
+) {
 	const nodeDir =
-		node.type === 'change' ? path.join(changesDir, `${node.id}`) : path.join(changesDir, `${node.changeId}`, 'slices', `${node.id}`)
+		node.type === 'change'
+			? path.join(changesDir, `${node.id}`)
+			: path.join(changesDir, `${node.changeId}`, 'slices', `${node.id}`)
 	await mkdir(nodeDir, { recursive: true })
 	if ('body' in data && data.body !== undefined) await writeFile(path.join(nodeDir, 'README.md'), data.body)
-	if ('store' in data && data.store !== undefined) await writeFile(path.join(nodeDir, 'store.json'), JSON.stringify(data.store, null, 2))
+	if ('store' in data && data.store !== undefined)
+		await writeFile(path.join(nodeDir, 'store.json'), JSON.stringify(data.store, null, 2))
 }
 
 export async function loadNode<T extends NodeType>(changesDir: string, node: T): Promise<LoadedNode<T>> {
 	const nodeDir =
-		node.type === 'change' ? path.join(changesDir, `${node.id}`) : path.join(changesDir, `${node.changeId}`, 'slices', `${node.id}`)
+		node.type === 'change'
+			? path.join(changesDir, `${node.id}`)
+			: path.join(changesDir, `${node.changeId}`, 'slices', `${node.id}`)
 	const read = await readNodeDir<ChangeStoreDraft | SliceStoreDraft>(nodeDir)
 	if (!read) throw new Error(`no node found for ${JSON.stringify(node)}`)
 	assertDeterministicNodeId(String(node.id), read.store.id)

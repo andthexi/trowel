@@ -31,7 +31,13 @@ export type LoopDeps = {
 	git: GitOps
 	gh: GhOps
 	changeBranch: string
-	spawnTurn: (args: { role: Role; slice?: ClassifiedSlice; change?: Pick<Change, 'id' | 'title' | 'body'>; branch: string; turnIn: TurnIn }) => Promise<TurnOut>
+	spawnTurn: (args: {
+		role: Role
+		slice?: ClassifiedSlice
+		change?: Pick<Change, 'id' | 'title' | 'body'>
+		branch: string
+		turnIn: TurnIn
+	}) => Promise<TurnOut>
 	log: (msg: string) => void
 	config: LoopConfig
 	projectRoot?: string
@@ -74,7 +80,10 @@ async function findNextActionableSlice(
 	)
 }
 
-function schedulerBranchKey(slice: Pick<Slice, 'sliceBranch'>, opts: { perSliceBranches: boolean; changeBranch: string }): string | null {
+function schedulerBranchKey(
+	slice: Pick<Slice, 'sliceBranch'>,
+	opts: { perSliceBranches: boolean; changeBranch: string },
+): string | null {
 	if (slice.sliceBranch !== null) return slice.sliceBranch
 	return opts.perSliceBranches ? null : opts.changeBranch
 }
@@ -88,7 +97,10 @@ function launchClaim(
 	running: Map<string, Promise<void>>,
 	runningBranches: Set<string>,
 ): void {
-	const branchKey = schedulerBranchKey(slice, { perSliceBranches: deps.config.perSliceBranches, changeBranch: deps.changeBranch })
+	const branchKey = schedulerBranchKey(slice, {
+		perSliceBranches: deps.config.perSliceBranches,
+		changeBranch: deps.changeBranch,
+	})
 	if (branchKey !== null) runningBranches.add(branchKey)
 	const task = processClaim(changeId, slice, deps, failed, deferred).finally(() => {
 		running.delete(slice.id)
@@ -97,7 +109,13 @@ function launchClaim(
 	running.set(slice.id, task)
 }
 
-async function processClaim(changeId: string, slice: ClassifiedSlice, deps: LoopDeps, failed: Set<string>, deferred: Set<string>): Promise<void> {
+async function processClaim(
+	changeId: string,
+	slice: ClassifiedSlice,
+	deps: LoopDeps,
+	failed: Set<string>,
+	deferred: Set<string>,
+): Promise<void> {
 	try {
 		const outcome = await processSlice(changeId, slice, deps)
 		if (outcome === 'partial') {
@@ -180,11 +198,22 @@ async function fillClaimSlots(state: WorkerLoopState): Promise<void> {
 		)
 		if (!slice) return
 		claimedThisFill.add(slice.id)
-		const branchKey = schedulerBranchKey(slice, { perSliceBranches: state.config.perSliceBranches, changeBranch: state.deps.changeBranch })
+		const branchKey = schedulerBranchKey(slice, {
+			perSliceBranches: state.config.perSliceBranches,
+			changeBranch: state.deps.changeBranch,
+		})
 		if (branchKey !== null) claimedBranchesThisFill.add(branchKey)
 		state.claims += 1
 		state.deps.log(`${state.tag} claim ${state.claims}: slice ${slice.id}`)
-		launchClaim(state.changeId, slice, state.deps, state.failed, state.deferred, state.running, state.runningBranches)
+		launchClaim(
+			state.changeId,
+			slice,
+			state.deps,
+			state.failed,
+			state.deferred,
+			state.running,
+			state.runningBranches,
+		)
 	}
 }
 
@@ -244,7 +273,10 @@ if (import.meta.vitest) {
 			findSlices: async () => state.slices.map((s) => ({ ...s })),
 			updateChangeMetadata: async () => {},
 			setSliceReadyForAgent: async (_changeId, sliceId, ready) => {
-				setTestReadyForAgent(state.slices.find((x) => x.id === sliceId), ready)
+				setTestReadyForAgent(
+					state.slices.find((x) => x.id === sliceId),
+					ready,
+				)
 			},
 			setSliceBlockers: async (_changeId, sliceId, blockedBy) => {
 				const slice = state.slices.find((x) => x.id === sliceId)
@@ -301,7 +333,11 @@ if (import.meta.vitest) {
 		}
 	}
 
-	function workerPoolSpawnTurn(events: string[], slowGate: Promise<void>, releaseSlow: () => void): LoopDeps['spawnTurn'] {
+	function workerPoolSpawnTurn(
+		events: string[],
+		slowGate: Promise<void>,
+		releaseSlow: () => void,
+	): LoopDeps['spawnTurn'] {
 		return async ({ role, slice }) => {
 			if (!slice) throw new Error('expected slice')
 			events.push(`${role}:${slice.id}:start`)
@@ -317,7 +353,9 @@ if (import.meta.vitest) {
 	}
 
 	function workerPoolVerdict(role: Role, slice: ClassifiedSlice): TurnOut {
-		return slice.id === 'slow' ? { verdict: 'partial', commits: 0 } : { verdict: 'ready', commits: role === 'implement' ? 1 : 0 }
+		return slice.id === 'slow'
+			? { verdict: 'partial', commits: 0 }
+			: { verdict: 'ready', commits: role === 'implement' ? 1 : 0 }
 	}
 
 	function prSummaryForSlice(s: ClassifiedSlice): import('../utils/gh-ops.ts').PrSummary | null {
@@ -350,12 +388,23 @@ if (import.meta.vitest) {
 			changeBranch: 'change-branch',
 			spawnTurn: async () => ({ verdict: 'ready', commits: 1 }),
 			log: () => {},
-			config: { pr: false, audit: false, perSliceBranches: false, maxConcurrent: null, mergeNoVerify: false, loopPollSeconds: 30 },
+			config: {
+				pr: false,
+				audit: false,
+				perSliceBranches: false,
+				maxConcurrent: null,
+				mergeNoVerify: false,
+				loopPollSeconds: 30,
+			},
 			...overrides,
 		}
 	}
 
-	async function peakConcurrentImplementers(slices: ClassifiedSlice[], maxConcurrent: number, perSliceBranches = true): Promise<number> {
+	async function peakConcurrentImplementers(
+		slices: ClassifiedSlice[],
+		maxConcurrent: number,
+		perSliceBranches = true,
+	): Promise<number> {
 		const storage = makeStorage({ slices })
 		let live = 0
 		let peak = 0
@@ -369,7 +418,14 @@ if (import.meta.vitest) {
 					live--
 					return { verdict: 'partial', commits: 0 }
 				},
-				config: { pr: false, audit: false, perSliceBranches, maxConcurrent, mergeNoVerify: false, loopPollSeconds: 30 },
+				config: {
+					pr: false,
+					audit: false,
+					perSliceBranches,
+					maxConcurrent,
+					mergeNoVerify: false,
+					loopPollSeconds: 30,
+				},
 			}),
 		)
 		return peak
@@ -407,14 +463,26 @@ if (import.meta.vitest) {
 				makeDeps(storage, {
 					gh,
 					spawnTurn: async () => ({ verdict: 'ready', commits: 1 }),
-					config: { pr: true, audit: false, perSliceBranches: true, maxConcurrent: null, mergeNoVerify: false, loopPollSeconds: 30 },
+					config: {
+						pr: true,
+						audit: false,
+						perSliceBranches: true,
+						maxConcurrent: null,
+						mergeNoVerify: false,
+						loopPollSeconds: 30,
+					},
 				}),
 			)
 			expect(calls.find((c) => c[0] === 'listOpenPrs')).toBeDefined()
 		})
 
 		test('draft Slice PR defers until the next poll instead of tight-looping', async () => {
-			const slice = makeSlice({ id: 's1', implementedAt: '2026-06-04T00:00:00.000Z', auditedAt: '2026-06-04T00:01:00.000Z', sliceBranch: 'change-p1/slice-s1-a' })
+			const slice = makeSlice({
+				id: 's1',
+				implementedAt: '2026-06-04T00:00:00.000Z',
+				auditedAt: '2026-06-04T00:01:00.000Z',
+				sliceBranch: 'change-p1/slice-s1-a',
+			})
 			const state = { slices: [slice] }
 			const storage = makeStorage(state)
 			let draftExists = true
@@ -422,7 +490,12 @@ if (import.meta.vitest) {
 			let createCalls = 0
 			let sleeps = 0
 			const { gh } = recordingGhOps({
-				listOpenPrs: async () => draftExists ? [{ number: 1, headRefName: 'change-p1/slice-s1-a', isDraft: true }] : readyExists ? [{ number: 2, headRefName: 'change-p1/slice-s1-a', isDraft: false }] : [],
+				listOpenPrs: async () =>
+					draftExists
+						? [{ number: 1, headRefName: 'change-p1/slice-s1-a', isDraft: true }]
+						: readyExists
+							? [{ number: 2, headRefName: 'change-p1/slice-s1-a', isDraft: false }]
+							: [],
 				findPrNumberByHead: async () => 1,
 				createPr: async ({ head }) => {
 					createCalls += 1
@@ -434,7 +507,14 @@ if (import.meta.vitest) {
 				'p1',
 				makeDeps(storage, {
 					gh,
-					config: { pr: true, audit: true, perSliceBranches: true, maxConcurrent: null, mergeNoVerify: false, loopPollSeconds: 1 },
+					config: {
+						pr: true,
+						audit: true,
+						perSliceBranches: true,
+						maxConcurrent: null,
+						mergeNoVerify: false,
+						loopPollSeconds: 1,
+					},
 					idlePolling: {
 						pollSeconds: 1,
 						shouldContinue: async () => sleeps === 0,
@@ -487,7 +567,9 @@ if (import.meta.vitest) {
 					},
 				],
 				findPrNumberByHead: async () => 5,
-				fetchPrThread: async () => [{ author: { login: 'reviewer' }, createdAt: '2026-01-01T00:00:00.000Z', body: 'please revise' }],
+				fetchPrThread: async () => [
+					{ author: { login: 'reviewer' }, createdAt: '2026-01-01T00:00:00.000Z', body: 'please revise' },
+				],
 				editIssueLabels: async (_id, patch) => {
 					if (patch.remove?.includes('needs-revision')) needsRevision = false
 				},
@@ -499,10 +581,25 @@ if (import.meta.vitest) {
 					gh,
 					spawnTurn: async ({ role, turnIn }) => {
 						roles.push(role)
-						expect(turnIn.feedback).toEqual([{ kind: 'thread', author: 'reviewer', createdAt: '2026-01-01T00:00:00.000Z', body: 'please revise', fresh: true }])
+						expect(turnIn.feedback).toEqual([
+							{
+								kind: 'thread',
+								author: 'reviewer',
+								createdAt: '2026-01-01T00:00:00.000Z',
+								body: 'please revise',
+								fresh: true,
+							},
+						])
 						return { verdict: 'no-work-needed', commits: 0 }
 					},
-					config: { pr: true, audit: true, perSliceBranches: true, maxConcurrent: null, mergeNoVerify: false, loopPollSeconds: 30 },
+					config: {
+						pr: true,
+						audit: true,
+						perSliceBranches: true,
+						maxConcurrent: null,
+						mergeNoVerify: false,
+						loopPollSeconds: 30,
+					},
 				}),
 			)
 			expect(roles).toEqual(['review'])
@@ -520,9 +617,18 @@ if (import.meta.vitest) {
 			const storage = makeStorage({ slices: [slice] })
 			const logs: string[] = []
 			const { gh } = recordingGhOps({
-				listOpenPrs: async () => [{ number: 5, headRefName: 'change-p1/slice-s1-a', isDraft: false, labels: [{ name: 'needs-revision' }] }],
+				listOpenPrs: async () => [
+					{
+						number: 5,
+						headRefName: 'change-p1/slice-s1-a',
+						isDraft: false,
+						labels: [{ name: 'needs-revision' }],
+					},
+				],
 				findPrNumberByHead: async () => 5,
-				fetchPrThread: async () => [{ author: { login: 'reviewer' }, createdAt: '2025-12-31T23:59:59.000Z', body: 'old revise' }],
+				fetchPrThread: async () => [
+					{ author: { login: 'reviewer' }, createdAt: '2025-12-31T23:59:59.000Z', body: 'old revise' },
+				],
 			})
 			let spawnCalls = 0
 			await runLoop(
@@ -534,7 +640,14 @@ if (import.meta.vitest) {
 						return { verdict: 'ready', commits: 0 }
 					},
 					log: (m) => logs.push(m),
-					config: { pr: true, audit: true, perSliceBranches: true, maxConcurrent: null, mergeNoVerify: false, loopPollSeconds: 30 },
+					config: {
+						pr: true,
+						audit: true,
+						perSliceBranches: true,
+						maxConcurrent: null,
+						mergeNoVerify: false,
+						loopPollSeconds: 30,
+					},
 				}),
 			)
 			expect(spawnCalls).toBe(0)
@@ -559,7 +672,14 @@ if (import.meta.vitest) {
 					log: (m) => {
 						logs.push(m)
 					},
-					config: { pr: false, audit: false, perSliceBranches: false, maxConcurrent: null, mergeNoVerify: false, loopPollSeconds: 30 },
+					config: {
+						pr: false,
+						audit: false,
+						perSliceBranches: false,
+						maxConcurrent: null,
+						mergeNoVerify: false,
+						loopPollSeconds: 30,
+					},
 				}),
 			)
 			expect(spawnCalls).toBeGreaterThanOrEqual(2) // both slices were attempted
@@ -580,7 +700,14 @@ if (import.meta.vitest) {
 					log: (m) => {
 						if (/^\[work change-p1\] claim \d+:/.test(m)) claims++
 					},
-					config: { pr: false, audit: false, perSliceBranches: false, maxConcurrent: null, mergeNoVerify: false, loopPollSeconds: 30 },
+					config: {
+						pr: false,
+						audit: false,
+						perSliceBranches: false,
+						maxConcurrent: null,
+						mergeNoVerify: false,
+						loopPollSeconds: 30,
+					},
 				}),
 			)
 			// One claim: slice tried once, returned partial, added to skip set.
@@ -601,7 +728,14 @@ if (import.meta.vitest) {
 						spawnCalls += 1
 						return { verdict: 'partial', commits: 0 }
 					},
-					config: { pr: false, audit: false, perSliceBranches: false, maxConcurrent: null, mergeNoVerify: false, loopPollSeconds: 30 },
+					config: {
+						pr: false,
+						audit: false,
+						perSliceBranches: false,
+						maxConcurrent: null,
+						mergeNoVerify: false,
+						loopPollSeconds: 30,
+					},
 					idlePolling: {
 						pollSeconds: 30,
 						sleep: async () => {},
@@ -629,7 +763,14 @@ if (import.meta.vitest) {
 						calls.push(s.id)
 						return s.id === 'stuck' ? { verdict: 'partial', commits: 0 } : { verdict: 'ready', commits: 1 }
 					},
-					config: { pr: false, audit: false, perSliceBranches: false, maxConcurrent: null, mergeNoVerify: false, loopPollSeconds: 30 },
+					config: {
+						pr: false,
+						audit: false,
+						perSliceBranches: false,
+						maxConcurrent: null,
+						mergeNoVerify: false,
+						loopPollSeconds: 30,
+					},
 				}),
 			)
 			expect(calls).toContain('fine')
@@ -658,7 +799,14 @@ if (import.meta.vitest) {
 						return { verdict: 'partial', commits: 0 }
 					},
 					log: (m) => logs.push(m),
-					config: { pr: true, audit: false, perSliceBranches: true, maxConcurrent: null, mergeNoVerify: false, loopPollSeconds: 30 },
+					config: {
+						pr: true,
+						audit: false,
+						perSliceBranches: true,
+						maxConcurrent: null,
+						mergeNoVerify: false,
+						loopPollSeconds: 30,
+					},
 				}),
 			)
 			// a fails in prepareImplement (no sandbox spawn); b spawns once and is skipped after partial.
@@ -688,7 +836,14 @@ if (import.meta.vitest) {
 						live -= 1
 						return { verdict: 'ready', commits: 1 }
 					},
-					config: { pr: false, audit: false, perSliceBranches: false, maxConcurrent: 2, mergeNoVerify: false, loopPollSeconds: 30 },
+					config: {
+						pr: false,
+						audit: false,
+						perSliceBranches: false,
+						maxConcurrent: 2,
+						mergeNoVerify: false,
+						loopPollSeconds: 30,
+					},
 				}),
 			)
 			expect(peak).toBe(1)
@@ -731,7 +886,14 @@ if (import.meta.vitest) {
 				makeDeps(storage, {
 					gh,
 					spawnTurn: workerPoolSpawnTurn(events, slowGate, releaseSlow),
-					config: { pr: true, audit: true, perSliceBranches: true, maxConcurrent: 2, mergeNoVerify: false, loopPollSeconds: 30 },
+					config: {
+						pr: true,
+						audit: true,
+						perSliceBranches: true,
+						maxConcurrent: 2,
+						mergeNoVerify: false,
+						loopPollSeconds: 30,
+					},
 				}),
 			)
 			expect(events.indexOf('audit:fast:start')).toBeGreaterThan(events.indexOf('implement:fast:finish'))
@@ -757,7 +919,14 @@ if (import.meta.vitest) {
 						return { verdict: 'ready', commits: 0 }
 					},
 					gh,
-					config: { pr: true, audit: true, perSliceBranches: true, maxConcurrent: null, mergeNoVerify: false, loopPollSeconds: 30 },
+					config: {
+						pr: true,
+						audit: true,
+						perSliceBranches: true,
+						maxConcurrent: null,
+						mergeNoVerify: false,
+						loopPollSeconds: 30,
+					},
 				}),
 			)
 
@@ -778,7 +947,14 @@ if (import.meta.vitest) {
 				makeDeps(storage, {
 					spawnTurn: async () => ({ verdict: 'ready', commits: 1 }),
 					gh,
-					config: { pr: true, audit: false, perSliceBranches: true, maxConcurrent: null, mergeNoVerify: false, loopPollSeconds: 30 },
+					config: {
+						pr: true,
+						audit: false,
+						perSliceBranches: true,
+						maxConcurrent: null,
+						mergeNoVerify: false,
+						loopPollSeconds: 30,
+					},
 				}),
 			)
 			expect(outcome).toBe('no-work')

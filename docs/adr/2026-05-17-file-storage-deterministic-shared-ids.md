@@ -25,13 +25,13 @@ The `issue` storage is **unchanged** by this ADR. GitHub already allocates auto-
 
 - **Keep random base-36 ids.** Rejected: the user's whole motivation is determinism — deterministic ids mean predictable branch names, predictable directory listings, and the ability to address a slice by `<slice-id>` alone. Random ids force every command to carry both `<prd-id>` and `<slice-id>` because the slice id is only unique within its PRD.
 - **Per-PRD slice counter** (PRD-1 contains slice-1, slice-2; PRD-2 contains its own slice-1, slice-2). Rejected: brings deterministic-ish numbering but does not solve slice global uniqueness — `status slice 1` is ambiguous across PRDs. The whole CLI-surface simplification falls over.
-- **Separate PRD and slice counters** (PRD-1, PRD-2; slice-1, slice-2 — disjoint sequences). Rejected: globally unique within type but not across types. The CLI scope token (`prd` vs `slice`) carries the type, so disjoint counters would *look* fine, but the on-disk semantics get noisy: a directory named `2-foo` could be a PRD or a slice depending on its location. Shared pool makes "an integer prefix is an entity number" unambiguous on disk.
+- **Separate PRD and slice counters** (PRD-1, PRD-2; slice-1, slice-2 — disjoint sequences). Rejected: globally unique within type but not across types. The CLI scope token (`prd` vs `slice`) carries the type, so disjoint counters would _look_ fine, but the on-disk semantics get noisy: a directory named `2-foo` could be a PRD or a slice depending on its location. Shared pool makes "an integer prefix is an entity number" unambiguous on disk.
 - **UUID v7 / ULIDs.** Rejected: ordered like timestamps but still verbose. The whole point is short legible ids; UUIDs trade legibility for collision freedom we don't need (the lock + scan already guarantees uniqueness).
 - **Persisted counter file** (`<prdsDir>/.counter.json` holding `{ next: 17 }`). Rejected: introduces a sync-point distinct from the entity directories themselves. If a `createPrd` writes the counter but crashes before mkdir-ing the entity dir, the counter is now ahead of reality — and an out-of-band `rm -rf` of a PRD dir leaves the counter inconsistent. Compute-on-demand has none of these failure modes: max-id-on-disk is the truth.
-- **Persisted counter that only ever advances (`{ allocated: number[], next: number }`).** Rejected: more complex than compute-on-demand and still drifts under manual `rm`. The drift is *fixable* with a `trowel doctor` repair, but compute-on-demand removes the need to track it at all.
+- **Persisted counter that only ever advances (`{ allocated: number[], next: number }`).** Rejected: more complex than compute-on-demand and still drifts under manual `rm`. The drift is _fixable_ with a `trowel doctor` repair, but compute-on-demand removes the need to track it at all.
 - **No mutation lock; rely on user discipline.** Rejected: trowel is single-user, but it's not single-terminal. A backgrounded `trowel change work` plus an interactive `trowel close prd 3` can absolutely race; the compute-on-demand id allocation would silently double-issue. The lock is the cost of choosing compute-on-demand over a persisted counter.
 - **`flock(2)` via a native wrapper / `fs-ext`.** Rejected: kernel-enforced and auto-released on process death (which is desirable), but requires a native dependency or shelling out to the `flock` binary. `proper-lockfile` works on every platform Node runs on, and trowel doesn't need kernel-strength locking — advisory + mtime-based stale detection is sufficient for a single-user CLI.
-- **Per-PRD lock instead of project-wide.** Rejected: doesn't serialize the id allocation step (which needs to see *all* PRDs to compute `max + 1`). A per-PRD lock would have to be combined with a project-wide allocation lock anyway; one project-wide lock is simpler.
+- **Per-PRD lock instead of project-wide.** Rejected: doesn't serialize the id allocation step (which needs to see _all_ PRDs to compute `max + 1`). A per-PRD lock would have to be combined with a project-wide allocation lock anyway; one project-wide lock is simpler.
 - **Narrow the lock to id-allocating operations only** (`createPrd`, `createSlice`). Rejected during grilling: the user explicitly preferred broad scope, modelled on git's `.git/index.lock`. Broader scope means `updateSlice` and `closePrd` also serialize, preventing a class of weirder races (e.g. closing a PRD while another command is creating a slice under it). The cost is that concurrent reads-of-writes are blocked; the user judged that an acceptable trade for the simpler invariant.
 - **Indefinite block on lock contention.** Rejected: a forgotten background process would hang the next command forever. Stale-lock detection mitigates but doesn't eliminate. Fixed 5-second retry-then-fail is unambiguous.
 - **Fail fast on contention (no retry).** Rejected: the common case is two commands fired in quick succession in the same terminal (e.g. `close slice 4 && status prd 3`). Brief retry hides that for the user.
@@ -45,22 +45,22 @@ Replaced by `src/utils/allocate-id.ts` (or co-located inside the file storage if
 ```ts
 // Inside the mutation-lock critical section.
 async function allocateNextId(prdsDir: string): Promise<number> {
-  const seen: number[] = []
-  for (const entry of await readdirSafe(prdsDir)) {
-    const n = parseIntPrefix(entry)
-    if (n !== null) seen.push(n)
-    const slicesDir = path.join(prdsDir, entry, 'slices')
-    for (const sliceEntry of await readdirSafe(slicesDir)) {
-      const m = parseIntPrefix(sliceEntry)
-      if (m !== null) seen.push(m)
-    }
-  }
-  return seen.length === 0 ? 1 : Math.max(...seen) + 1
+	const seen: number[] = []
+	for (const entry of await readdirSafe(prdsDir)) {
+		const n = parseIntPrefix(entry)
+		if (n !== null) seen.push(n)
+		const slicesDir = path.join(prdsDir, entry, 'slices')
+		for (const sliceEntry of await readdirSafe(slicesDir)) {
+			const m = parseIntPrefix(sliceEntry)
+			if (m !== null) seen.push(m)
+		}
+	}
+	return seen.length === 0 ? 1 : Math.max(...seen) + 1
 }
 
 function parseIntPrefix(name: string): number | null {
-  const m = /^(\d+)-/.exec(name)
-  return m ? Number(m[1]) : null
+	const m = /^(\d+)-/.exec(name)
+	return m ? Number(m[1]) : null
 }
 ```
 
@@ -73,27 +73,24 @@ New `src/utils/mutation-lock.ts`:
 ```ts
 import { lock as plLock, unlock as plUnlock } from 'proper-lockfile'
 
-export async function withMutationLock<T>(
-  projectRoot: string,
-  fn: () => Promise<T>,
-): Promise<T> {
-  const lockPath = path.join(projectRoot, '.trowel', 'lock')
-  await mkdir(path.dirname(lockPath), { recursive: true })
-  // proper-lockfile creates <lockPath>.lock; retry policy below.
-  const release = await plLock(lockPath, {
-    retries: { retries: 50, minTimeout: 50, maxTimeout: 200, factor: 1.2 },
-    stale: 30_000,
-  }).catch((err) => {
-    if (err.code === 'ELOCKED') {
-      throw new Error('trowel busy: another command holds the lock')
-    }
-    throw err
-  })
-  try {
-    return await fn()
-  } finally {
-    await release()
-  }
+export async function withMutationLock<T>(projectRoot: string, fn: () => Promise<T>): Promise<T> {
+	const lockPath = path.join(projectRoot, '.trowel', 'lock')
+	await mkdir(path.dirname(lockPath), { recursive: true })
+	// proper-lockfile creates <lockPath>.lock; retry policy below.
+	const release = await plLock(lockPath, {
+		retries: { retries: 50, minTimeout: 50, maxTimeout: 200, factor: 1.2 },
+		stale: 30_000,
+	}).catch((err) => {
+		if (err.code === 'ELOCKED') {
+			throw new Error('trowel busy: another command holds the lock')
+		}
+		throw err
+	})
+	try {
+		return await fn()
+	} finally {
+		await release()
+	}
 }
 ```
 
@@ -111,8 +108,8 @@ The current rule is coherent-operation locking: command/work orchestrators acqui
 
 ```ts
 interface Storage {
-  // existing…
-  findSlice(sliceId: string): Promise<{ prdId: string; slice: Slice } | null>
+	// existing…
+	findSlice(sliceId: string): Promise<{ prdId: string; slice: Slice } | null>
 }
 ```
 

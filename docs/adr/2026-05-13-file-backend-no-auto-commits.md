@@ -4,7 +4,7 @@ The `file` backend's `createPrd` and `close` no longer run `git add` + `git comm
 
 Branch creation in `createPrd` stays. `git checkout -b <integration> <base>` followed by `git push -u origin <integration>` is **AFK-loop infrastructure**, not doc-content tracking: the integration branch must exist as a real git ref because `sandcastle` creates worktrees on it during `trowel change work`. Trowel owns the branch's lifecycle, symmetric with the issue backend (which creates and checks out the branch via `gh issue develop --branch ... --checkout`).
 
-Slice-level state transitions — `readyForAgent`, `needsRevision`, `state: 'CLOSED'` — are written to the slice's `store.json` by the AFK loop's `landImplement` on the host's working tree, and are never committed by trowel. The user owns these commits too (or chooses not to track slice state in git). The AFK loop's *application* commits, made by the implementer agent from inside the sandbox, are unaffected: `landImplement` still pushes the integration branch with the agent's commits as today.
+Slice-level state transitions — `readyForAgent`, `needsRevision`, `state: 'CLOSED'` — are written to the slice's `store.json` by the AFK loop's `landImplement` on the host's working tree, and are never committed by trowel. The user owns these commits too (or chooses not to track slice state in git). The AFK loop's _application_ commits, made by the implementer agent from inside the sandbox, are unaffected: `landImplement` still pushes the integration branch with the agent's commits as today.
 
 ## Considered options
 

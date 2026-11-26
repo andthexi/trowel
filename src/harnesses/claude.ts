@@ -1,5 +1,11 @@
 import { detectCliVersion, spawnHarness, spawnPrintCommand, waitForChildExit } from './process.ts'
-import type { HarnessAdapter, HarnessSpawnHandle, HarnessSpawnInteractiveArgs, HarnessSpawnPrintArgs, HarnessVersionInfo } from './types.ts'
+import type {
+	HarnessAdapter,
+	HarnessSpawnHandle,
+	HarnessSpawnInteractiveArgs,
+	HarnessSpawnPrintArgs,
+	HarnessVersionInfo,
+} from './types.ts'
 
 function claudeInteractiveArgs(args: HarnessSpawnInteractiveArgs): string[] {
 	const out = ['--append-system-prompt', args.systemPrompt]
@@ -22,7 +28,14 @@ export const claudeHarness: HarnessAdapter = {
 		// include those events rather than just the final assistant text.
 		return spawnPrintCommand(
 			'claude',
-			['--print', ...modelArgs(args.model), '--dangerously-skip-permissions', '--output-format', 'stream-json', '--verbose'],
+			[
+				'--print',
+				...modelArgs(args.model),
+				'--dangerously-skip-permissions',
+				'--output-format',
+				'stream-json',
+				'--verbose',
+			],
 			{
 				cwd: args.cwd,
 				prompt: args.prompt,
@@ -55,13 +68,9 @@ if (import.meta.vitest) {
 			expect(claudeHarness.defaultModel).toBe('claude-opus-4-6')
 		})
 		test('interactive args include an initial prompt when present', () => {
-			expect(claudeInteractiveArgs({ model: 'm', systemPrompt: 's', cwd: '/tmp/x', initialPrompt: 'do thing' })).toEqual([
-				'--append-system-prompt',
-				's',
-				'--model',
-				'm',
-				'do thing',
-			])
+			expect(
+				claudeInteractiveArgs({ model: 'm', systemPrompt: 's', cwd: '/tmp/x', initialPrompt: 'do thing' }),
+			).toEqual(['--append-system-prompt', 's', '--model', 'm', 'do thing'])
 		})
 		test('interactive args omit the model flag when model is null', () => {
 			expect(claudeInteractiveArgs({ model: null, systemPrompt: 's', cwd: '/tmp/x' })).toEqual([

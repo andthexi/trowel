@@ -18,13 +18,16 @@ function applyValuePatch<T, K extends keyof T>(store: T, key: K, value: T[K] | u
 }
 
 function validateChangeStore(store: ChangeStoreDraft): ChangeStore {
-	if (!store.changeBranch || typeof store.changeBranch !== 'string') throw new Error(`${store.id} is missing required change branch`)
-	if (!store.targetBranch || typeof store.targetBranch !== 'string') throw new Error(`${store.id} is missing required target branch`)
+	if (!store.changeBranch || typeof store.changeBranch !== 'string')
+		throw new Error(`${store.id} is missing required change branch`)
+	if (!store.targetBranch || typeof store.targetBranch !== 'string')
+		throw new Error(`${store.id} is missing required target branch`)
 	return store as ChangeStore
 }
 
 function validateSliceStore(store: SliceStoreDraft): SliceStore {
-	if (store.sliceBranch !== null && typeof store.sliceBranch !== 'string') throw new Error(`${store.id} is missing required slice branch`)
+	if (store.sliceBranch !== null && typeof store.sliceBranch !== 'string')
+		throw new Error(`${store.id} is missing required slice branch`)
 	return store as SliceStore
 }
 
@@ -39,7 +42,11 @@ export const createFileStorage: StorageFactory = (deps) => {
 	}
 
 	async function updateSliceStore(changeId: string, sliceId: string, patch: SlicePatch): Promise<void> {
-		const node = await loadNode(deps.changesDir, { type: 'slice', changeId: entityIdToNodeId(changeId), id: entityIdToNodeId(sliceId) })
+		const node = await loadNode(deps.changesDir, {
+			type: 'slice',
+			changeId: entityIdToNodeId(changeId),
+			id: entityIdToNodeId(sliceId),
+		})
 		applyValuePatch(node.store, 'readyForAgent', patch.readyForAgent)
 		applyValuePatch(node.store, 'closedAt', patch.closedAt)
 		applyValuePatch(node.store, 'implementedAt', patch.implementedAt)
@@ -139,12 +146,16 @@ export const createFileStorage: StorageFactory = (deps) => {
 			const node = await loadNode(deps.changesDir, { type: 'change', id: entityIdToNodeId(changeId) })
 			return node.slices.map(sliceFromNode)
 		},
-		setSliceReadyForAgent: async (changeId, sliceId, ready) => updateSliceStore(changeId, sliceId, { readyForAgent: ready }),
+		setSliceReadyForAgent: async (changeId, sliceId, ready) =>
+			updateSliceStore(changeId, sliceId, { readyForAgent: ready }),
 		setSliceBlockers: async (changeId, sliceId, blockedBy) => updateSliceStore(changeId, sliceId, { blockedBy }),
-		markSliceImplemented: async (changeId, sliceId, at) => updateSliceStore(changeId, sliceId, { implementedAt: at }),
+		markSliceImplemented: async (changeId, sliceId, at) =>
+			updateSliceStore(changeId, sliceId, { implementedAt: at }),
 		markSliceAudited: async (changeId, sliceId, at) => updateSliceStore(changeId, sliceId, { auditedAt: at }),
-		finalizeSlice: async (changeId, sliceId) => updateSliceStore(changeId, sliceId, { closedAt: new Date().toISOString() }),
-		abortSlice: async (changeId, sliceId) => updateSliceStore(changeId, sliceId, { closedAt: new Date().toISOString() }),
+		finalizeSlice: async (changeId, sliceId) =>
+			updateSliceStore(changeId, sliceId, { closedAt: new Date().toISOString() }),
+		abortSlice: async (changeId, sliceId) =>
+			updateSliceStore(changeId, sliceId, { closedAt: new Date().toISOString() }),
 		updateSliceMetadata: async (changeId, sliceId, patch) => {
 			const node = await loadNode(deps.changesDir, {
 				type: 'slice',
@@ -278,7 +289,10 @@ if (import.meta.vitest) {
 		storageTest('updateChangeMetadata persists targetBranch and changeBranch', async ({ f }) => {
 			const storage = createFileStorage(f.deps)
 			const result = await storage.createChange({ title: 'Ship From Release', body: 'spec' })
-			await storage.updateChangeMetadata(result.id, { targetBranch: 'release/1.2', changeBranch: `${result.id}-ship-from-release` })
+			await storage.updateChangeMetadata(result.id, {
+				targetBranch: 'release/1.2',
+				changeBranch: `${result.id}-ship-from-release`,
+			})
 
 			const node = await loadNode(f.changesDir, { type: 'change', id: entityIdToNodeId(result.id) })
 			expect(node.store.targetBranch).toBe('release/1.2')
@@ -372,7 +386,11 @@ if (import.meta.vitest) {
 			expect(slice.title).toBe('Implement Tab Parser')
 
 			const nodeId = entityIdToNodeId(slice.id)
-			const node = await loadNode(f.changesDir, { type: 'slice', changeId: entityIdToNodeId(changeId), id: nodeId })
+			const node = await loadNode(f.changesDir, {
+				type: 'slice',
+				changeId: entityIdToNodeId(changeId),
+				id: nodeId,
+			})
 			expect(node.store.sliceBranch).toBeNull()
 			expect((await storage.findSlices(changeId))[0]).toMatchObject({ id: slice.id, sliceBranch: null })
 		})
@@ -427,7 +445,13 @@ if (import.meta.vitest) {
 		storageTest('new slice has raw readiness and terminal fields unset', async ({ f }) => {
 			const { storage, changeId } = await createChangeWithSlice(f)
 			const [s] = await storage.findSlices(changeId)
-			expect(s).toMatchObject({ readyForAgent: false, closedAt: null, implementedAt: null, auditedAt: null, blockedBy: [] })
+			expect(s).toMatchObject({
+				readyForAgent: false,
+				closedAt: null,
+				implementedAt: null,
+				auditedAt: null,
+				blockedBy: [],
+			})
 		})
 
 		storageTest('setSliceReadyForAgent persists readyForAgent=true', async ({ f }) => {
@@ -475,7 +499,12 @@ if (import.meta.vitest) {
 			const storage = createFileStorage(f.deps)
 			const { id, changeBranch } = await createMaterialisedChange(storage, { title: 'Beta', body: 'b' })
 			await storage.finalizeChange(id)
-			expect(await storage.findChange(id)).toMatchObject({ id, changeBranch, targetBranch: 'main', title: 'Beta' })
+			expect(await storage.findChange(id)).toMatchObject({
+				id,
+				changeBranch,
+				targetBranch: 'main',
+				title: 'Beta',
+			})
 			expect((await storage.findChange(id))!.closedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/)
 		})
 	})
@@ -509,14 +538,21 @@ if (import.meta.vitest) {
 	})
 
 	describe('file storage: branch metadata', () => {
-		storageTest('updateChangeMetadata persists one field without clobbering existing branch metadata', async ({ f }) => {
-			const storage = createFileStorage(f.deps)
-			const { id } = await createMaterialisedChange(storage, { title: 'Branch Metadata', body: 'b' })
+		storageTest(
+			'updateChangeMetadata persists one field without clobbering existing branch metadata',
+			async ({ f }) => {
+				const storage = createFileStorage(f.deps)
+				const { id } = await createMaterialisedChange(storage, { title: 'Branch Metadata', body: 'b' })
 
-			await storage.updateChangeMetadata(id, { changeBranch: 'change-custom' })
+				await storage.updateChangeMetadata(id, { changeBranch: 'change-custom' })
 
-			expect(await storage.findChange(id)).toMatchObject({ id, targetBranch: 'main', changeBranch: 'change-custom' })
-		})
+				expect(await storage.findChange(id)).toMatchObject({
+					id,
+					targetBranch: 'main',
+					changeBranch: 'change-custom',
+				})
+			},
+		)
 
 		storageTest('updateSliceMetadata persists the stored Slice branch', async ({ f }) => {
 			const storage = createFileStorage(f.deps)
@@ -525,7 +561,10 @@ if (import.meta.vitest) {
 
 			await storage.updateSliceMetadata(changeId, slice.id, { sliceBranch: 'change-custom/slice' })
 
-			expect((await storage.findSlices(changeId))[0]).toMatchObject({ id: slice.id, sliceBranch: 'change-custom/slice' })
+			expect((await storage.findSlices(changeId))[0]).toMatchObject({
+				id: slice.id,
+				sliceBranch: 'change-custom/slice',
+			})
 		})
 
 		storageTest('findChange fails loudly when required branch metadata is missing', async ({ f }) => {
@@ -548,7 +587,13 @@ if (import.meta.vitest) {
 		})
 
 		storageTest('findSlices fails loudly when required Slice branch metadata is missing', async ({ f }) => {
-			await writeChangeStoreFixture(f, { id: 1, slug: 'p', title: 'P', createdAt: '2026-05-17T00:00:00.000Z', closedAt: null })
+			await writeChangeStoreFixture(f, {
+				id: 1,
+				slug: 'p',
+				title: 'P',
+				createdAt: '2026-05-17T00:00:00.000Z',
+				closedAt: null,
+			})
 			await writeNode(
 				f.deps.changesDir,
 				{ type: 'slice', changeId: 1, id: 2 },
@@ -578,11 +623,19 @@ if (import.meta.vitest) {
 			const { storage, changeId, slice } = await createChangeWithSlice(f, { title: 'Foo', body: 'b' })
 
 			await storage.setSliceReadyForAgent(changeId, slice.id, true)
-			let node = await loadNode(f.changesDir, { type: 'slice', changeId: entityIdToNodeId(changeId), id: entityIdToNodeId(slice.id) })
+			let node = await loadNode(f.changesDir, {
+				type: 'slice',
+				changeId: entityIdToNodeId(changeId),
+				id: entityIdToNodeId(slice.id),
+			})
 			expect(node.store.readyForAgent).toBe(true)
 
 			await storage.setSliceReadyForAgent(changeId, slice.id, false)
-			node = await loadNode(f.changesDir, { type: 'slice', changeId: entityIdToNodeId(changeId), id: entityIdToNodeId(slice.id) })
+			node = await loadNode(f.changesDir, {
+				type: 'slice',
+				changeId: entityIdToNodeId(changeId),
+				id: entityIdToNodeId(slice.id),
+			})
 			expect(node.store.readyForAgent).toBe(false)
 		})
 
@@ -601,7 +654,11 @@ if (import.meta.vitest) {
 		storageTest('updates blockedBy as a full-array replace', async ({ f }) => {
 			const storage = createFileStorage(f.deps)
 			const { id: changeId } = await createMaterialisedChange(storage)
-			const s = await createMaterialisedSlice(storage, changeId, { title: 'Foo', body: 'b', blockedBy: ['old1', 'old2'] })
+			const s = await createMaterialisedSlice(storage, changeId, {
+				title: 'Foo',
+				body: 'b',
+				blockedBy: ['old1', 'old2'],
+			})
 
 			await storage.setSliceBlockers(changeId, s.id, ['new1'])
 			const found = (await storage.findSlices(changeId)).find((x) => x.id === s.id)!

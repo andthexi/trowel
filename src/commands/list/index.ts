@@ -8,14 +8,26 @@ import { classifySlicesForChange } from '../../work/slice-states.ts'
 import type { ClassifiedSlice, SliceState } from '../../work/slice-types.ts'
 import { buildStorage, loadCommandBase } from '../runtime.ts'
 
-type ListRuntime = { storage: Storage; pr: boolean; gh: ReturnType<typeof createGh>; git: ReadOnlyGitFacts; needsRevisionLabel?: string }
+type ListRuntime = {
+	storage: Storage
+	pr: boolean
+	gh: ReturnType<typeof createGh>
+	git: ReadOnlyGitFacts
+	needsRevisionLabel?: string
+}
 type ChangeListRow = Change & { state: ChangeState; slices: ClassifiedSlice[] }
 
 export async function list(): Promise<void> {
 	const base = await loadCommandBase('change list')
 	const git = branchStableGitOps(base.git)
 	const storage = buildStorage({ ...base, git })
-	const rows = await listChangeRows({ storage, pr: base.config.ship.pr, gh: base.gh, git: branchStableGitFacts(git), needsRevisionLabel: base.config.labels.needsRevision })
+	const rows = await listChangeRows({
+		storage,
+		pr: base.config.ship.pr,
+		gh: base.gh,
+		git: branchStableGitFacts(git),
+		needsRevisionLabel: base.config.labels.needsRevision,
+	})
 	for (const row of rows) process.stdout.write(`${formatChangeRow(row)}\n`)
 }
 
@@ -43,8 +55,22 @@ async function listChangeRows(rt: ListRuntime): Promise<ChangeListRow[]> {
 }
 
 async function listChangeRow(rt: ListRuntime, change: Change): Promise<ChangeListRow> {
-	const slices = await classifySlicesForChange({ storage: rt.storage, gh: rt.gh, changeId: change.id, pr: rt.pr, needsRevisionLabel: rt.needsRevisionLabel })
-	return { ...change, state: await classifyChange(change, slices, { gh: rt.gh, git: rt.git, needsRevisionLabel: rt.needsRevisionLabel }), slices }
+	const slices = await classifySlicesForChange({
+		storage: rt.storage,
+		gh: rt.gh,
+		changeId: change.id,
+		pr: rt.pr,
+		needsRevisionLabel: rt.needsRevisionLabel,
+	})
+	return {
+		...change,
+		state: await classifyChange(change, slices, {
+			gh: rt.gh,
+			git: rt.git,
+			needsRevisionLabel: rt.needsRevisionLabel,
+		}),
+		slices,
+	}
 }
 
 if (import.meta.vitest) {
@@ -75,7 +101,7 @@ if (import.meta.vitest) {
 		test('renders one open Change with state counts', () => {
 			const out = formatChangeRow({
 				id: '1',
-					title: 'Add parser',
+				title: 'Add parser',
 				body: '',
 				createdAt: '2026-05-12T00:00:00Z',
 				closedAt: null,
@@ -170,15 +196,27 @@ if (import.meta.vitest) {
 			const rows = await listChangeRows({
 				storage: storageWith(
 					[
-						change({ id: 'old', title: 'Old', changeBranch: 'change-old', createdAt: '2026-05-01T00:00:00Z' }),
-						change({ id: 'new', title: 'New', changeBranch: 'change-new', createdAt: '2026-05-02T00:00:00Z' }),
+						change({
+							id: 'old',
+							title: 'Old',
+							changeBranch: 'change-old',
+							createdAt: '2026-05-01T00:00:00Z',
+						}),
+						change({
+							id: 'new',
+							title: 'New',
+							changeBranch: 'change-new',
+							createdAt: '2026-05-02T00:00:00Z',
+						}),
 					],
 					[],
 					listCalls,
 				),
 				pr: false,
 				gh,
-				git: branchStableGitFacts(noopGitOps({ remoteBranchExists: async () => false, branchExists: async () => false })),
+				git: branchStableGitFacts(
+					noopGitOps({ remoteBranchExists: async () => false, branchExists: async () => false }),
+				),
 			})
 			expect(rows.map((r) => r.id)).toEqual(['new', 'old'])
 			expect(listCalls).toEqual(['listChanges'])
@@ -192,7 +230,15 @@ if (import.meta.vitest) {
 
 			const rows = await listChangeRows({
 				storage: storageWith(
-					[change({ id: '1', title: 'Done', changeBranch: 'change-1', targetBranch: 'fake-base', createdAt: '2026-05-01T00:00:00Z' })],
+					[
+						change({
+							id: '1',
+							title: 'Done',
+							changeBranch: 'change-1',
+							targetBranch: 'fake-base',
+							createdAt: '2026-05-01T00:00:00Z',
+						}),
+					],
 					slices,
 					listCalls,
 				),
@@ -206,7 +252,9 @@ if (import.meta.vitest) {
 			expect(gitCalls).toContain('fetch(change-1)')
 			expect(gitCalls).toContain('fetch(fake-base)')
 			expect(gitCalls).toContain('commitsAhead(origin/change-1,origin/fake-base)')
-			expect(gitCalls.filter((call) => /^(checkout|createLocalBranch|createRemoteBranch|deleteBranch)\(/.test(call))).toEqual([])
+			expect(
+				gitCalls.filter((call) => /^(checkout|createLocalBranch|createRemoteBranch|deleteBranch)\(/.test(call)),
+			).toEqual([])
 		})
 	})
 }

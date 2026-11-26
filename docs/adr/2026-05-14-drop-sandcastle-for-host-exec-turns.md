@@ -26,12 +26,14 @@ This also lets us simplify a few things sandcastle was carrying for us but that 
 ## Code surface
 
 Dropped:
+
 - The `@ai-hero/sandcastle` dependency.
 - `src/work/image.ts` (`ensureSandboxImage`).
 - `src/utils/oauth-token.ts` (`loadClaudeOauthToken`).
 - `assets/Dockerfile`.
 
 Renamed:
+
 - `spawnSandbox` → `spawnTurn` (`src/work/sandbox.ts` → `src/work/turn.ts`).
 - `SpawnSandboxArgs` / `SpawnSandboxDeps` → `SpawnTurnArgs` / `SpawnTurnDeps`.
 - `sandbox-in.json` / `sandbox-out.json` → `turn-in.json` / `turn-out.json`.

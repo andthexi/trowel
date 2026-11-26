@@ -33,7 +33,8 @@ async function pipedStdin(): Promise<string> {
 }
 
 function createInput(positional: string | undefined, stdin: string): string {
-	if (positional !== undefined && stdin) throw new Error('provide change create JSON either as an argument or via stdin, not both')
+	if (positional !== undefined && stdin)
+		throw new Error('provide change create JSON either as an argument or via stdin, not both')
 	const raw = positional ?? stdin
 	if (!raw.trim()) throw new Error('change create requires non-empty JSON as one argument or via stdin')
 	return raw
@@ -138,7 +139,7 @@ export function run(): void {
 	program
 		.command('init')
 		.description("Initialise a config file. Layer arg defaults to 'project'.")
-		.argument('[layer]', "Which layer to write: global | project", 'project')
+		.argument('[layer]', 'Which layer to write: global | project', 'project')
 		.action(async (layer: string) => {
 			await init(layer)
 		})

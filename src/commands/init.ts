@@ -4,7 +4,14 @@ import path from 'node:path'
 
 import { confirm, input, select } from '@inquirer/prompts'
 
-import { defaultConfig, emitConfigJsonSchema, loadPartialConfig, pathForLayer, type InitableLayer, type PartialConfig } from '../config'
+import {
+	defaultConfig,
+	emitConfigJsonSchema,
+	loadPartialConfig,
+	pathForLayer,
+	type InitableLayer,
+	type PartialConfig,
+} from '../config'
 import { harnessFactories } from '../harnesses/registry.ts'
 import { storageFactories } from '../storages/registry.ts'
 import { resolveProjectRoot } from '../utils/project.ts'
@@ -31,7 +38,12 @@ type RunInitOptions = {
 }
 
 type RunInitResult = { wrote: boolean; path: string }
-type InitRuntimeContext = { cwd: string; home: string; stdout: (s: string) => void; resolveRoot: (cwd: string) => Promise<string | null> }
+type InitRuntimeContext = {
+	cwd: string
+	home: string
+	stdout: (s: string) => void
+	resolveRoot: (cwd: string) => Promise<string | null>
+}
 type InitTarget = { projectRoot: string | null; filePath: string }
 
 async function runInit(opts: RunInitOptions): Promise<RunInitResult> {
@@ -99,7 +111,11 @@ function currentStorage(existing: PartialConfig | null): string {
 	return valueOrDefault(existing?.storage, 'file')
 }
 
-async function addFileStorageConfig(opts: RunInitOptions, existing: PartialConfig | null, merged: Record<string, unknown>): Promise<void> {
+async function addFileStorageConfig(
+	opts: RunInitOptions,
+	existing: PartialConfig | null,
+	merged: Record<string, unknown>,
+): Promise<void> {
 	const changesDirAnswer = await opts.prompts.changesDir(currentChangesDir(existing))
 	merged.docs = { ...docsConfig(existing), changesDir: changesDirAnswer }
 }
@@ -112,9 +128,14 @@ function currentChangesDir(existing: PartialConfig | null): string {
 	return valueOrDefault(docsConfig(existing).changesDir, defaultConfig.docs.changesDir)
 }
 
-async function addHarnessConfig(opts: RunInitOptions, existing: PartialConfig | null, merged: Record<string, unknown>): Promise<void> {
+async function addHarnessConfig(
+	opts: RunInitOptions,
+	existing: PartialConfig | null,
+	merged: Record<string, unknown>,
+): Promise<void> {
 	const harnessAnswer = await opts.prompts.harnessType(currentHarness(existing))
-	if (!harnessFactories[harnessAnswer as keyof typeof harnessFactories]) throw new Error(`unknown harness '${harnessAnswer}'`)
+	if (!harnessFactories[harnessAnswer as keyof typeof harnessFactories])
+		throw new Error(`unknown harness '${harnessAnswer}'`)
 	const harnessKey = harnessAnswer as keyof typeof harnessFactories
 	const selectedBlock = harnessOptions(existing, harnessKey)
 	const modelAnswer = await opts.prompts.harnessModel(modelDefaultForHarness(existing, harnessKey))
@@ -134,7 +155,10 @@ function currentHarness(existing: PartialConfig | null): string {
 	return valueOrDefault(harnessConfig(existing).type, defaultConfig.harness.type)
 }
 
-function harnessOptions(existing: PartialConfig | null, kind: keyof typeof harnessFactories): Record<string, string | null | undefined> {
+function harnessOptions(
+	existing: PartialConfig | null,
+	kind: keyof typeof harnessFactories,
+): Record<string, string | null | undefined> {
 	return (harnessConfig(existing)[kind] ?? {}) as Record<string, string | null | undefined>
 }
 
@@ -142,7 +166,11 @@ function modelDefaultForHarness(existing: PartialConfig | null, harnessAnswer: k
 	return harnessOptions(existing, harnessAnswer).model ?? ''
 }
 
-async function addShipConfig(opts: RunInitOptions, existing: PartialConfig | null, merged: Record<string, unknown>): Promise<void> {
+async function addShipConfig(
+	opts: RunInitOptions,
+	existing: PartialConfig | null,
+	merged: Record<string, unknown>,
+): Promise<void> {
 	const prAnswer = await opts.prompts.shipPr(currentShipPr(existing))
 	merged.ship = { ...shipConfig(existing), pr: prAnswer }
 }
@@ -155,7 +183,11 @@ function currentShipPr(existing: PartialConfig | null): boolean {
 	return valueOrDefault(shipConfig(existing).pr, defaultConfig.ship.pr)
 }
 
-async function addWorkConfig(opts: RunInitOptions, existing: PartialConfig | null, merged: Record<string, unknown>): Promise<void> {
+async function addWorkConfig(
+	opts: RunInitOptions,
+	existing: PartialConfig | null,
+	merged: Record<string, unknown>,
+): Promise<void> {
 	const auditAnswer = await opts.prompts.audit(currentAudit(existing))
 	merged.work = { ...workConfig(existing), audit: auditAnswer }
 }
@@ -369,7 +401,11 @@ if (import.meta.vitest) {
 			const schema = JSON.parse(await read(schemaPath, 'utf8'))
 			expect(schema.title).toBe('Trowel config')
 			expect(schema.properties).toMatchObject({ storage: expect.any(Object) })
-			expect(schema.properties.ship.properties.mergeabilityPollSeconds).toMatchObject({ type: 'integer', minimum: 0, maximum: 600 })
+			expect(schema.properties.ship.properties.mergeabilityPollSeconds).toMatchObject({
+				type: 'integer',
+				minimum: 0,
+				maximum: 600,
+			})
 		})
 
 		test('written config opens with $schema as the first key', async () => {
@@ -535,7 +571,10 @@ if (import.meta.vitest) {
 						seenHarnessDefault = current
 						return current
 					},
-					hermesProfile: async () => { profileCalls++; return 'unused' },
+					hermesProfile: async () => {
+						profileCalls++
+						return 'unused'
+					},
 				}),
 			)
 			expect(seenHarnessDefault).toBe('claude')
@@ -547,7 +586,13 @@ if (import.meta.vitest) {
 		test('switching harness uses its saved model and preserves inactive blocks', async () => {
 			const configPath = path.join(f.project, '.trowel', 'config.json')
 			await mk(path.dirname(configPath), { recursive: true })
-			await write(configPath, JSON.stringify({ harness: { type: 'claude', claude: { model: 'claude-opus-4-6' }, pi: { model: 'pi-model' } } }), 'utf8')
+			await write(
+				configPath,
+				JSON.stringify({
+					harness: { type: 'claude', claude: { model: 'claude-opus-4-6' }, pi: { model: 'pi-model' } },
+				}),
+				'utf8',
+			)
 
 			let seenModelDefault: string | undefined
 			await runProjectInit(
@@ -557,37 +602,67 @@ if (import.meta.vitest) {
 					harnessModel: async (current) => {
 						seenModelDefault = current
 						return current
-						},
+					},
 				}),
 			)
 			expect(seenModelDefault).toBe('pi-model')
 			const written = JSON.parse(await read(configPath, 'utf8'))
-			expect(written.harness).toMatchObject({ type: 'pi', claude: { model: 'claude-opus-4-6' }, pi: { model: 'pi-model' } })
+			expect(written.harness).toMatchObject({
+				type: 'pi',
+				claude: { model: 'claude-opus-4-6' },
+				pi: { model: 'pi-model' },
+			})
 		})
 
 		test('uses the selected block default even when it differs from current type', async () => {
-			const seenModelDefault = await modelDefaultForExistingHarness(f, {
-				type: 'claude', claude: { model: 'claude-model' }, codex: { model: 'codex-model' },
-			}, 'codex')
+			const seenModelDefault = await modelDefaultForExistingHarness(
+				f,
+				{
+					type: 'claude',
+					claude: { model: 'claude-model' },
+					codex: { model: 'codex-model' },
+				},
+				'codex',
+			)
 			expect(seenModelDefault).toBe('codex-model')
 		})
 
 		test('prompts for Hermes profile only when selected and writes blank as null', async () => {
 			const configPath = path.join(f.project, '.trowel', 'config.json')
 			await mk(path.dirname(configPath), { recursive: true })
-			await write(configPath, JSON.stringify({ harness: { type: 'pi', pi: { model: 'pi-model' }, hermes: { model: 'hermes-model', profile: 'work' } } }), 'utf8')
+			await write(
+				configPath,
+				JSON.stringify({
+					harness: {
+						type: 'pi',
+						pi: { model: 'pi-model' },
+						hermes: { model: 'hermes-model', profile: 'work' },
+					},
+				}),
+				'utf8',
+			)
 			let profileDefault = ''
 			let profileCalls = 0
-			await runProjectInit(f, promptsForFile({
-				harnessType: async () => 'hermes',
-				hermesProfile: async (current) => { profileCalls++; profileDefault = current; return '   ' },
-			}))
+			await runProjectInit(
+				f,
+				promptsForFile({
+					harnessType: async () => 'hermes',
+					hermesProfile: async (current) => {
+						profileCalls++
+						profileDefault = current
+						return '   '
+					},
+				}),
+			)
 			expect(profileCalls).toBe(1)
 			expect(profileDefault).toBe('work')
 			const written = JSON.parse(await read(configPath, 'utf8'))
-			expect(written.harness).toMatchObject({ type: 'hermes', pi: { model: 'pi-model' }, hermes: { model: 'hermes-model', profile: null } })
+			expect(written.harness).toMatchObject({
+				type: 'hermes',
+				pi: { model: 'pi-model' },
+				hermes: { model: 'hermes-model', profile: null },
+			})
 		})
-
 	})
 
 	describe('init: ship.pr and work.audit prompts', () => {
@@ -626,7 +701,10 @@ if (import.meta.vitest) {
 			await mk(path.dirname(configPath), { recursive: true })
 			await write(
 				configPath,
-				JSON.stringify({ ship: { mergeMethod: 'squash', mergeabilityPollSeconds: 45 }, work: { perSliceBranches: false } }),
+				JSON.stringify({
+					ship: { mergeMethod: 'squash', mergeabilityPollSeconds: 45 },
+					work: { perSliceBranches: false },
+				}),
 				'utf8',
 			)
 

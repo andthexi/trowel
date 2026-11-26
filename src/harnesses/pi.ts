@@ -1,5 +1,11 @@
 import { detectCliVersion, spawnHarness, spawnPrintCommand, waitForChildExit } from './process.ts'
-import type { HarnessAdapter, HarnessSpawnHandle, HarnessSpawnInteractiveArgs, HarnessSpawnPrintArgs, HarnessVersionInfo } from './types.ts'
+import type {
+	HarnessAdapter,
+	HarnessSpawnHandle,
+	HarnessSpawnInteractiveArgs,
+	HarnessSpawnPrintArgs,
+	HarnessVersionInfo,
+} from './types.ts'
 
 function piInteractiveArgs(args: HarnessSpawnInteractiveArgs): string[] {
 	const out = ['--append-system-prompt', args.systemPrompt]
@@ -19,10 +25,14 @@ export const piHarness: HarnessAdapter = {
 
 	async spawnPrint(args: HarnessSpawnPrintArgs): Promise<HarnessSpawnHandle> {
 		// `--mode json` emits NDJSON events per agent step instead of the final response text.
-		return spawnPrintCommand('pi', ['-p', '--mode', 'json', ...modelArgs(args.model), '--no-session', args.prompt], {
-			cwd: args.cwd,
-			logStream: args.logStream,
-		})
+		return spawnPrintCommand(
+			'pi',
+			['-p', '--mode', 'json', ...modelArgs(args.model), '--no-session', args.prompt],
+			{
+				cwd: args.cwd,
+				logStream: args.logStream,
+			},
+		)
 	},
 
 	async spawnInteractive(args: HarnessSpawnInteractiveArgs): Promise<HarnessSpawnHandle> {
@@ -50,13 +60,9 @@ if (import.meta.vitest) {
 			expect(piHarness.defaultModel.startsWith('anthropic/')).toBe(true)
 		})
 		test('interactive args include an initial prompt when present', () => {
-			expect(piInteractiveArgs({ model: 'm', systemPrompt: 's', cwd: '/tmp/x', initialPrompt: 'do thing' })).toEqual([
-				'--append-system-prompt',
-				's',
-				'--model',
-				'm',
-				'do thing',
-			])
+			expect(
+				piInteractiveArgs({ model: 'm', systemPrompt: 's', cwd: '/tmp/x', initialPrompt: 'do thing' }),
+			).toEqual(['--append-system-prompt', 's', '--model', 'm', 'do thing'])
 		})
 		test('interactive args omit the model flag when model is null', () => {
 			expect(piInteractiveArgs({ model: null, systemPrompt: 's', cwd: '/tmp/x' })).toEqual([

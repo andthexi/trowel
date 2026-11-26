@@ -76,7 +76,9 @@ async function preflightMergeWorktree(args: PrepareMergeWorktreeArgs, worktree: 
 	})
 }
 
-function mergeWorktreeFor(args: Pick<PrepareMergeWorktreeArgs, 'projectRoot' | 'changeId' | 'reservation' | 'destinationBranch'>): MergeWorktree {
+function mergeWorktreeFor(
+	args: Pick<PrepareMergeWorktreeArgs, 'projectRoot' | 'changeId' | 'reservation' | 'destinationBranch'>,
+): MergeWorktree {
 	return {
 		worktreePath: path.join(args.projectRoot, '.trowel', 'worktrees', 'changes', args.changeId, args.reservation),
 		changeId: args.changeId,
@@ -86,14 +88,21 @@ function mergeWorktreeFor(args: Pick<PrepareMergeWorktreeArgs, 'projectRoot' | '
 	}
 }
 
-async function assertDestinationSafe(git: GitOps, destinationBranch: string, reservedWorktreePath: string): Promise<void> {
+async function assertDestinationSafe(
+	git: GitOps,
+	destinationBranch: string,
+	reservedWorktreePath: string,
+): Promise<void> {
 	await assertRemoteDestinationExists(git, destinationBranch)
 	await assertLocalDestinationNotAhead(git, destinationBranch)
 	await assertLocalDestinationNotCheckedOut(git, destinationBranch, reservedWorktreePath)
 }
 
 async function assertRemoteDestinationExists(git: GitOps, destinationBranch: string): Promise<void> {
-	if (!(await git.remoteBranchExists(destinationBranch))) throw new Error(`remote destination branch origin/${destinationBranch} does not exist; aborting before preparing merge worktree`)
+	if (!(await git.remoteBranchExists(destinationBranch)))
+		throw new Error(
+			`remote destination branch origin/${destinationBranch} does not exist; aborting before preparing merge worktree`,
+		)
 	await git.fetch(destinationBranch)
 	await git.resolveRef(remoteRef(destinationBranch))
 }
@@ -103,17 +112,36 @@ async function assertLocalDestinationNotAhead(git: GitOps, destinationBranch: st
 	const remote = remoteRef(destinationBranch)
 	const ahead = await git.commitsAhead(destinationBranch, remote)
 	const behind = await git.commitsAhead(remote, destinationBranch)
-	if (ahead > 0 && behind > 0) throw new Error(`local destination branch '${destinationBranch}' has diverged from origin/${destinationBranch}; resolve it before host-owned merge`)
-	if (ahead > 0) throw new Error(`local destination branch '${destinationBranch}' is ${ahead} commit(s) ahead of origin/${destinationBranch}; push or reset it before host-owned merge`)
+	if (ahead > 0 && behind > 0)
+		throw new Error(
+			`local destination branch '${destinationBranch}' has diverged from origin/${destinationBranch}; resolve it before host-owned merge`,
+		)
+	if (ahead > 0)
+		throw new Error(
+			`local destination branch '${destinationBranch}' is ${ahead} commit(s) ahead of origin/${destinationBranch}; push or reset it before host-owned merge`,
+		)
 }
 
-async function assertLocalDestinationNotCheckedOut(git: GitOps, destinationBranch: string, reservedWorktreePath: string): Promise<void> {
+async function assertLocalDestinationNotCheckedOut(
+	git: GitOps,
+	destinationBranch: string,
+	reservedWorktreePath: string,
+): Promise<void> {
 	if (!(await git.localBranchExists(destinationBranch))) return
-	const checkedOut = (await git.worktreeList()).find((w) => w.branch === destinationBranch && w.path !== reservedWorktreePath)
-	if (checkedOut) throw new Error(`local destination branch '${destinationBranch}' is checked out at '${checkedOut.path}'; switch that worktree away before host-owned merge`)
+	const checkedOut = (await git.worktreeList()).find(
+		(w) => w.branch === destinationBranch && w.path !== reservedWorktreePath,
+	)
+	if (checkedOut)
+		throw new Error(
+			`local destination branch '${destinationBranch}' is checked out at '${checkedOut.path}'; switch that worktree away before host-owned merge`,
+		)
 }
 
-async function ensurePreparedMergeWorktree(git: GitOps, worktree: MergeWorktree, log?: (msg: string) => void): Promise<void> {
+async function ensurePreparedMergeWorktree(
+	git: GitOps,
+	worktree: MergeWorktree,
+	log?: (msg: string) => void,
+): Promise<void> {
 	const existing = await findRegisteredWorktree(git, worktree.worktreePath)
 	if (existing) {
 		log?.(`Warning: reusing existing merge worktree at ${worktree.worktreePath}; resetting it before merge.`)
@@ -125,7 +153,10 @@ async function ensurePreparedMergeWorktree(git: GitOps, worktree: MergeWorktree,
 	await git.worktreeAdd(worktree.worktreePath, worktree.destinationRef)
 }
 
-async function findRegisteredWorktree(git: GitOps, worktreePath: string): Promise<Awaited<ReturnType<GitOps['worktreeList']>>[number] | undefined> {
+async function findRegisteredWorktree(
+	git: GitOps,
+	worktreePath: string,
+): Promise<Awaited<ReturnType<GitOps['worktreeList']>>[number] | undefined> {
 	for (const w of await git.worktreeList()) {
 		if (await samePath(w.path, worktreePath)) return w
 	}
@@ -139,7 +170,10 @@ async function samePath(a: string, b: string): Promise<boolean> {
 }
 
 async function assertNoStaleWorktreePath(worktreePath: string): Promise<void> {
-	if (await pathExists(worktreePath)) throw new Error(`merge worktree path '${worktreePath}' already exists but is not a registered git worktree; move it aside before retrying`)
+	if (await pathExists(worktreePath))
+		throw new Error(
+			`merge worktree path '${worktreePath}' already exists but is not a registered git worktree; move it aside before retrying`,
+		)
 }
 
 async function resetMergeWorktree(git: GitOps, worktree: MergeWorktree): Promise<void> {
@@ -189,11 +223,24 @@ if (import.meta.vitest) {
 			const calls: string[] = []
 			const git = noopGitOps({
 				remoteBranchExists: async () => false,
-				fetch: async (branch) => { calls.push(`fetch(${branch})`) },
-				worktreeAdd: async (worktreePath, ref) => { calls.push(`worktreeAdd(${worktreePath},${ref})`) },
+				fetch: async (branch) => {
+					calls.push(`fetch(${branch})`)
+				},
+				worktreeAdd: async (worktreePath, ref) => {
+					calls.push(`worktreeAdd(${worktreePath},${ref})`)
+				},
 			})
 
-			await expect(prepareMergeWorktree({ projectRoot: '/tmp/project', changeId: '42', reservation: MERGE_CHANGE_WORKTREE, destinationBranch: 'main', sourceBranch: 'change-42', git })).rejects.toThrow(/remote destination branch origin\/main does not exist/)
+			await expect(
+				prepareMergeWorktree({
+					projectRoot: '/tmp/project',
+					changeId: '42',
+					reservation: MERGE_CHANGE_WORKTREE,
+					destinationBranch: 'main',
+					sourceBranch: 'change-42',
+					git,
+				}),
+			).rejects.toThrow(/remote destination branch origin\/main does not exist/)
 			expect(calls.find((call) => call.startsWith('worktreeAdd'))).toBeUndefined()
 			expect(calls.find((call) => call.startsWith('fetch'))).toBeUndefined()
 		})
@@ -201,21 +248,43 @@ if (import.meta.vitest) {
 		test('local destination ahead of remote is refused before preparing a merge worktree', async () => {
 			const calls: string[] = []
 			const git = remoteDestinationGit({
-				commitsAhead: async (branch) => branch === 'main' ? 2 : 0,
-				worktreeAdd: async () => { calls.push('worktreeAdd') },
+				commitsAhead: async (branch) => (branch === 'main' ? 2 : 0),
+				worktreeAdd: async () => {
+					calls.push('worktreeAdd')
+				},
 			})
 
-			await expect(prepareMergeWorktree({ projectRoot: '/tmp/project', changeId: '42', reservation: MERGE_CHANGE_WORKTREE, destinationBranch: 'main', sourceBranch: 'change-42', git })).rejects.toThrow(/ahead of origin\/main/)
+			await expect(
+				prepareMergeWorktree({
+					projectRoot: '/tmp/project',
+					changeId: '42',
+					reservation: MERGE_CHANGE_WORKTREE,
+					destinationBranch: 'main',
+					sourceBranch: 'change-42',
+					git,
+				}),
+			).rejects.toThrow(/ahead of origin\/main/)
 			expect(calls).toEqual([])
 		})
 
 		test('local destination diverged from remote is refused before preparing a merge worktree', async () => {
 			const git = remoteDestinationGit({
 				commitsAhead: async () => 1,
-				worktreeAdd: async () => { throw new Error('should not prepare') },
+				worktreeAdd: async () => {
+					throw new Error('should not prepare')
+				},
 			})
 
-			await expect(prepareMergeWorktree({ projectRoot: '/tmp/project', changeId: '42', reservation: MERGE_CHANGE_WORKTREE, destinationBranch: 'main', sourceBranch: 'change-42', git })).rejects.toThrow(/diverged from origin\/main/)
+			await expect(
+				prepareMergeWorktree({
+					projectRoot: '/tmp/project',
+					changeId: '42',
+					reservation: MERGE_CHANGE_WORKTREE,
+					destinationBranch: 'main',
+					sourceBranch: 'change-42',
+					git,
+				}),
+			).rejects.toThrow(/diverged from origin\/main/)
 		})
 
 		test('conflict preflight fails before preparing a merge worktree without confirmation', async () => {
@@ -223,11 +292,26 @@ if (import.meta.vitest) {
 			const git = noopGitOps({
 				remoteBranchExists: async () => true,
 				localBranchExists: async () => false,
-				mergeConflictPreflight: async () => ({ ok: false, files: ['README.md'], messages: 'CONFLICT (content): README.md' }),
-				worktreeAdd: async () => { calls.push('worktreeAdd') },
+				mergeConflictPreflight: async () => ({
+					ok: false,
+					files: ['README.md'],
+					messages: 'CONFLICT (content): README.md',
+				}),
+				worktreeAdd: async () => {
+					calls.push('worktreeAdd')
+				},
 			})
 
-			await expect(prepareMergeWorktree({ projectRoot: '/tmp/project', changeId: '42', reservation: MERGE_CHANGE_WORKTREE, destinationBranch: 'main', sourceBranch: 'change-42', git })).rejects.toThrow(/README\.md/)
+			await expect(
+				prepareMergeWorktree({
+					projectRoot: '/tmp/project',
+					changeId: '42',
+					reservation: MERGE_CHANGE_WORKTREE,
+					destinationBranch: 'main',
+					sourceBranch: 'change-42',
+					git,
+				}),
+			).rejects.toThrow(/README\.md/)
 			expect(calls).toEqual([])
 		})
 	})
@@ -262,7 +346,9 @@ if (import.meta.vitest) {
 				log: (msg) => logs.push(msg),
 			})
 
-			expect(result.worktreePath).toBe(path.join(fixture.work, '.trowel', 'worktrees', 'changes', '42', MERGE_CHANGE_WORKTREE))
+			expect(result.worktreePath).toBe(
+				path.join(fixture.work, '.trowel', 'worktrees', 'changes', '42', MERGE_CHANGE_WORKTREE),
+			)
 			expect(await currentBranch(fixture.work)).toBe('change-42')
 			expect((await findRegisteredWorktree(git, result.worktreePath))?.branch).toBeNull()
 			expect(await readFile(path.join(result.worktreePath, 'feature.txt'), 'utf8')).toBe('feature\n')
@@ -284,8 +370,19 @@ if (import.meta.vitest) {
 			await exec('git', ['-C', fixture.work, 'commit', '-q', '-am', 'main diverges'])
 			await exec('git', ['-C', fixture.work, 'push', '-q', 'origin', 'driver:main'])
 
-			const args = { projectRoot: fixture.work, changeId: '42', reservation: MERGE_CHANGE_WORKTREE, destinationBranch: 'main', git, mergeNoVerify: false, log: (msg: string) => logs.push(msg), confirmMergeConflict: async () => true }
-			await expect(mergeBranchIntoDestinationWithWorktree({ ...args, sourceBranch: 'conflict-source' })).rejects.toThrow(/Merge worktree preserved at/)
+			const args = {
+				projectRoot: fixture.work,
+				changeId: '42',
+				reservation: MERGE_CHANGE_WORKTREE,
+				destinationBranch: 'main',
+				git,
+				mergeNoVerify: false,
+				log: (msg: string) => logs.push(msg),
+				confirmMergeConflict: async () => true,
+			}
+			await expect(
+				mergeBranchIntoDestinationWithWorktree({ ...args, sourceBranch: 'conflict-source' }),
+			).rejects.toThrow(/Merge worktree preserved at/)
 			const worktreePath = path.join(fixture.work, '.trowel', 'worktrees', 'changes', '42', MERGE_CHANGE_WORKTREE)
 			expect(await revParseMaybe(worktreePath, 'MERGE_HEAD')).toMatch(/^[0-9a-f]{40}$/)
 			await writeFile(path.join(worktreePath, 'leftover.txt'), 'remove me\n')
@@ -318,7 +415,13 @@ if (import.meta.vitest) {
 		})
 	})
 
-	async function createBranchCommit(repo: string, branch: string, file: string, content: string, startPoint = 'HEAD'): Promise<void> {
+	async function createBranchCommit(
+		repo: string,
+		branch: string,
+		file: string,
+		content: string,
+		startPoint = 'HEAD',
+	): Promise<void> {
 		await exec('git', ['-C', repo, 'checkout', '-q', '-B', branch, startPoint])
 		await writeFile(path.join(repo, file), content)
 		await exec('git', ['-C', repo, 'add', file])

@@ -71,7 +71,9 @@ export async function listLanes(projectRoot: string): Promise<Lane[]> {
 		if ((error as { code?: string }).code === 'ENOENT') return []
 		throw error
 	})
-	const lanes = await Promise.all(entries.filter((entry) => entry.endsWith('.json')).map((entry) => readLaneFile(projectRoot, entry)))
+	const lanes = await Promise.all(
+		entries.filter((entry) => entry.endsWith('.json')).map((entry) => readLaneFile(projectRoot, entry)),
+	)
 	return lanes.sort((a, b) => b.createdAt.localeCompare(a.createdAt))
 }
 
@@ -85,7 +87,10 @@ async function readLaneFile(projectRoot: string, entry: string): Promise<Lane> {
 
 function parseLaneMetadata(raw: string, metadataPath: string, expectedId: string): Lane {
 	const lane = validateJson<Lane>(lanePipe, raw, `Invalid Lane metadata at ${metadataPath}`)
-	if (lane.id !== expectedId) throw new Error(`Invalid Lane metadata at ${metadataPath}: id '${lane.id}' does not match filename '${expectedId}.json'`)
+	if (lane.id !== expectedId)
+		throw new Error(
+			`Invalid Lane metadata at ${metadataPath}: id '${lane.id}' does not match filename '${expectedId}.json'`,
+		)
 	return lane
 }
 
@@ -116,11 +121,11 @@ type LaneStateRule = () => Promise<LaneState | null> | LaneState | null
 
 function laneStateRules(projectRoot: string, lane: Lane, git: GitOps, worktrees: GitWorktree[]): LaneStateRule[] {
 	return [
-		() => lane.closedAt !== null ? 'closed' : null,
-		() => hasMergeWorktree(projectRoot, lane, worktrees) ? 'conflict' : null,
-		async () => (await git.localBranchExists(lane.branch)) ? null : 'missing-branch',
-		() => hasLaneWorktree(lane, worktrees) ? null : 'missing-worktree',
-		async () => (await git.isWorkingTreeCleanIn(lane.worktreePath)) ? null : 'dirty',
+		() => (lane.closedAt !== null ? 'closed' : null),
+		() => (hasMergeWorktree(projectRoot, lane, worktrees) ? 'conflict' : null),
+		async () => ((await git.localBranchExists(lane.branch)) ? null : 'missing-branch'),
+		() => (hasLaneWorktree(lane, worktrees) ? null : 'missing-worktree'),
+		async () => ((await git.isWorkingTreeCleanIn(lane.worktreePath)) ? null : 'dirty'),
 	]
 }
 
@@ -180,13 +185,24 @@ if (import.meta.vitest) {
 
 		test('allocateNextLaneId scans open and closed metadata so ids are not reused', async () => {
 			await writeLane(root, lane({ id: '1', closedAt: null }))
-			await writeLane(root, lane({ id: '2', closedAt: '2026-01-02T00:00:00.000Z', mergedAt: '2026-01-02T00:00:00.000Z' }))
+			await writeLane(
+				root,
+				lane({ id: '2', closedAt: '2026-01-02T00:00:00.000Z', mergedAt: '2026-01-02T00:00:00.000Z' }),
+			)
 			expect(await allocateNextLaneId(root)).toBe('3')
 		})
 
 		test('listLanes returns newest first by createdAt and includes closed lanes', async () => {
 			await writeLane(root, lane({ id: '1', createdAt: '2026-01-01T00:00:00.000Z' }))
-			await writeLane(root, lane({ id: '2', createdAt: '2026-01-02T00:00:00.000Z', closedAt: '2026-01-03T00:00:00.000Z', mergedAt: '2026-01-03T00:00:00.000Z' }))
+			await writeLane(
+				root,
+				lane({
+					id: '2',
+					createdAt: '2026-01-02T00:00:00.000Z',
+					closedAt: '2026-01-03T00:00:00.000Z',
+					mergedAt: '2026-01-03T00:00:00.000Z',
+				}),
+			)
 			expect((await listLanes(root)).map((l) => l.id)).toEqual(['2', '1'])
 		})
 
@@ -198,7 +214,11 @@ if (import.meta.vitest) {
 
 		test('readLane ignores obsolete baseRef metadata from older Lane records', async () => {
 			await mkdir(path.join(root, '.trowel', 'lanes'), { recursive: true })
-			await writeFile(path.join(root, '.trowel', 'lanes', '1.json'), `${JSON.stringify({ ...lane({ id: '1' }), baseRef: 'HEAD' }, null, 2)}\n`, 'utf8')
+			await writeFile(
+				path.join(root, '.trowel', 'lanes', '1.json'),
+				`${JSON.stringify({ ...lane({ id: '1' }), baseRef: 'HEAD' }, null, 2)}\n`,
+				'utf8',
+			)
 
 			const parsed = await readLane(root, '1')
 
@@ -209,15 +229,33 @@ if (import.meta.vitest) {
 		test('markLaneClosed records closedAt and mergedAt without deleting metadata', async () => {
 			await writeLane(root, lane({ id: '1' }))
 			await markLaneClosed(root, '1', '2026-01-04T00:00:00.000Z')
-			expect(await readLane(root, '1')).toMatchObject({ closedAt: '2026-01-04T00:00:00.000Z', mergedAt: '2026-01-04T00:00:00.000Z' })
+			expect(await readLane(root, '1')).toMatchObject({
+				closedAt: '2026-01-04T00:00:00.000Z',
+				mergedAt: '2026-01-04T00:00:00.000Z',
+			})
 		})
 
 		test('computeLaneState distinguishes closed, dirty, missing branch, and missing worktree', async () => {
 			const open = lane({ id: '1', branch: 'lane-1-x', worktreePath: '/tmp/lane-1' })
-			await expect(computeLaneState(root, { ...open, closedAt: '2026-01-01T00:00:00.000Z' }, noopGitOps())).resolves.toBe('closed')
-			await expect(computeLaneState(root, open, noopGitOps({ localBranchExists: async () => false }))).resolves.toBe('missing-branch')
-			await expect(computeLaneState(root, open, noopGitOps({ worktreeList: async () => [] }))).resolves.toBe('missing-worktree')
-			await expect(computeLaneState(root, open, noopGitOps({ worktreeList: async () => [{ path: '/tmp/lane-1', branch: 'lane-1-x', head: '1' }], isWorkingTreeCleanIn: async () => false }))).resolves.toBe('dirty')
+			await expect(
+				computeLaneState(root, { ...open, closedAt: '2026-01-01T00:00:00.000Z' }, noopGitOps()),
+			).resolves.toBe('closed')
+			await expect(
+				computeLaneState(root, open, noopGitOps({ localBranchExists: async () => false })),
+			).resolves.toBe('missing-branch')
+			await expect(computeLaneState(root, open, noopGitOps({ worktreeList: async () => [] }))).resolves.toBe(
+				'missing-worktree',
+			)
+			await expect(
+				computeLaneState(
+					root,
+					open,
+					noopGitOps({
+						worktreeList: async () => [{ path: '/tmp/lane-1', branch: 'lane-1-x', head: '1' }],
+						isWorkingTreeCleanIn: async () => false,
+					}),
+				),
+			).resolves.toBe('dirty')
 		})
 	})
 }

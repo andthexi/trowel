@@ -28,12 +28,13 @@ _Avoid_: Backend, provider, adapter, driver.
 
 **Flag**:
 A user-configurable behavior toggle. Current flags:
+
 - **`ship.pr`**: ships a Change through a Close-out PR from the Change branch to the Target branch when true, or through a host merge when false; default true.
 - **`ship.mergeabilityPollSeconds`**: bounds how long Ship waits for GitHub to compute unknown PR mergeability before deciding whether to offer a merge prompt; default 30, max 600, and 0 disables polling.
 - **`work.audit`**: runs Auditing after implementation and before Slice integration or making a Slice PR ready.
 - **`work.perSliceBranches`**: each Slice gets its own stored **Slice branch** (`change-<changeId>/slice-<sliceId>-<slug>` for new Slices). When false, each Slice stores the parent **Change branch** as its **Slice branch** and concurrency is one.
 - **`work.loopPollSeconds`**: the integer sleep interval used by **Polling work mode** between no-actionable-work refetches; default 30, min 1, max 3600.
-_Avoid_: Option, setting, usePrs, review.
+  _Avoid_: Option, setting, usePrs, review.
 
 **Slice**:
 One vertical cut of a **Change** — a discrete piece of work that can be implemented and reviewed independently. Slice ids are globally unique within a project: file storage draws them from the same integer pool as **Change ids**, and issue storage uses GitHub issue numbers. A Slice lifecycle state is computed from raw `closedAt`, readiness, blocker, and review-surface signals.

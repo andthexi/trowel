@@ -7,155 +7,267 @@ export const partialConfigPipe = v.object({
 	// File-only annotation. Editors use it to fetch a JSON Schema for
 	// autocomplete; runtime code never reads it. `trowel init` writes it
 	// pointing at ~/.trowel/schema.json.
-	$schema: v.optional(v.meta(v.string(), {
-		description: 'Path to the generated JSON Schema file used by editors for Trowel config completion.',
-		examples: ['./schema.json'],
-	})),
-	storage: v.optional(v.meta(v.in(Object.keys(storageFactories)), {
-		description: 'Storage strategy for Change and Slice records.',
-		default: 'file',
-		examples: ['file', 'issue'],
-	})),
+	$schema: v.optional(
+		v.meta(v.string(), {
+			description: 'Path to the generated JSON Schema file used by editors for Trowel config completion.',
+			examples: ['./schema.json'],
+		}),
+	),
+	storage: v.optional(
+		v.meta(v.in(Object.keys(storageFactories)), {
+			description: 'Storage strategy for Change and Slice records.',
+			default: 'file',
+			examples: ['file', 'issue'],
+		}),
+	),
 	docs: v.optional(
-		v.meta(v.object({
-			changesDir: v.optional(v.meta(v.string(), {
-				description: 'Project-relative directory where file Storage writes Change and Slice artifacts.',
-				default: 'docs/changes',
-				examples: ['docs/changes'],
-			})),
-		}), { description: 'Documentation and file Storage paths.' }),
+		v.meta(
+			v.object({
+				changesDir: v.optional(
+					v.meta(v.string(), {
+						description: 'Project-relative directory where file Storage writes Change and Slice artifacts.',
+						default: 'docs/changes',
+						examples: ['docs/changes'],
+					}),
+				),
+			}),
+			{ description: 'Documentation and file Storage paths.' },
+		),
 	),
 	harness: v.optional(
-		v.meta(v.object({
-			type: v.optional(v.meta(v.in(Object.keys(harnessFactories)), {
-				description: 'Harness used to run Turns and interactive Lane sessions.',
-				default: harnessFactories.claude.name,
-				examples: Object.keys(harnessFactories),
-			})),
-			claude: v.optional(v.meta(v.object({
-				model: v.optional(v.meta(v.nullable(v.string()), {
-					description: 'Claude model override; null uses Claude’s configured model.',
-					default: null,
-					examples: ['claude-opus-4-6'],
-				})),
-			}), { description: 'Claude harness options.' })),
-			codex: v.optional(v.meta(v.object({
-				model: v.optional(v.meta(v.nullable(v.string()), {
-					description: 'Codex model override; null uses Codex’s configured model.',
-					default: null,
-					examples: ['gpt-5.1-codex'],
-				})),
-			}), { description: 'Codex harness options.' })),
-			pi: v.optional(v.meta(v.object({
-				model: v.optional(v.meta(v.nullable(v.string()), {
-					description: 'Pi model override; null uses Pi’s configured model.',
-					default: null,
-					examples: ['anthropic/claude-sonnet-4-5'],
-				})),
-			}), { description: 'Pi harness options.' })),
-			hermes: v.optional(v.meta(v.object({
-				model: v.optional(v.meta(v.nullable(v.string()), {
-					description: 'Hermes model override; null uses its active profile’s configured model.',
-					default: null,
-					examples: ['provider/model'],
-				})),
-				profile: v.optional(v.meta(v.nullable(v.string().pipe(v.custom((value) => value.trim().length > 0, 'must contain non-whitespace characters'))), {
-					description: 'Named Hermes profile; null uses the active profile.',
-					default: null,
-					examples: ['work', null],
-				})),
-			}), { description: 'Hermes harness options.' })),
-		}), { description: 'Harness selection and independent per-harness options.' }),
+		v.meta(
+			v.object({
+				type: v.optional(
+					v.meta(v.in(Object.keys(harnessFactories)), {
+						description: 'Harness used to run Turns and interactive Lane sessions.',
+						default: harnessFactories.claude.name,
+						examples: Object.keys(harnessFactories),
+					}),
+				),
+				claude: v.optional(
+					v.meta(
+						v.object({
+							model: v.optional(
+								v.meta(v.nullable(v.string()), {
+									description: 'Claude model override; null uses Claude’s configured model.',
+									default: null,
+									examples: ['claude-opus-4-6'],
+								}),
+							),
+						}),
+						{ description: 'Claude harness options.' },
+					),
+				),
+				codex: v.optional(
+					v.meta(
+						v.object({
+							model: v.optional(
+								v.meta(v.nullable(v.string()), {
+									description: 'Codex model override; null uses Codex’s configured model.',
+									default: null,
+									examples: ['gpt-5.1-codex'],
+								}),
+							),
+						}),
+						{ description: 'Codex harness options.' },
+					),
+				),
+				pi: v.optional(
+					v.meta(
+						v.object({
+							model: v.optional(
+								v.meta(v.nullable(v.string()), {
+									description: 'Pi model override; null uses Pi’s configured model.',
+									default: null,
+									examples: ['anthropic/claude-sonnet-4-5'],
+								}),
+							),
+						}),
+						{ description: 'Pi harness options.' },
+					),
+				),
+				hermes: v.optional(
+					v.meta(
+						v.object({
+							model: v.optional(
+								v.meta(v.nullable(v.string()), {
+									description:
+										'Hermes model override; null uses its active profile’s configured model.',
+									default: null,
+									examples: ['provider/model'],
+								}),
+							),
+							profile: v.optional(
+								v.meta(
+									v.nullable(
+										v
+											.string()
+											.pipe(
+												v.custom(
+													(value) => value.trim().length > 0,
+													'must contain non-whitespace characters',
+												),
+											),
+									),
+									{
+										description: 'Named Hermes profile; null uses the active profile.',
+										default: null,
+										examples: ['work', null],
+									},
+								),
+							),
+						}),
+						{ description: 'Hermes harness options.' },
+					),
+				),
+			}),
+			{ description: 'Harness selection and independent per-harness options.' },
+		),
 	),
 	labels: v.optional(
-		v.meta(v.object({
-			readyForAgent: v.optional(v.meta(v.string(), {
-				description: 'Label used by issue Storage to identify Slices ready for agent work.',
-				default: 'ready-for-agent',
-				examples: ['ready-for-agent'],
-			})),
-			needsRevision: v.optional(v.meta(v.string(), {
-				description: 'Label used on Slice PRs and Close-out PRs to mark requested revision work.',
-				default: 'needs-revision',
-				examples: ['needs-revision'],
-			})),
-			change: v.optional(v.meta(v.string(), {
-				description: 'Label used by issue Storage to identify Change issues.',
-				default: 'change',
-				examples: ['change'],
-			})),
-		}), { description: 'Labels Trowel uses when issue Storage and PR review surfaces are backed by GitHub.' }),
+		v.meta(
+			v.object({
+				readyForAgent: v.optional(
+					v.meta(v.string(), {
+						description: 'Label used by issue Storage to identify Slices ready for agent work.',
+						default: 'ready-for-agent',
+						examples: ['ready-for-agent'],
+					}),
+				),
+				needsRevision: v.optional(
+					v.meta(v.string(), {
+						description: 'Label used on Slice PRs and Close-out PRs to mark requested revision work.',
+						default: 'needs-revision',
+						examples: ['needs-revision'],
+					}),
+				),
+				change: v.optional(
+					v.meta(v.string(), {
+						description: 'Label used by issue Storage to identify Change issues.',
+						default: 'change',
+						examples: ['change'],
+					}),
+				),
+			}),
+			{ description: 'Labels Trowel uses when issue Storage and PR review surfaces are backed by GitHub.' },
+		),
 	),
 	abort: v.optional(
-		v.meta(v.object({
-			comment: v.optional(v.meta(v.nullable(v.string()), {
-				description: 'Comment written when Abort closes GitHub issues or PRs; null closes silently.',
-				default: 'Closed via trowel',
-				examples: ['Closed via trowel', null],
-			})),
-			deleteBranch: v.optional(v.meta(v.in(['always', 'never', 'prompt'] as const), {
-				description: 'Local branch deletion policy for Abort Cleanup.',
-				default: 'prompt',
-			})),
-		}), { description: 'Abort behavior for abandoning a Change and running Cleanup.' }),
+		v.meta(
+			v.object({
+				comment: v.optional(
+					v.meta(v.nullable(v.string()), {
+						description: 'Comment written when Abort closes GitHub issues or PRs; null closes silently.',
+						default: 'Closed via trowel',
+						examples: ['Closed via trowel', null],
+					}),
+				),
+				deleteBranch: v.optional(
+					v.meta(v.in(['always', 'never', 'prompt'] as const), {
+						description: 'Local branch deletion policy for Abort Cleanup.',
+						default: 'prompt',
+					}),
+				),
+			}),
+			{ description: 'Abort behavior for abandoning a Change and running Cleanup.' },
+		),
 	),
 	ship: v.optional(
-		v.meta(v.object({
-			pr: v.optional(v.meta(v.boolean(), {
-				description: 'Ship a Change through a Close-out PR when true; host-merge the Change branch into the Target branch when false.',
-				default: true,
-			})),
-			mergeMethod: v.optional(v.meta(v.in(['merge', 'squash', 'rebase'] as const), {
-				description: 'GitHub merge method used when Ship merges Slice PRs or Close-out PRs.',
-				default: 'merge',
-			})),
-			deleteBranch: v.optional(v.meta(v.in(['always', 'never', 'prompt'] as const), {
-				description: 'Local branch deletion policy for Ship Cleanup after successful shipping.',
-				default: 'prompt',
-			})),
-			mergeabilityPollSeconds: v.optional(v.meta(v.number().pipe(v.int()).pipe(v.gte(0)).pipe(v.lte(600)), {
-				description: 'Seconds Ship waits for GitHub PR mergeability to become known; 0 disables polling.',
-				default: 30,
-			})),
-		}), { description: 'Ship and Close-out behavior for completing a Change.' }),
+		v.meta(
+			v.object({
+				pr: v.optional(
+					v.meta(v.boolean(), {
+						description:
+							'Ship a Change through a Close-out PR when true; host-merge the Change branch into the Target branch when false.',
+						default: true,
+					}),
+				),
+				mergeMethod: v.optional(
+					v.meta(v.in(['merge', 'squash', 'rebase'] as const), {
+						description: 'GitHub merge method used when Ship merges Slice PRs or Close-out PRs.',
+						default: 'merge',
+					}),
+				),
+				deleteBranch: v.optional(
+					v.meta(v.in(['always', 'never', 'prompt'] as const), {
+						description: 'Local branch deletion policy for Ship Cleanup after successful shipping.',
+						default: 'prompt',
+					}),
+				),
+				mergeabilityPollSeconds: v.optional(
+					v.meta(v.number().pipe(v.int()).pipe(v.gte(0)).pipe(v.lte(600)), {
+						description:
+							'Seconds Ship waits for GitHub PR mergeability to become known; 0 disables polling.',
+						default: 30,
+					}),
+				),
+			}),
+			{ description: 'Ship and Close-out behavior for completing a Change.' },
+		),
 	),
 	turn: v.optional(
-		v.meta(v.object({
-			copyToWorktree: v.optional(v.meta(v.array(v.string()), {
-				description: 'Project-relative files or directories copied into every Turn Worktree before the agent runs.',
-				default: [],
-				examples: [['.env.example']],
-			})),
-			maxConcurrent: v.optional(v.meta(v.nullable(v.number()), {
-				description: 'Maximum concurrent Slice Turns within one Change; null removes the numeric cap while branch safety still applies.',
-				default: 3,
-			})),
-		}), { description: 'Execution settings for agent Turns.' }),
+		v.meta(
+			v.object({
+				copyToWorktree: v.optional(
+					v.meta(v.array(v.string()), {
+						description:
+							'Project-relative files or directories copied into every Turn Worktree before the agent runs.',
+						default: [],
+						examples: [['.env.example']],
+					}),
+				),
+				maxConcurrent: v.optional(
+					v.meta(v.nullable(v.number()), {
+						description:
+							'Maximum concurrent Slice Turns within one Change; null removes the numeric cap while branch safety still applies.',
+						default: 3,
+					}),
+				),
+			}),
+			{ description: 'Execution settings for agent Turns.' },
+		),
 	),
 	work: v.optional(
-		v.meta(v.object({
-			audit: v.optional(v.meta(v.boolean(), {
-				description: 'Run Auditing after implementation and before Slice integration or Slice PR readiness.',
-				default: false,
-			})),
-			perSliceBranches: v.optional(v.meta(v.boolean(), {
-				description: 'Create a dedicated Slice branch for each Slice when true; use the Change branch directly when false.',
-				default: true,
-			})),
-			worktreeCleanupAge: v.optional(v.meta(v.string(), {
-				description: 'Minimum age for orphaned trowel Worktrees before doctor can sweep them.',
-				default: '24h',
-				examples: ['24h', '7d'],
-			})),
-			mergeNoVerify: v.optional(v.meta(v.boolean(), {
-				description: 'Bypass git hooks for host-owned local merges performed by Work or merge-mode Ship.',
-				default: false,
-			})),
-			loopPollSeconds: v.optional(v.meta(v.number().pipe(v.int()).pipe(v.gte(1)).pipe(v.lte(3600)), {
-				description: 'Seconds Polling work mode sleeps between no-actionable-work refetches for scoped Change work and Project work.',
-				default: 30,
-			})),
-		}), { description: 'AFK loop behavior for scoped Change work and Project work.' }),
+		v.meta(
+			v.object({
+				audit: v.optional(
+					v.meta(v.boolean(), {
+						description:
+							'Run Auditing after implementation and before Slice integration or Slice PR readiness.',
+						default: false,
+					}),
+				),
+				perSliceBranches: v.optional(
+					v.meta(v.boolean(), {
+						description:
+							'Create a dedicated Slice branch for each Slice when true; use the Change branch directly when false.',
+						default: true,
+					}),
+				),
+				worktreeCleanupAge: v.optional(
+					v.meta(v.string(), {
+						description: 'Minimum age for orphaned trowel Worktrees before doctor can sweep them.',
+						default: '24h',
+						examples: ['24h', '7d'],
+					}),
+				),
+				mergeNoVerify: v.optional(
+					v.meta(v.boolean(), {
+						description:
+							'Bypass git hooks for host-owned local merges performed by Work or merge-mode Ship.',
+						default: false,
+					}),
+				),
+				loopPollSeconds: v.optional(
+					v.meta(v.number().pipe(v.int()).pipe(v.gte(1)).pipe(v.lte(3600)), {
+						description:
+							'Seconds Polling work mode sleeps between no-actionable-work refetches for scoped Change work and Project work.',
+						default: 30,
+					}),
+				),
+			}),
+			{ description: 'AFK loop behavior for scoped Change work and Project work.' },
+		),
 	),
 })
 
@@ -196,7 +308,8 @@ export function assertSupportedHarnessConfigKeys(value: unknown): void {
 		const block = harness[name]
 		if (!isRecord(block)) continue
 		for (const key of Object.keys(block)) {
-			if (!(harnessOptionKeys[name] as readonly string[]).includes(key)) throw new Error(`unknown harness.${name} config key "${key}"`)
+			if (!(harnessOptionKeys[name] as readonly string[]).includes(key))
+				throw new Error(`unknown harness.${name} config key "${key}"`)
 		}
 	}
 }
@@ -267,7 +380,9 @@ type SchemaNode = {
 	properties?: Record<string, SchemaNode>
 }
 
-export function configReferenceEntries(schema: Record<string, unknown> = emitConfigJsonSchema()): ConfigReferenceEntry[] {
+export function configReferenceEntries(
+	schema: Record<string, unknown> = emitConfigJsonSchema(),
+): ConfigReferenceEntry[] {
 	return collectConfigReferenceEntries(schema as SchemaNode)
 }
 
@@ -354,8 +469,12 @@ if (import.meta.vitest) {
 
 		test('accepts sparse per-harness model settings and a nullable Hermes profile', () => {
 			expect(v.validate(partialConfigPipe, { harness: { claude: { model: 'custom-model' } } }).valid).toBe(true)
-			expect(v.validate(partialConfigPipe, { harness: { hermes: { model: null, profile: null } } }).valid).toBe(true)
-			expect(v.validate(partialConfigPipe, { harness: { type: 'hermes', pi: { model: 'pi-model' } } }).valid).toBe(true)
+			expect(v.validate(partialConfigPipe, { harness: { hermes: { model: null, profile: null } } }).valid).toBe(
+				true,
+			)
+			expect(
+				v.validate(partialConfigPipe, { harness: { type: 'hermes', pi: { model: 'pi-model' } } }).valid,
+			).toBe(true)
 		})
 
 		test('rejects blank Hermes profiles', () => {
@@ -365,9 +484,15 @@ if (import.meta.vitest) {
 
 		test('asserts removed agent and unknown harness-specific keys before object stripping', () => {
 			expect(() => assertSupportedHarnessConfigKeys({ agent: {} })).toThrow(/agent.*not a supported/)
-			expect(() => assertSupportedHarnessConfigKeys({ harness: { extra: {} } })).toThrow(/unknown harness config key/)
-			expect(() => assertSupportedHarnessConfigKeys({ harness: { pi: { profile: 'work' } } })).toThrow(/unknown harness.pi config key/)
-			expect(() => assertSupportedHarnessConfigKeys({ harness: { hermes: { extra: true } } })).toThrow(/unknown harness.hermes config key/)
+			expect(() => assertSupportedHarnessConfigKeys({ harness: { extra: {} } })).toThrow(
+				/unknown harness config key/,
+			)
+			expect(() => assertSupportedHarnessConfigKeys({ harness: { pi: { profile: 'work' } } })).toThrow(
+				/unknown harness.pi config key/,
+			)
+			expect(() => assertSupportedHarnessConfigKeys({ harness: { hermes: { extra: true } } })).toThrow(
+				/unknown harness.hermes config key/,
+			)
 		})
 
 		test('accepts labels.change as a string', () => {
@@ -386,7 +511,11 @@ if (import.meta.vitest) {
 		})
 
 		test('accepts ship config values', () => {
-			expect(v.validate(partialConfigPipe, { ship: { pr: false, mergeMethod: 'squash', deleteBranch: 'always', mergeabilityPollSeconds: 30 } }).valid).toBe(true)
+			expect(
+				v.validate(partialConfigPipe, {
+					ship: { pr: false, mergeMethod: 'squash', deleteBranch: 'always', mergeabilityPollSeconds: 30 },
+				}).valid,
+			).toBe(true)
 		})
 
 		test('rejects invalid ship config values', () => {
@@ -458,7 +587,17 @@ if (import.meta.vitest) {
 		test('emits properties for every top-level config key', () => {
 			const schema = emitConfigJsonSchema() as { properties: Record<string, unknown> }
 			expect(Object.keys(schema.properties)).toEqual(
-				expect.arrayContaining(['$schema', 'storage', 'docs', 'harness', 'labels', 'abort', 'ship', 'turn', 'work']),
+				expect.arrayContaining([
+					'$schema',
+					'storage',
+					'docs',
+					'harness',
+					'labels',
+					'abort',
+					'ship',
+					'turn',
+					'work',
+				]),
 			)
 		})
 
@@ -470,7 +609,12 @@ if (import.meta.vitest) {
 		test('harness schema exposes selected type and Hermes options', () => {
 			const schema = emitConfigJsonSchema() as {
 				properties: {
-					harness: { properties: { type: { enum: string[] }; hermes: { properties: { model: { default: unknown }; profile: { default: unknown } } } } }
+					harness: {
+						properties: {
+							type: { enum: string[] }
+							hermes: { properties: { model: { default: unknown }; profile: { default: unknown } } }
+						}
+					}
 				}
 			}
 			expect(schema.properties.harness.properties.type.enum).toEqual(['claude', 'codex', 'pi', 'hermes'])
@@ -502,7 +646,11 @@ if (import.meta.vitest) {
 			expect(schema.properties.ship.properties.pr.type).toBe('boolean')
 			expect(schema.properties.ship.properties.mergeMethod.enum).toEqual(['merge', 'squash', 'rebase'])
 			expect(schema.properties.ship.properties.deleteBranch.enum).toEqual(['always', 'never', 'prompt'])
-			expect(schema.properties.ship.properties.mergeabilityPollSeconds).toMatchObject({ type: 'integer', minimum: 0, maximum: 600 })
+			expect(schema.properties.ship.properties.mergeabilityPollSeconds).toMatchObject({
+				type: 'integer',
+				minimum: 0,
+				maximum: 600,
+			})
 		})
 
 		test('turn.maxConcurrent accepts number or null', () => {
@@ -515,9 +663,15 @@ if (import.meta.vitest) {
 
 		test('work.loopPollSeconds emits integer bounds', () => {
 			const schema = emitConfigJsonSchema() as {
-				properties: { work: { properties: { loopPollSeconds: { type: string; minimum: number; maximum: number } } } }
+				properties: {
+					work: { properties: { loopPollSeconds: { type: string; minimum: number; maximum: number } } }
+				}
 			}
-			expect(schema.properties.work.properties.loopPollSeconds).toMatchObject({ type: 'integer', minimum: 1, maximum: 3600 })
+			expect(schema.properties.work.properties.loopPollSeconds).toMatchObject({
+				type: 'integer',
+				minimum: 1,
+				maximum: 3600,
+			})
 		})
 
 		test('emits descriptions for every config property', () => {
@@ -555,9 +709,23 @@ if (import.meta.vitest) {
 	describe('configReferenceEntries', () => {
 		test('lists config paths with descriptions, defaults, and examples from schema metadata', () => {
 			const entries = configReferenceEntries()
-			expect(entries).toContainEqual(expect.objectContaining({ path: 'ship.pr', default: true, description: expect.stringMatching(/Close-out PR/) }))
-			expect(entries).toContainEqual(expect.objectContaining({ path: 'work.loopPollSeconds', default: 30, description: expect.stringMatching(/Polling work mode/) }))
-			expect(entries).toContainEqual(expect.objectContaining({ path: 'work.worktreeCleanupAge', default: '24h', examples: ['24h', '7d'] }))
+			expect(entries).toContainEqual(
+				expect.objectContaining({
+					path: 'ship.pr',
+					default: true,
+					description: expect.stringMatching(/Close-out PR/),
+				}),
+			)
+			expect(entries).toContainEqual(
+				expect.objectContaining({
+					path: 'work.loopPollSeconds',
+					default: 30,
+					description: expect.stringMatching(/Polling work mode/),
+				}),
+			)
+			expect(entries).toContainEqual(
+				expect.objectContaining({ path: 'work.worktreeCleanupAge', default: '24h', examples: ['24h', '7d'] }),
+			)
 			expect(entries).toContainEqual(expect.objectContaining({ path: 'harness.type', default: 'claude' }))
 			expect(entries).toContainEqual(expect.objectContaining({ path: 'harness.hermes.profile', default: null }))
 			expect(entries.some((entry) => entry.path.startsWith('agent.'))).toBe(false)

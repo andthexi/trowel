@@ -82,7 +82,11 @@ export async function buildGrillCommandRuntime(
 	}
 }
 
-async function changeStartPreflight(args: { git: GitOps; harness: ConfiguredHarness; commandName: string }): Promise<void> {
+async function changeStartPreflight(args: {
+	git: GitOps
+	harness: ConfiguredHarness
+	commandName: string
+}): Promise<void> {
 	const failures = await changeStartPreflightFailures(args)
 	if (failures.length > 0) throw new Error(`preflight failed:\n${failures.map((f) => `  · ${f}`).join('\n')}`)
 }
@@ -92,9 +96,11 @@ async function changeStartPreflightFailures(args: {
 	harness: ConfiguredHarness
 	commandName: string
 }): Promise<string[]> {
-	return [await dirtyTreeFailure(args.git), await harnessFailure(args.harness, args.commandName), await ghAuthFailure()].filter(
-		(f): f is string => f !== null,
-	)
+	return [
+		await dirtyTreeFailure(args.git),
+		await harnessFailure(args.harness, args.commandName),
+		await ghAuthFailure(),
+	].filter((f): f is string => f !== null)
 }
 
 async function dirtyTreeFailure(git: GitOps): Promise<string | null> {

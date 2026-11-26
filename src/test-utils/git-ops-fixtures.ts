@@ -9,7 +9,10 @@ const zeroAsync = async (): Promise<number> => 0
 const fakeCommitDate = async (): Promise<string> => '2026-01-01T00:00:00.000Z'
 const emptyWorktreeList = async (): Promise<Awaited<ReturnType<GitOps['worktreeList']>>> => []
 const emptyBranchList = async (): Promise<string[]> => []
-const installedGit = async (): Promise<Awaited<ReturnType<GitOps['detectVersion']>>> => ({ installed: true, version: '0.0.0' })
+const installedGit = async (): Promise<Awaited<ReturnType<GitOps['detectVersion']>>> => ({
+	installed: true,
+	version: '0.0.0',
+})
 const emptyStatus = async (): Promise<string> => ''
 const cleanMergePreflight = async (): Promise<Awaited<ReturnType<GitOps['mergeConflictPreflight']>>> => ({ ok: true })
 

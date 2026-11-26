@@ -2,7 +2,13 @@ import { unlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 
 import { detectCliVersion, spawnHarness, spawnPrintCommand } from './process.ts'
-import type { HarnessAdapter, HarnessSpawnHandle, HarnessSpawnInteractiveArgs, HarnessSpawnPrintArgs, HarnessVersionInfo } from './types.ts'
+import type {
+	HarnessAdapter,
+	HarnessSpawnHandle,
+	HarnessSpawnInteractiveArgs,
+	HarnessSpawnPrintArgs,
+	HarnessVersionInfo,
+} from './types.ts'
 
 function codexInteractiveArgs(args: HarnessSpawnInteractiveArgs): string[] {
 	const out = [...modelArgs(args.model), '--cd', args.cwd]
@@ -25,7 +31,15 @@ export const codexHarness: HarnessAdapter = {
 		// against `codex exec --help` if upgrading.
 		return spawnPrintCommand(
 			'codex',
-			['exec', '--json', ...modelArgs(args.model), '--dangerously-bypass-approvals-and-sandbox', '--cd', args.cwd, '-'],
+			[
+				'exec',
+				'--json',
+				...modelArgs(args.model),
+				'--dangerously-bypass-approvals-and-sandbox',
+				'--cd',
+				args.cwd,
+				'-',
+			],
 			{
 				cwd: args.cwd,
 				prompt: args.prompt,
@@ -70,19 +84,12 @@ if (import.meta.vitest) {
 			expect(codexHarness.name).toBe('codex')
 		})
 		test('interactive args include an initial prompt when present', () => {
-			expect(codexInteractiveArgs({ model: 'm', systemPrompt: 's', cwd: '/tmp/x', initialPrompt: 'do thing' })).toEqual([
-				'--model',
-				'm',
-				'--cd',
-				'/tmp/x',
-				'do thing',
-			])
+			expect(
+				codexInteractiveArgs({ model: 'm', systemPrompt: 's', cwd: '/tmp/x', initialPrompt: 'do thing' }),
+			).toEqual(['--model', 'm', '--cd', '/tmp/x', 'do thing'])
 		})
 		test('interactive args omit the model flag when model is null', () => {
-			expect(codexInteractiveArgs({ model: null, systemPrompt: 's', cwd: '/tmp/x' })).toEqual([
-				'--cd',
-				'/tmp/x',
-			])
+			expect(codexInteractiveArgs({ model: null, systemPrompt: 's', cwd: '/tmp/x' })).toEqual(['--cd', '/tmp/x'])
 		})
 	})
 }

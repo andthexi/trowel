@@ -47,9 +47,9 @@ Good implementation-detail rows include material choices about:
 Present the implementation-detail decision table in chat:
 
 ```md
-| # | Area | Decision / question | Recommended answer | Confidence | Rationale | Record in |
-|---|------|---------------------|--------------------|------------|-----------|-----------|
-| 1 | API  | Should old inputs be accepted? | No legacy alias. | High | The concept lock removed aliases. | Lane chunk plan |
+| #   | Area | Decision / question            | Recommended answer | Confidence | Rationale                         | Record in       |
+| --- | ---- | ------------------------------ | ------------------ | ---------- | --------------------------------- | --------------- |
+| 1   | API  | Should old inputs be accepted? | No legacy alias.   | High       | The concept lock removed aliases. | Lane chunk plan |
 ```
 
 Rules for the table:
@@ -108,17 +108,17 @@ Before suggesting `trowel lane close <lane-id>`, the Lane worktree must be clean
 1. Identify the Lane id and Target branch from the owning project's `.trowel/lanes/<lane-id>.json`. Derive the owning project and Lane id from the current worktree path (`.trowel/worktrees/lanes/<lane-id>`). Do not guess the Target branch.
 2. Run a non-mutating merge preflight from this Lane worktree:
 
-   `git merge-tree --write-tree --messages --name-only <targetBranch> HEAD`
+    `git merge-tree --write-tree --messages --name-only <targetBranch> HEAD`
 
 3. If preflight reports no conflicts, tell the user to close the lane from outside this worktree:
 
-   `trowel lane close <lane-id>`
+    `trowel lane close <lane-id>`
 
-   Explain that Lane close will squash the Lane's per-chunk commits into one Target-branch commit and open the normal git commit editor with an editable template.
+    Explain that Lane close will squash the Lane's per-chunk commits into one Target-branch commit and open the normal git commit editor with an editable template.
 
 4. If preflight reports conflicts, do not suggest closing yet. Show the Target branch, the conflicting files, and the relevant conflict output. Then try to resolve the conflicts in this Lane branch before suggesting close:
-   - Merge the Target branch into the Lane branch without auto-committing: `git merge --no-ff --no-commit <targetBranch>`.
-   - Resolve the conflicts in this worktree, preserving both Target branch changes and Lane changes.
-   - Run the relevant tests/format/lint verification again.
-   - Inspect `git status --short`, summarize the conflict-resolution changes, propose a merge-resolution commit message, and ask for explicit approval before committing. Default to no.
-   - After an approved local commit, rerun the merge preflight. Only suggest `trowel lane close <lane-id>` once the worktree is clean and preflight reports no conflicts.
+    - Merge the Target branch into the Lane branch without auto-committing: `git merge --no-ff --no-commit <targetBranch>`.
+    - Resolve the conflicts in this worktree, preserving both Target branch changes and Lane changes.
+    - Run the relevant tests/format/lint verification again.
+    - Inspect `git status --short`, summarize the conflict-resolution changes, propose a merge-resolution commit message, and ask for explicit approval before committing. Default to no.
+    - After an approved local commit, rerun the merge preflight. Only suggest `trowel lane close <lane-id>` once the worktree is clean and preflight reports no conflicts.

@@ -34,7 +34,8 @@ function withPhaseLock<T>(deps: PhaseDeps, fn: () => Promise<T>): Promise<T> {
 }
 
 function sliceBranchFor(slice: Slice): string {
-	if (slice.sliceBranch === null) throw new Error(`Slice '${slice.id}' has no stored Slice branch; run implement preparation first`)
+	if (slice.sliceBranch === null)
+		throw new Error(`Slice '${slice.id}' has no stored Slice branch; run implement preparation first`)
 	return slice.sliceBranch
 }
 
@@ -148,11 +149,21 @@ async function legacyMergeSliceBranch(deps: PhaseDeps, ctx: PhaseCtx, branch: st
 	await deps.git.push(ctx.changeBranch)
 }
 
-export async function landImplement(deps: PhaseDeps, slice: Slice, verdict: TurnOut, ctx: PhaseCtx): Promise<PhaseOutcome> {
+export async function landImplement(
+	deps: PhaseDeps,
+	slice: Slice,
+	verdict: TurnOut,
+	ctx: PhaseCtx,
+): Promise<PhaseOutcome> {
 	return withPhaseLock(deps, () => landImplementLocked(deps, slice, verdict, ctx))
 }
 
-async function landImplementLocked(deps: PhaseDeps, slice: Slice, verdict: TurnOut, ctx: PhaseCtx): Promise<PhaseOutcome> {
+async function landImplementLocked(
+	deps: PhaseDeps,
+	slice: Slice,
+	verdict: TurnOut,
+	ctx: PhaseCtx,
+): Promise<PhaseOutcome> {
 	if (verdict.verdict === 'partial') return 'partial'
 	if (verdict.verdict === 'no-work-needed') return landImplementNoWork(deps, slice, ctx)
 	if (verdict.verdict !== 'ready') return 'partial'
@@ -168,13 +179,19 @@ async function landImplementNoWork(deps: PhaseDeps, slice: Slice, ctx: PhaseCtx)
 	return 'no-work'
 }
 
-async function recoverNoWorkNeededSliceBranch(deps: PhaseDeps, slice: Slice, ctx: PhaseCtx): Promise<PhaseOutcome | null> {
+async function recoverNoWorkNeededSliceBranch(
+	deps: PhaseDeps,
+	slice: Slice,
+	ctx: PhaseCtx,
+): Promise<PhaseOutcome | null> {
 	if (!canRecoverNoWorkNeededSliceBranch(ctx, slice)) return null
 	const branch = sliceBranchFor(slice)
 	const ahead = await deps.git.commitsAhead(branch, ctx.changeBranch)
 	if (ahead <= 0) return null
 	const tag = `[work change-${ctx.changeId} slice-${slice.id}]`
-	deps.log(`${tag} no-work-needed but slice branch has ${ahead} unmerged commit(s) from a prior Turn; treating as ready`)
+	deps.log(
+		`${tag} no-work-needed but slice branch has ${ahead} unmerged commit(s) from a prior Turn; treating as ready`,
+	)
 	await mergeSliceIntoChangeBranch(deps, slice, ctx, branch)
 	return 'done'
 }
@@ -183,7 +200,12 @@ function canRecoverNoWorkNeededSliceBranch(ctx: PhaseCtx, slice: Slice): boolean
 	return !ctx.config.pr && sliceBranchFor(slice) !== ctx.changeBranch
 }
 
-async function landImplementReady(deps: PhaseDeps, slice: Slice, ctx: PhaseCtx, commits: number): Promise<PhaseOutcome> {
+async function landImplementReady(
+	deps: PhaseDeps,
+	slice: Slice,
+	ctx: PhaseCtx,
+	commits: number,
+): Promise<PhaseOutcome> {
 	const branch = sliceBranchFor(slice)
 	const tag = `[work change-${ctx.changeId} slice-${slice.id}]`
 	await pushSliceBranchIfNeeded(deps, branch, commits, tag)
@@ -212,7 +234,12 @@ async function integrateSliceLocked(deps: PhaseDeps, slice: ClassifiedSlice, ctx
 	return 'done'
 }
 
-async function closeDirectStoredSliceBranch(deps: PhaseDeps, slice: ClassifiedSlice, ctx: PhaseCtx, branch: string): Promise<PhaseOutcome> {
+async function closeDirectStoredSliceBranch(
+	deps: PhaseDeps,
+	slice: ClassifiedSlice,
+	ctx: PhaseCtx,
+	branch: string,
+): Promise<PhaseOutcome> {
 	const tag = `[work change-${ctx.changeId} slice-${slice.id}]`
 	await deps.git.push(branch)
 	deps.log(`${tag} pushed ${branch}`)
@@ -221,7 +248,12 @@ async function closeDirectStoredSliceBranch(deps: PhaseDeps, slice: ClassifiedSl
 	return 'done'
 }
 
-async function openReadySlicePr(deps: PhaseDeps, slice: ClassifiedSlice, ctx: PhaseCtx, branch: string): Promise<PhaseOutcome> {
+async function openReadySlicePr(
+	deps: PhaseDeps,
+	slice: ClassifiedSlice,
+	ctx: PhaseCtx,
+	branch: string,
+): Promise<PhaseOutcome> {
 	assertPrHeadCanTargetChangeBranch(slice, ctx, branch)
 	const tag = `[work change-${ctx.changeId} slice-${slice.id}]`
 	if (slice.prState === 'draft') {
@@ -234,7 +266,12 @@ async function openReadySlicePr(deps: PhaseDeps, slice: ClassifiedSlice, ctx: Ph
 		deps.log(`${tag} Slice PR #${prNumber} already awaits review or merge`)
 		return 'done'
 	}
-	const pr = await deps.gh.createPr({ title: slice.title, head: branch, base: ctx.changeBranch, body: `Closes #${slice.id}` })
+	const pr = await deps.gh.createPr({
+		title: slice.title,
+		head: branch,
+		base: ctx.changeBranch,
+		body: `Closes #${slice.id}`,
+	})
 	deps.log(`${tag} opened PR #${pr.number} for ${branch}; awaiting review or merge`)
 	return 'progress'
 }
@@ -275,7 +312,9 @@ export async function shouldRunReviewTurn(deps: PhaseDeps, slice: ClassifiedSlic
 	const prNumber = await deps.gh.findPrNumberByHead(branch)
 	const reviewFeedback = await fetchFreshnessMarkedPrFeedback(deps.gh, deps.git, prNumber, branch)
 	if (reviewFeedback.hasFreshFeedback) return true
-	deps.log(`[work change-${ctx.changeId} slice-${slice.id}] state=needs-revision; no Fresh PR feedback after latest commit; awaiting new review comment`)
+	deps.log(
+		`[work change-${ctx.changeId} slice-${slice.id}] state=needs-revision; no Fresh PR feedback after latest commit; awaiting new review comment`,
+	)
 	return false
 }
 
@@ -299,11 +338,21 @@ export async function prepareReview(deps: PhaseDeps, slice: ClassifiedSlice, _ct
  *   Slice for this run.
  * - `partial` → return `'partial'`, no side effects.
  */
-export async function landReview(deps: PhaseDeps, slice: ClassifiedSlice, verdict: TurnOut, ctx: PhaseCtx): Promise<PhaseOutcome> {
+export async function landReview(
+	deps: PhaseDeps,
+	slice: ClassifiedSlice,
+	verdict: TurnOut,
+	ctx: PhaseCtx,
+): Promise<PhaseOutcome> {
 	return withPhaseLock(deps, async () => landReviewLocked(deps, slice, verdict, ctx))
 }
 
-async function landReviewLocked(deps: PhaseDeps, slice: ClassifiedSlice, verdict: TurnOut, ctx: PhaseCtx): Promise<PhaseOutcome> {
+async function landReviewLocked(
+	deps: PhaseDeps,
+	slice: ClassifiedSlice,
+	verdict: TurnOut,
+	ctx: PhaseCtx,
+): Promise<PhaseOutcome> {
 	const tag = `[work change-${ctx.changeId} slice-${slice.id}]`
 	const branch = sliceBranchFor(slice)
 	if (verdict.verdict === 'partial') return 'partial'
@@ -347,7 +396,12 @@ if (import.meta.vitest) {
 	): {
 		deps: PhaseDeps
 		calls: GitCall[]
-		storageState: { closedAt: string | null; implementedAt: string | null; auditedAt: string | null; sliceBranch: string | null }
+		storageState: {
+			closedAt: string | null
+			implementedAt: string | null
+			auditedAt: string | null
+			sliceBranch: string | null
+		}
 		logs: string[]
 	} {
 		const calls: GitCall[] = []
@@ -431,7 +485,9 @@ if (import.meta.vitest) {
 			supportsMergeConflictPreflight: async () => true,
 			mergeConflictPreflight: async (destinationRef, sourceRef, cwd) => {
 				calls.push({ method: 'mergeConflictPreflight', args: [destinationRef, sourceRef, cwd] })
-				return overrides.mergeConflictPreflight ? overrides.mergeConflictPreflight(destinationRef, sourceRef, cwd) : { ok: true }
+				return overrides.mergeConflictPreflight
+					? overrides.mergeConflictPreflight(destinationRef, sourceRef, cwd)
+					: { ok: true }
 			},
 		}
 		const storage: Storage = {
@@ -545,7 +601,10 @@ if (import.meta.vitest) {
 		test('direct shared-branch Slice execution uses the stored Slice branch even when it equals the Change branch', async () => {
 			const { deps, calls } = makePhaseDeps()
 			const shared = { ...slice, sliceBranch: 'change-branch' }
-			const prep = await prepareImplement(deps, shared, { ...ctx, config: { ...ctx.config, perSliceBranches: false } })
+			const prep = await prepareImplement(deps, shared, {
+				...ctx,
+				config: { ...ctx.config, perSliceBranches: false },
+			})
 			const methods = calls.map((c) => c.method)
 			expect(methods).not.toContain('createRemoteBranch')
 			expect(methods).toContain('fetch')
@@ -555,7 +614,10 @@ if (import.meta.vitest) {
 		test('pr:true allows a stored Slice branch equal to the Change branch; later Auditing/PR integration is skipped', async () => {
 			const { deps } = makePhaseDeps()
 			const shared = { ...slice, sliceBranch: 'change-branch' }
-			const prep = await prepareImplement(deps, shared, { ...ctx, config: { pr: true, audit: false, perSliceBranches: true } })
+			const prep = await prepareImplement(deps, shared, {
+				...ctx,
+				config: { pr: true, audit: false, perSliceBranches: true },
+			})
 			expect(prep.branch).toBe('change-branch')
 		})
 
@@ -566,26 +628,43 @@ if (import.meta.vitest) {
 			expect(prep.branch).toBe('change-pid/slice-42-a-slice')
 			expect(storageState.sliceBranch).toBe('change-pid/slice-42-a-slice')
 			expect(unassigned.sliceBranch).toBe('change-pid/slice-42-a-slice')
-			expect(calls).toContainEqual({ method: 'createRemoteBranch', args: ['change-pid/slice-42-a-slice', 'change-branch'] })
-			expect(calls).toContainEqual({ method: 'updateSliceMetadata', args: ['pid', '42', { sliceBranch: 'change-pid/slice-42-a-slice' }] })
+			expect(calls).toContainEqual({
+				method: 'createRemoteBranch',
+				args: ['change-pid/slice-42-a-slice', 'change-branch'],
+			})
+			expect(calls).toContainEqual({
+				method: 'updateSliceMetadata',
+				args: ['pid', '42', { sliceBranch: 'change-pid/slice-42-a-slice' }],
+			})
 			expect(calls).toContainEqual({ method: 'fetch', args: ['change-pid/slice-42-a-slice'] })
 		})
 
 		test('null Slice branch + perSliceBranches:false stores the Change branch at preparation time', async () => {
 			const { deps, calls, storageState } = makePhaseDeps()
 			const unassigned = { ...slice, sliceBranch: null }
-			const prep = await prepareImplement(deps, unassigned, { ...ctx, config: { pr: false, audit: false, perSliceBranches: false } })
+			const prep = await prepareImplement(deps, unassigned, {
+				...ctx,
+				config: { pr: false, audit: false, perSliceBranches: false },
+			})
 			expect(prep.branch).toBe('change-branch')
 			expect(storageState.sliceBranch).toBe('change-branch')
 			expect(calls.map((c) => c.method)).not.toContain('createRemoteBranch')
-			expect(calls).toContainEqual({ method: 'updateSliceMetadata', args: ['pid', '42', { sliceBranch: 'change-branch' }] })
+			expect(calls).toContainEqual({
+				method: 'updateSliceMetadata',
+				args: ['pid', '42', { sliceBranch: 'change-branch' }],
+			})
 		})
 	})
 
 	describe('landImplement: no-work-needed handling with leftover commits on slice branch', () => {
 		test('no-work-needed + slice branch even with Change branch (commitsAhead: 0) → just clear readyForAgent (today behavior)', async () => {
 			const { deps, calls, storageState } = makePhaseDeps({ commitsAhead: 0 })
-			const outcome = await landImplement(deps, slice, { verdict: 'no-work-needed', notes: 'already done', commits: 0 }, ctx)
+			const outcome = await landImplement(
+				deps,
+				slice,
+				{ verdict: 'no-work-needed', notes: 'already done', commits: 0 },
+				ctx,
+			)
 			expect(outcome).toBe('no-work')
 			expect(storageState.closedAt).toBeNull()
 			const methods = calls.map((c) => c.method)
@@ -595,7 +674,12 @@ if (import.meta.vitest) {
 
 		test('no-work-needed + slice branch ahead of Change branch (commitsAhead > 0) → run merge sequence + close, log the recovery', async () => {
 			const { deps, calls, storageState, logs } = makePhaseDeps({ commitsAhead: 2 })
-			const outcome = await landImplement(deps, slice, { verdict: 'no-work-needed', notes: 'already done', commits: 0 }, ctx)
+			const outcome = await landImplement(
+				deps,
+				slice,
+				{ verdict: 'no-work-needed', notes: 'already done', commits: 0 },
+				ctx,
+			)
 			expect(outcome).toBe('done')
 			const methods = calls.map((c) => c.method)
 			expect(methods).toContain('mergeNoFf')
@@ -671,7 +755,11 @@ if (import.meta.vitest) {
 
 		test('merge conflict preflight stops legacy host merge before checkout', async () => {
 			const { deps, calls } = makePhaseDeps({
-				mergeConflictPreflight: async () => ({ ok: false, files: ['README.md'], messages: 'CONFLICT (content): README.md' }),
+				mergeConflictPreflight: async () => ({
+					ok: false,
+					files: ['README.md'],
+					messages: 'CONFLICT (content): README.md',
+				}),
 			})
 
 			await expect(integrateSlice(deps, slice, ctx)).rejects.toThrow(/README\.md/)
@@ -686,11 +774,21 @@ if (import.meta.vitest) {
 	describe('integrateSlice: Slice PR readiness', () => {
 		test('ship.pr true opens a non-draft Slice PR for a distinct Slice branch', async () => {
 			const { deps, calls, storageState } = makePhaseDeps()
-			const outcome = await integrateSlice(deps, slice, { ...ctx, config: { pr: true, audit: false, perSliceBranches: true } })
+			const outcome = await integrateSlice(deps, slice, {
+				...ctx,
+				config: { pr: true, audit: false, perSliceBranches: true },
+			})
 			expect(outcome).toBe('progress')
 			expect(calls).toContainEqual({
 				method: 'createPr',
-				args: [{ title: 'A slice', head: 'change-pid/slice-42-a-slice', base: 'change-branch', body: 'Closes #42' }],
+				args: [
+					{
+						title: 'A slice',
+						head: 'change-pid/slice-42-a-slice',
+						base: 'change-branch',
+						body: 'Closes #42',
+					},
+				],
 			})
 			expect(calls.filter((c) => c.method === 'createPr')).toHaveLength(1)
 			expect(storageState.closedAt).toBeNull()
@@ -721,10 +819,20 @@ if (import.meta.vitest) {
 
 				const outcome = await integrateSlice(deps, slice, ctx)
 
-				const mergeWorktreePath = path.join(projectRoot, '.trowel', 'worktrees', 'changes', 'pid', '__merge-slice')
+				const mergeWorktreePath = path.join(
+					projectRoot,
+					'.trowel',
+					'worktrees',
+					'changes',
+					'pid',
+					'__merge-slice',
+				)
 				expect(outcome).toBe('done')
 				expect(calls.map((c) => c.method)).not.toContain('checkout')
-				expect(calls).toContainEqual({ method: 'worktreeAdd', args: [mergeWorktreePath, 'origin/change-branch'] })
+				expect(calls).toContainEqual({
+					method: 'worktreeAdd',
+					args: [mergeWorktreePath, 'origin/change-branch'],
+				})
 				expect(calls).toContainEqual({
 					method: 'mergeNoFfIn',
 					args: [mergeWorktreePath, 'change-pid/slice-42-a-slice', { noVerify: false }],
@@ -734,7 +842,9 @@ if (import.meta.vitest) {
 				expect(storageState.closedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/)
 				expect(
 					logs.some((l) =>
-						l.includes('merged change-pid/slice-42-a-slice into change-branch; slice branch retained for Cleanup'),
+						l.includes(
+							'merged change-pid/slice-42-a-slice into change-branch; slice branch retained for Cleanup',
+						),
 					),
 				).toBe(true)
 			} finally {
@@ -756,8 +866,17 @@ if (import.meta.vitest) {
 					throw boom
 				}
 
-				const mergeWorktreePath = path.join(projectRoot, '.trowel', 'worktrees', 'changes', 'pid', '__merge-slice')
-				await expect(integrateSlice(deps, slice, ctx)).rejects.toThrow(`Merge worktree preserved at ${mergeWorktreePath}`)
+				const mergeWorktreePath = path.join(
+					projectRoot,
+					'.trowel',
+					'worktrees',
+					'changes',
+					'pid',
+					'__merge-slice',
+				)
+				await expect(integrateSlice(deps, slice, ctx)).rejects.toThrow(
+					`Merge worktree preserved at ${mergeWorktreePath}`,
+				)
 				expect(storageState.closedAt).toBeNull()
 				expect(calls.map((c) => c.method)).not.toContain('updateLocalBranchRef')
 			} finally {
@@ -770,7 +889,10 @@ if (import.meta.vitest) {
 		test('ready pushes auditor commits and records auditedAt', async () => {
 			const { deps, calls, storageState } = makePhaseDeps()
 			const prep = await prepareAudit(deps, slice, ctx)
-			expect(prep).toMatchObject({ branch: 'change-pid/slice-42-a-slice', turnIn: { changeBranch: 'change-branch' } })
+			expect(prep).toMatchObject({
+				branch: 'change-pid/slice-42-a-slice',
+				turnIn: { changeBranch: 'change-branch' },
+			})
 			const outcome = await landAudit(deps, slice, { verdict: 'ready', commits: 2 }, ctx)
 			expect(outcome).toBe('progress')
 			expect(calls).toContainEqual({ method: 'push', args: ['change-pid/slice-42-a-slice'] })
@@ -794,7 +916,10 @@ if (import.meta.vitest) {
 				return []
 			}
 			const prep = await prepareReview(deps, { ...slice, needsRevision: true }, ctx)
-			expect(prep.turnIn).toMatchObject({ pr: { number: 132, branch: 'change-pid/slice-42-a-slice' }, feedback: [] })
+			expect(prep.turnIn).toMatchObject({
+				pr: { number: 132, branch: 'change-pid/slice-42-a-slice' },
+				feedback: [],
+			})
 			expect(calls).toContainEqual({ method: 'fetchPrReviews', args: [132] })
 		})
 	})

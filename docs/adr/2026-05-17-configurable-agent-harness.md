@@ -4,7 +4,7 @@ Trowel hard-codes `claude` as the CLI it spawns to run every agent role. The Tur
 
 The agent ecosystem has fanned out: **codex** (OpenAI's coding CLI, `codex exec` for non-interactive) and **pi** (the multi-provider terminal harness from pi.dev, `pi -p` for print mode) are both viable Turn runners — same shape as claude (spawn, prompt-in, filesystem cwd, exit), different argv conventions. The Turn IPC contract (`.trowel/turn-in.json` / `.trowel/turn-out.json`) is harness-neutral by construction; only the spawn args differ.
 
-This ADR introduces the **Agent harness** concept: the CLI binary that runs an agent role inside a Turn. Trowel supports three harnesses out of the box — `claude` (default), `codex`, `pi`. The harness is chosen per project via `config.agent.harness`; `trowel change start` and `trowel change work` accept `--harness <kind>` to override per invocation, mirroring `--storage`. Per-harness spawn logic lives in `src/harnesses/`, parallel to `src/storages/`. `trowel doctor` enumerates every known harness and reports installed/version; the *configured* harness being missing is a failure, others missing are info.
+This ADR introduces the **Agent harness** concept: the CLI binary that runs an agent role inside a Turn. Trowel supports three harnesses out of the box — `claude` (default), `codex`, `pi`. The harness is chosen per project via `config.agent.harness`; `trowel change start` and `trowel change work` accept `--harness <kind>` to override per invocation, mirroring `--storage`. Per-harness spawn logic lives in `src/harnesses/`, parallel to `src/storages/`. `trowel doctor` enumerates every known harness and reports installed/version; the _configured_ harness being missing is a failure, others missing are info.
 
 ## Considered options
 
@@ -24,8 +24,8 @@ This ADR introduces the **Agent harness** concept: the CLI binary that runs an a
 ```ts
 // schema.ts
 agent: {
-  harness: HarnessKind   // 'claude' | 'codex' | 'pi'
-  model: string          // free-form, no allowlist; per-harness default supplied by the adapter
+	harness: HarnessKind // 'claude' | 'codex' | 'pi'
+	model: string // free-form, no allowlist; per-harness default supplied by the adapter
 }
 ```
 
@@ -50,20 +50,17 @@ Adapter shape:
 
 ```ts
 type HarnessAdapter = {
-  kind: HarnessKind
-  defaultModel: string
-  spawnPrint(args: {
-    model: string
-    prompt: string
-    cwd: string
-    logStream: WriteStream
-  }): { child: ChildProcess; waitForExit: Promise<number> }
-  spawnInteractive(args: {
-    model: string
-    systemPrompt: string
-    cwd: string
-  }): { child: ChildProcess; waitForExit: Promise<number> }
-  detectVersion(): Promise<{ installed: boolean; version?: string }>
+	kind: HarnessKind
+	defaultModel: string
+	spawnPrint(args: { model: string; prompt: string; cwd: string; logStream: WriteStream }): {
+		child: ChildProcess
+		waitForExit: Promise<number>
+	}
+	spawnInteractive(args: { model: string; systemPrompt: string; cwd: string }): {
+		child: ChildProcess
+		waitForExit: Promise<number>
+	}
+	detectVersion(): Promise<{ installed: boolean; version?: string }>
 }
 ```
 
@@ -90,10 +87,10 @@ Per-harness argv mappings live inside the adapters and are not config-exposed. F
 Two harness differences leak into the abstraction. The ADR documents them rather than papering over them.
 
 1. **Codex has no `--append-system-prompt` equivalent.** For `spawnPrint`, this is a non-issue — concatenate the system + user prompt before piping. For `spawnInteractive` (used by `trowel change start`), the codex adapter writes the start prompt to `<cwd>/AGENTS.md` before spawning and removes it after exit. This:
-   - works inside the worktree-isolated `start` flow (`AGENTS.md` is gitignored by convention; if it's not, the user sees a transient file during the session),
-   - is a known codex-specific quirk worth a comment in the adapter,
-   - is *not* applied to Turn execution (Turns use print mode, which concatenates).
-2. **Pi has no permission/sandbox system.** Claude's `--dangerously-skip-permissions` and codex's `--dangerously-bypass-approvals-and-sandbox` exist because those tools default to prompting; pi never prompts. The harness contract doesn't promise equivalent isolation across harnesses — a pi Turn runs with the same authority a pi user gets from a shell. Trowel's existing Turn isolation story (worktree-only, host PATH, host network) is unchanged; this ADR doesn't *worsen* anything, but a future reader should not assume `claude --dangerously-skip-permissions ≡ pi (no flag) ≡ codex --yolo` in isolation strength.
+    - works inside the worktree-isolated `start` flow (`AGENTS.md` is gitignored by convention; if it's not, the user sees a transient file during the session),
+    - is a known codex-specific quirk worth a comment in the adapter,
+    - is _not_ applied to Turn execution (Turns use print mode, which concatenates).
+2. **Pi has no permission/sandbox system.** Claude's `--dangerously-skip-permissions` and codex's `--dangerously-bypass-approvals-and-sandbox` exist because those tools default to prompting; pi never prompts. The harness contract doesn't promise equivalent isolation across harnesses — a pi Turn runs with the same authority a pi user gets from a shell. Trowel's existing Turn isolation story (worktree-only, host PATH, host network) is unchanged; this ADR doesn't _worsen_ anything, but a future reader should not assume `claude --dangerously-skip-permissions ≡ pi (no flag) ≡ codex --yolo` in isolation strength.
 
 ### Loop wiring
 
@@ -133,7 +130,7 @@ modelDefault =
     : harness.defaultModel
 ```
 
-Switching harness *resets* the model to the new harness's default — the existing model is almost certainly wrong cross-harness. Preserving harness keeps the existing model.
+Switching harness _resets_ the model to the new harness's default — the existing model is almost certainly wrong cross-harness. Preserving harness keeps the existing model.
 
 `InitPrompts.agentModel` signature is unchanged (`(current: string) => Promise<string>`) — derivation happens in `runInit`, not in the prompt.
 
@@ -154,7 +151,7 @@ ok  config layers loaded      project@…/.trowel/config.json
 
 - Per-harness line uses `detectVersion()` on the adapter.
 - The `← configured` annotation marks the active harness.
-- A new `i ` prefix (info) joins `ok ` / `X `: non-configured harnesses missing are info-level, not failure. Only the *configured* harness missing exits doctor non-zero.
+- A new `i ` prefix (info) joins `ok ` / `X `: non-configured harnesses missing are info-level, not failure. Only the _configured_ harness missing exits doctor non-zero.
 - `gitInstalled` and `ghInstalled` checks are upgraded to report the parsed version string (`git --version`, `gh --version`) when available, falling back to `found` if parse fails.
 
 ### `--harness <kind>` CLI override

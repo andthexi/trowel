@@ -8,7 +8,12 @@ import { withMutationLock } from '../utils/mutation-lock.ts'
 export type ChangeReviewDeps = {
 	git: GitOps
 	gh: GhOps
-	spawnTurn: (args: { role: 'review'; change: Pick<Change, 'id' | 'title' | 'body'>; branch: string; turnIn: TurnIn }) => Promise<TurnOut>
+	spawnTurn: (args: {
+		role: 'review'
+		change: Pick<Change, 'id' | 'title' | 'body'>
+		branch: string
+		turnIn: TurnIn
+	}) => Promise<TurnOut>
 	log: (msg: string) => void
 	needsRevisionLabel?: string
 	projectRoot?: string
@@ -36,10 +41,16 @@ export async function runCloseOutReview(change: Change, deps: ChangeReviewDeps):
 	return landCloseOutReview(change, prNumber, verdict, deps)
 }
 
-async function landCloseOutReview(change: Change, prNumber: number, verdict: TurnOut, deps: ChangeReviewDeps): Promise<ChangeReviewOutcome> {
+async function landCloseOutReview(
+	change: Change,
+	prNumber: number,
+	verdict: TurnOut,
+	deps: ChangeReviewDeps,
+): Promise<ChangeReviewOutcome> {
 	if (verdict.verdict === 'partial') return 'partial'
 	if (verdict.verdict === 'ready') return withChangeReviewLock(deps, () => landReady(change, prNumber, verdict, deps))
-	if (verdict.verdict === 'no-work-needed') return withChangeReviewLock(deps, () => landNoWorkNeeded(change, prNumber, deps))
+	if (verdict.verdict === 'no-work-needed')
+		return withChangeReviewLock(deps, () => landNoWorkNeeded(change, prNumber, deps))
 	return 'partial'
 }
 
@@ -48,7 +59,12 @@ function withChangeReviewLock<T>(deps: ChangeReviewDeps, fn: () => Promise<T>): 
 	return withMutationLock(deps.projectRoot, fn)
 }
 
-async function landReady(change: Change, prNumber: number, verdict: TurnOut, deps: ChangeReviewDeps): Promise<ChangeReviewOutcome> {
+async function landReady(
+	change: Change,
+	prNumber: number,
+	verdict: TurnOut,
+	deps: ChangeReviewDeps,
+): Promise<ChangeReviewOutcome> {
 	const tag = `[work change-${change.id}]`
 	if (verdict.commits > 0) {
 		await deps.git.push(change.changeBranch)
@@ -58,7 +74,11 @@ async function landReady(change: Change, prNumber: number, verdict: TurnOut, dep
 	return 'progress'
 }
 
-async function landNoWorkNeeded(change: Change, prNumber: number, deps: ChangeReviewDeps): Promise<ChangeReviewOutcome> {
+async function landNoWorkNeeded(
+	change: Change,
+	prNumber: number,
+	deps: ChangeReviewDeps,
+): Promise<ChangeReviewOutcome> {
 	await clearNeedsRevision(prNumber, `[work change-${change.id}]`, deps, 'no-work-needed: ')
 	return 'no-work'
 }

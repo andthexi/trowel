@@ -65,22 +65,33 @@ async function resolveParsedExistingOut<Spec>(rt: GrillRuntime<Spec>, spec: Spec
 	return cont ? { resumedSpec: spec, discardExistingOut: false } : { resumedSpec: null, discardExistingOut: true }
 }
 
-async function resolveInvalidExistingOut<Spec>(rt: GrillRuntime<Spec>, parseError: Error): Promise<ExistingOutDecision<Spec>> {
+async function resolveInvalidExistingOut<Spec>(
+	rt: GrillRuntime<Spec>,
+	parseError: Error,
+): Promise<ExistingOutDecision<Spec>> {
 	rt.stdout(`\nExisting .trowel/${rt.outFileName} is invalid:\n${parseError.message}\n\n`)
 	const wipe = await rt.confirm(rt.invalidPrompt)
 	if (!wipe) throw parseError
 	return { resumedSpec: null, discardExistingOut: true }
 }
 
-async function prepareFreshGrill<Spec>(rt: GrillRuntime<Spec>, outPath: string, discardExistingOut: boolean): Promise<void> {
+async function prepareFreshGrill<Spec>(
+	rt: GrillRuntime<Spec>,
+	outPath: string,
+	discardExistingOut: boolean,
+): Promise<void> {
 	await rt.preflight()
 	if (discardExistingOut) await unlinkSwallowEnoent(outPath)
 }
 
-async function collectGrillSpec<Spec>(rt: GrillRuntime<Spec>, resumedSpec: Spec | null, targetBranch: string): Promise<CollectedGrillSpec<Spec>> {
+async function collectGrillSpec<Spec>(
+	rt: GrillRuntime<Spec>,
+	resumedSpec: Spec | null,
+	targetBranch: string,
+): Promise<CollectedGrillSpec<Spec>> {
 	let stashed = false
 	try {
-		const spec = resumedSpec ?? await runInteractiveAndParseOut(rt)
+		const spec = resumedSpec ?? (await runInteractiveAndParseOut(rt))
 		stashed = await stashIfDirty(rt.git)
 		return { spec, stashed }
 	} catch (e) {
@@ -99,7 +110,12 @@ async function runInteractiveAndParseOut<Spec>(rt: GrillRuntime<Spec>): Promise<
 	return rt.parseOut(raw)
 }
 
-function grillSpecResult<Spec>(rt: GrillRuntime<Spec>, outPath: string, targetBranch: string, collected: CollectedGrillSpec<Spec>): GrillSpecResult<Spec> {
+function grillSpecResult<Spec>(
+	rt: GrillRuntime<Spec>,
+	outPath: string,
+	targetBranch: string,
+	collected: CollectedGrillSpec<Spec>,
+): GrillSpecResult<Spec> {
 	return {
 		...changeCreationState(rt.git, targetBranch, collected.stashed),
 		spec: collected.spec,

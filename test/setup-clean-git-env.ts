@@ -12,6 +12,13 @@
 // Unsetting these vars at the top of vitest's lifecycle restores normal
 // repo discovery: each subprocess walks up from its cwd (set via `-C`) to
 // find the .git directory of the tmpdir.
-for (const key of ['GIT_DIR', 'GIT_INDEX_FILE', 'GIT_WORK_TREE', 'GIT_PREFIX', 'GIT_OBJECT_DIRECTORY', 'GIT_COMMON_DIR']) {
+for (const key of [
+	'GIT_DIR',
+	'GIT_INDEX_FILE',
+	'GIT_WORK_TREE',
+	'GIT_PREFIX',
+	'GIT_OBJECT_DIRECTORY',
+	'GIT_COMMON_DIR',
+]) {
 	delete process.env[key]
 }

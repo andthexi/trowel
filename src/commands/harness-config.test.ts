@@ -19,21 +19,51 @@ const mocks = vi.hoisted(() => ({
 	spawnTurn: vi.fn(),
 }))
 
-vi.mock('../config', async (importOriginal) => ({ ...await importOriginal<typeof import('../config')>(), loadConfig: mocks.loadConfig }))
-vi.mock('../harnesses/registry.ts', async (importOriginal) => ({ ...await importOriginal<typeof import('../harnesses/registry.ts')>(), getConfiguredHarness: mocks.getConfiguredHarness }))
-vi.mock('../prompts/load.ts', async (importOriginal) => ({ ...await importOriginal<typeof import('../prompts/load.ts')>(), loadPrompt: mocks.loadPrompt }))
-vi.mock('../storages/registry.ts', async (importOriginal) => ({ ...await importOriginal<typeof import('../storages/registry.ts')>(), getStorage: mocks.getStorage }))
-vi.mock('../utils/git-ops.ts', async (importOriginal) => ({ ...await importOriginal<typeof import('../utils/git-ops.ts')>(), createRepoGit: mocks.createRepoGit }))
-vi.mock('../utils/gh-ops.ts', async (importOriginal) => ({ ...await importOriginal<typeof import('../utils/gh-ops.ts')>(), createGh: mocks.createGh }))
-vi.mock('../utils/shell.ts', async (importOriginal) => ({ ...await importOriginal<typeof import('../utils/shell.ts')>(), tryExec: mocks.tryExec }))
+vi.mock('../config', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../config')>()),
+	loadConfig: mocks.loadConfig,
+}))
+vi.mock('../harnesses/registry.ts', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../harnesses/registry.ts')>()),
+	getConfiguredHarness: mocks.getConfiguredHarness,
+}))
+vi.mock('../prompts/load.ts', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../prompts/load.ts')>()),
+	loadPrompt: mocks.loadPrompt,
+}))
+vi.mock('../storages/registry.ts', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../storages/registry.ts')>()),
+	getStorage: mocks.getStorage,
+}))
+vi.mock('../utils/git-ops.ts', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../utils/git-ops.ts')>()),
+	createRepoGit: mocks.createRepoGit,
+}))
+vi.mock('../utils/gh-ops.ts', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../utils/gh-ops.ts')>()),
+	createGh: mocks.createGh,
+}))
+vi.mock('../utils/shell.ts', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../utils/shell.ts')>()),
+	tryExec: mocks.tryExec,
+}))
 vi.mock('../work/worktrees.ts', async (importOriginal) => ({
-	...await importOriginal<typeof import('../work/worktrees.ts')>(),
+	...(await importOriginal<typeof import('../work/worktrees.ts')>()),
 	ensureTrowelDir: mocks.ensureTrowelDir,
 	copyWorktreeEntries: mocks.copyWorktreeEntries,
 }))
-vi.mock('../work/turn.ts', async (importOriginal) => ({ ...await importOriginal<typeof import('../work/turn.ts')>(), spawnTurn: mocks.spawnTurn }))
-vi.mock('../work/entity-loop.ts', async (importOriginal) => ({ ...await importOriginal<typeof import('../work/entity-loop.ts')>(), runEntityLoop: mocks.runEntityLoop }))
-vi.mock('../work/project-loop.ts', async (importOriginal) => ({ ...await importOriginal<typeof import('../work/project-loop.ts')>(), runProjectLoop: mocks.runProjectLoop }))
+vi.mock('../work/turn.ts', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../work/turn.ts')>()),
+	spawnTurn: mocks.spawnTurn,
+}))
+vi.mock('../work/entity-loop.ts', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../work/entity-loop.ts')>()),
+	runEntityLoop: mocks.runEntityLoop,
+}))
+vi.mock('../work/project-loop.ts', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../work/project-loop.ts')>()),
+	runProjectLoop: mocks.runProjectLoop,
+}))
 vi.mock('@inquirer/prompts', () => ({ confirm: vi.fn(async () => true) }))
 
 type HarnessConfig = {
@@ -58,7 +88,13 @@ const config = {
 	abort: { comment: 'Closed via trowel', deleteBranch: 'prompt' },
 	ship: { pr: true, mergeMethod: 'merge', deleteBranch: 'prompt', mergeabilityPollSeconds: 30 },
 	turn: { copyToWorktree: [], maxConcurrent: 3 },
-	work: { audit: false, perSliceBranches: true, worktreeCleanupAge: '24h', mergeNoVerify: false, loopPollSeconds: 30 },
+	work: {
+		audit: false,
+		perSliceBranches: true,
+		worktreeCleanupAge: '24h',
+		mergeNoVerify: false,
+		loopPollSeconds: 30,
+	},
 }
 
 let projectRoot: string
@@ -97,12 +133,22 @@ beforeEach(async () => {
 	mocks.tryExec.mockResolvedValue({ ok: false, stdout: '', stderr: '' })
 	mocks.ensureTrowelDir.mockResolvedValue(undefined)
 	mocks.copyWorktreeEntries.mockResolvedValue(undefined)
-	mocks.runEntityLoop.mockImplementation(async (_entity, deps) => deps.spawnTurn({
-		role: 'implement', change: { id: '1', title: 'Change', body: 'body' }, branch: 'feature', turnIn: { change: { id: '1', title: 'Change', body: 'body' } },
-	}))
-	mocks.runProjectLoop.mockImplementation(async (deps) => deps.spawnTurn('1', {
-		role: 'implement', change: { id: '1', title: 'Change', body: 'body' }, branch: 'feature', turnIn: { change: { id: '1', title: 'Change', body: 'body' } },
-	}))
+	mocks.runEntityLoop.mockImplementation(async (_entity, deps) =>
+		deps.spawnTurn({
+			role: 'implement',
+			change: { id: '1', title: 'Change', body: 'body' },
+			branch: 'feature',
+			turnIn: { change: { id: '1', title: 'Change', body: 'body' } },
+		}),
+	)
+	mocks.runProjectLoop.mockImplementation(async (deps) =>
+		deps.spawnTurn('1', {
+			role: 'implement',
+			change: { id: '1', title: 'Change', body: 'body' },
+			branch: 'feature',
+			turnIn: { change: { id: '1', title: 'Change', body: 'body' } },
+		}),
+	)
 	mocks.spawnTurn.mockImplementation(async (args, deps) => {
 		const worktreePath = path.join(projectRoot, 'agent-worktree')
 		await mkdir(path.join(worktreePath, '.trowel'), { recursive: true })
@@ -133,10 +179,16 @@ describe('configured harness command boundaries', () => {
 		const runtime = await buildGrillCommandRuntime('change start', 'start-change', 'start-change-out.json')
 		expect(mocks.getConfiguredHarness).toHaveBeenCalledWith(config)
 		await runtime.runInteractive({ promptText: 'grill prompt', cwd: projectRoot, initialPrompt: 'request' })
-		expect(boundHarness.spawnInteractive).toHaveBeenCalledWith({ systemPrompt: 'grill prompt', cwd: projectRoot, initialPrompt: 'request' })
+		expect(boundHarness.spawnInteractive).toHaveBeenCalledWith({
+			systemPrompt: 'grill prompt',
+			cwd: projectRoot,
+			initialPrompt: 'request',
+		})
 
 		boundHarness.spawnInteractive.mockResolvedValueOnce({ child: null, waitForExit: Promise.resolve(17) })
-		await expect(runtime.runInteractive({ promptText: 'grill prompt', cwd: projectRoot })).rejects.toThrow(/hermes exited with code 17/)
+		await expect(runtime.runInteractive({ promptText: 'grill prompt', cwd: projectRoot })).rejects.toThrow(
+			/hermes exited with code 17/,
+		)
 	})
 
 	test('Lane start and continue use the configured binding without passing model/profile options', async () => {
@@ -145,42 +197,59 @@ describe('configured harness command boundaries', () => {
 		await laneContinue('1')
 		expect(mocks.getConfiguredHarness).toHaveBeenCalledWith(config)
 		expect(boundHarness.spawnInteractive).toHaveBeenNthCalledWith(1, {
-			systemPrompt: 'role prompt', cwd: expect.stringContaining(path.join('.trowel', 'worktrees', 'lanes', '1')), initialPrompt: 'Configured Hermes lane',
+			systemPrompt: 'role prompt',
+			cwd: expect.stringContaining(path.join('.trowel', 'worktrees', 'lanes', '1')),
+			initialPrompt: 'Configured Hermes lane',
 		})
 		expect(boundHarness.spawnInteractive).toHaveBeenNthCalledWith(2, {
-			systemPrompt: 'role prompt', cwd: expect.stringContaining(path.join('.trowel', 'worktrees', 'lanes', '1')),
+			systemPrompt: 'role prompt',
+			cwd: expect.stringContaining(path.join('.trowel', 'worktrees', 'lanes', '1')),
 		})
 	})
 
-	test.each(['scoped', 'project'] as const)('AFK %s work routes Turns through the configured print surface', async (scope) => {
-		const { buildLoopWiring } = await import('./_loop-wiring.ts')
-		const wiring = await buildLoopWiring()
-		expect(mocks.getConfiguredHarness).toHaveBeenCalledWith(config)
-		if (scope === 'scoped') {
-			await wiring.runEntityLoopFor({ kind: 'change', id: '1', changeBranch: 'feature', targetBranch: 'main', title: 'Change' })
-		} else {
-			await wiring.runProjectLoop()
-		}
-		expect(boundHarness.spawnPrint).toHaveBeenCalledWith({
-			prompt: 'role prompt', cwd: expect.stringContaining('agent-worktree'), logStream: expect.any(Object),
-		})
-	})
+	test.each(['scoped', 'project'] as const)(
+		'AFK %s work routes Turns through the configured print surface',
+		async (scope) => {
+			const { buildLoopWiring } = await import('./_loop-wiring.ts')
+			const wiring = await buildLoopWiring()
+			expect(mocks.getConfiguredHarness).toHaveBeenCalledWith(config)
+			if (scope === 'scoped') {
+				await wiring.runEntityLoopFor({
+					kind: 'change',
+					id: '1',
+					changeBranch: 'feature',
+					targetBranch: 'main',
+					title: 'Change',
+				})
+			} else {
+				await wiring.runProjectLoop()
+			}
+			expect(boundHarness.spawnPrint).toHaveBeenCalledWith({
+				prompt: 'role prompt',
+				cwd: expect.stringContaining('agent-worktree'),
+				logStream: expect.any(Object),
+			})
+		},
+	)
 
-	test.each(['file', 'issue'] as const)('buildStorage selects %s from resolved config and passes its dependencies', async (storageKind) => {
-		const { buildStorage } = await import('./runtime.ts')
-		const selectedConfig = { ...config, storage: storageKind }
-		const gh = { marker: 'gh-ops' }
-		const base = { config: selectedConfig, projectRoot, git, gh }
+	test.each(['file', 'issue'] as const)(
+		'buildStorage selects %s from resolved config and passes its dependencies',
+		async (storageKind) => {
+			const { buildStorage } = await import('./runtime.ts')
+			const selectedConfig = { ...config, storage: storageKind }
+			const gh = { marker: 'gh-ops' }
+			const base = { config: selectedConfig, projectRoot, git, gh }
 
-		buildStorage(base as unknown as Parameters<typeof buildStorage>[0])
+			buildStorage(base as unknown as Parameters<typeof buildStorage>[0])
 
-		expect(mocks.getStorage).toHaveBeenCalledWith(storageKind, {
-			gh,
-			git,
-			changesDir: path.resolve(projectRoot, config.docs.changesDir),
-			labels: config.labels,
-		})
-	})
+			expect(mocks.getStorage).toHaveBeenCalledWith(storageKind, {
+				gh,
+				git,
+				changesDir: path.resolve(projectRoot, config.docs.changesDir),
+				labels: config.labels,
+			})
+		},
+	)
 
 	test('status constructs storage from config.storage with read-only dependencies', async () => {
 		const { statusChange } = await import('./status/index.ts')
@@ -191,12 +260,15 @@ describe('configured harness command boundaries', () => {
 		const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true)
 		try {
 			await statusChange('missing')
-			expect(mocks.getStorage).toHaveBeenCalledWith('issue', expect.objectContaining({
-				gh: expect.any(Object),
-				git: expect.any(Object),
-				changesDir: path.resolve(projectRoot, config.docs.changesDir),
-				labels: config.labels,
-			}))
+			expect(mocks.getStorage).toHaveBeenCalledWith(
+				'issue',
+				expect.objectContaining({
+					gh: expect.any(Object),
+					git: expect.any(Object),
+					changesDir: path.resolve(projectRoot, config.docs.changesDir),
+					labels: config.labels,
+				}),
+			)
 			expect(exit).toHaveBeenCalledWith(1)
 			expect(stderr.mock.calls.map(([text]) => text).join('')).toMatch(/Change 'missing' not found/)
 		} finally {

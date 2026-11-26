@@ -19,7 +19,13 @@ export type EntityLoopDeps = {
 	storage: Storage
 	git: GitOps
 	gh: GhOps
-	spawnTurn: (args: { role: Role; slice?: ClassifiedSlice; change?: Pick<Change, 'id' | 'title' | 'body'>; branch: string; turnIn: TurnIn }) => Promise<TurnOut>
+	spawnTurn: (args: {
+		role: Role
+		slice?: ClassifiedSlice
+		change?: Pick<Change, 'id' | 'title' | 'body'>
+		branch: string
+		turnIn: TurnIn
+	}) => Promise<TurnOut>
 	log: (msg: string) => void
 	config: LoopConfig
 	projectRoot?: string
@@ -40,11 +46,19 @@ type ChangeLoopMemory = {
  * Change finalization, or Cleanup; it runs open Change Slice work/finalization
  * and Change-level Reviewer work for Close-out PR feedback, then reports the next explicit action.
  */
-export async function runEntityLoop(entity: LoopEntity, deps: EntityLoopDeps, opts: EntityLoopOptions = {}): Promise<void> {
+export async function runEntityLoop(
+	entity: LoopEntity,
+	deps: EntityLoopDeps,
+	opts: EntityLoopOptions = {},
+): Promise<void> {
 	await runChangeEntity(entity, deps, opts)
 }
 
-async function runChangeEntity(entity: Extract<LoopEntity, { kind: 'change' }>, deps: EntityLoopDeps, opts: EntityLoopOptions): Promise<void> {
+async function runChangeEntity(
+	entity: Extract<LoopEntity, { kind: 'change' }>,
+	deps: EntityLoopDeps,
+	opts: EntityLoopOptions,
+): Promise<void> {
 	const memory: ChangeLoopMemory = { closeOutReviewAttempted: false, idlePolls: 0 }
 	while (true) {
 		const current = await readChangeWorkState(entity, deps)
@@ -64,23 +78,37 @@ async function runChangeEntity(entity: Extract<LoopEntity, { kind: 'change' }>, 
 			reportIfNotOpen(current, deps)
 			return
 		}
-		if (current.state === 'awaiting-review' && await pollNonActionableChangeState(entity, current, deps, opts, memory)) continue
+		if (
+			current.state === 'awaiting-review' &&
+			(await pollNonActionableChangeState(entity, current, deps, opts, memory))
+		)
+			continue
 		reportIfNotOpen(current, deps)
 		return
 	}
 }
 
-async function runOpenSliceLoop(entity: Extract<LoopEntity, { kind: 'change' }>, deps: EntityLoopDeps, opts: EntityLoopOptions): Promise<void> {
+async function runOpenSliceLoop(
+	entity: Extract<LoopEntity, { kind: 'change' }>,
+	deps: EntityLoopDeps,
+	opts: EntityLoopOptions,
+): Promise<void> {
 	await runLoop(entity.id, loopDepsForChange(entity, deps, opts))
 }
 
-async function reportAfterOpenLoop(entity: Extract<LoopEntity, { kind: 'change' }>, deps: EntityLoopDeps): Promise<void> {
+async function reportAfterOpenLoop(
+	entity: Extract<LoopEntity, { kind: 'change' }>,
+	deps: EntityLoopDeps,
+): Promise<void> {
 	const after = await readChangeWorkState(entity, deps)
 	if (reportIfNotOpen(after, deps)) return
 	if (after.slices.length === 0) deps.log(`[work change-${entity.id}] no slices; nothing to ship`)
 }
 
-async function reportAfterCloseOutReview(entity: Extract<LoopEntity, { kind: 'change' }>, deps: EntityLoopDeps): Promise<void> {
+async function reportAfterCloseOutReview(
+	entity: Extract<LoopEntity, { kind: 'change' }>,
+	deps: EntityLoopDeps,
+): Promise<void> {
 	const after = await readChangeWorkState(entity, deps)
 	reportIfNotOpen(after, deps)
 }
@@ -94,7 +122,8 @@ async function runCloseOutReviewForChange(change: Change, deps: EntityLoopDeps):
 		needsRevisionLabel: deps.config.needsRevisionLabel,
 		projectRoot: deps.projectRoot,
 	})
-	if (outcome === 'partial') deps.log(`[work change-${change.id}] partial; skipping Close-out PR revision for the rest of this run`)
+	if (outcome === 'partial')
+		deps.log(`[work change-${change.id}] partial; skipping Close-out PR revision for the rest of this run`)
 }
 
 async function pollNonActionableChangeState(
@@ -111,11 +140,19 @@ async function pollNonActionableChangeState(
 	return true
 }
 
-function logChangeIdlePoll(changeId: string, workState: ChangeWorkState, deps: EntityLoopDeps, pollSeconds: number, polls: number): void {
+function logChangeIdlePoll(
+	changeId: string,
+	workState: ChangeWorkState,
+	deps: EntityLoopDeps,
+	pollSeconds: number,
+	polls: number,
+): void {
 	const state = workState.state
 	const closeOutPr = workState.facts.closeOutPr
 	if (polls === 1 && state === 'awaiting-review' && closeOutPr?.isDraft) {
-		deps.log(`[work change-${changeId}] state=awaiting-review; existing draft Close-out PR #${closeOutPr.number}; make it ready or close it before retrying; polling every ${pollSeconds}s`)
+		deps.log(
+			`[work change-${changeId}] state=awaiting-review; existing draft Close-out PR #${closeOutPr.number}; make it ready or close it before retrying; polling every ${pollSeconds}s`,
+		)
 		return
 	}
 	if (polls === 1) deps.log(`[work change-${changeId}] state=${state}; polling every ${pollSeconds}s`)
@@ -124,7 +161,10 @@ function logChangeIdlePoll(changeId: string, workState: ChangeWorkState, deps: E
 
 type ChangeWorkState = { change: Change; slices: ClassifiedSlice[]; state: ChangeState; facts: ChangeStateFacts }
 
-async function readChangeWorkState(entity: Extract<LoopEntity, { kind: 'change' }>, deps: EntityLoopDeps): Promise<ChangeWorkState> {
+async function readChangeWorkState(
+	entity: Extract<LoopEntity, { kind: 'change' }>,
+	deps: EntityLoopDeps,
+): Promise<ChangeWorkState> {
 	const change = await deps.storage.findChange(entity.id)
 	if (!change) throw new Error(`Change '${entity.id}' not found`)
 	const reader = createEffectiveSliceReader({
@@ -134,7 +174,11 @@ async function readChangeWorkState(entity: Extract<LoopEntity, { kind: 'change' 
 		needsRevisionLabel: deps.config.needsRevisionLabel,
 	})
 	const slices = await reader.findSlices(entity.id)
-	const facts = await collectChangeStateFacts(change, slices, { gh: deps.gh, git: deps.git, needsRevisionLabel: deps.config.needsRevisionLabel })
+	const facts = await collectChangeStateFacts(change, slices, {
+		gh: deps.gh,
+		git: deps.git,
+		needsRevisionLabel: deps.config.needsRevisionLabel,
+	})
 	const state = computeChangeState(change, slices, facts, { needsRevisionLabel: deps.config.needsRevisionLabel })
 	return { change, slices, state, facts }
 }
@@ -156,7 +200,8 @@ function nonOpenChangeMessage(workState: ChangeWorkState): string {
 		case 'needs-revision':
 			return `[work change-${changeId}] state=needs-revision; Close-out PR needs revision; running Reviewer is required before shipping`
 		case 'awaiting-review':
-			if (closeOutPr?.isDraft) return `[work change-${changeId}] state=awaiting-review; existing draft Close-out PR #${closeOutPr.number}; make it ready or close it before retrying`
+			if (closeOutPr?.isDraft)
+				return `[work change-${changeId}] state=awaiting-review; existing draft Close-out PR #${closeOutPr.number}; make it ready or close it before retrying`
 			return `[work change-${changeId}] state=awaiting-review; Close-out PR awaiting review or merge; run: ${ship}`
 		case 'landed':
 			return `[work change-${changeId}] non-work state=landed; merged to Target branch but not finalized; run: ${ship}`
@@ -169,7 +214,11 @@ function nonOpenChangeMessage(workState: ChangeWorkState): string {
 	}
 }
 
-function loopDepsForChange(entity: Extract<LoopEntity, { kind: 'change' }>, deps: EntityLoopDeps, opts: EntityLoopOptions): LoopDeps {
+function loopDepsForChange(
+	entity: Extract<LoopEntity, { kind: 'change' }>,
+	deps: EntityLoopDeps,
+	opts: EntityLoopOptions,
+): LoopDeps {
 	return {
 		storage: deps.storage,
 		git: deps.git,
@@ -183,7 +232,11 @@ function loopDepsForChange(entity: Extract<LoopEntity, { kind: 'change' }>, deps
 	}
 }
 
-function idlePollingFor(entity: Extract<LoopEntity, { kind: 'change' }>, deps: EntityLoopDeps, opts: EntityLoopOptions): NonNullable<LoopDeps['idlePolling']> {
+function idlePollingFor(
+	entity: Extract<LoopEntity, { kind: 'change' }>,
+	deps: EntityLoopDeps,
+	opts: EntityLoopOptions,
+): NonNullable<LoopDeps['idlePolling']> {
 	return {
 		pollSeconds: deps.config.loopPollSeconds,
 		sleep: opts.sleep ?? sleep,
@@ -251,7 +304,9 @@ if (import.meta.vitest) {
 		options?: EntityLoopOptions
 	}
 
-	async function runLoopFixture(opts: LoopFixtureOpts = {}): Promise<{ changeClosed: boolean; logs: string[]; spawned: number }> {
+	async function runLoopFixture(
+		opts: LoopFixtureOpts = {},
+	): Promise<{ changeClosed: boolean; logs: string[]; spawned: number }> {
 		let changeClosed = false
 		let spawned = 0
 		const logs: string[] = []
@@ -275,7 +330,13 @@ if (import.meta.vitest) {
 		})
 		const { gh: defaultGh } = recordingGhOps()
 		await runEntityLoop(
-			{ kind: 'change', id: change.id, changeBranch: change.changeBranch, targetBranch: change.targetBranch, title: change.title },
+			{
+				kind: 'change',
+				id: change.id,
+				changeBranch: change.changeBranch,
+				targetBranch: change.targetBranch,
+				title: change.title,
+			},
 			{
 				storage,
 				git: opts.git ?? unmergedGit(),
@@ -302,7 +363,9 @@ if (import.meta.vitest) {
 		})
 
 		test('awaiting-review Change → reports Close-out PR review guidance and runs no Slice work', async () => {
-			const { gh } = recordingGhOps({ findAnyPrByHead: async (head) => (head === '3-feat' ? { number: 12, state: 'OPEN' } : null) })
+			const { gh } = recordingGhOps({
+				findAnyPrByHead: async (head) => (head === '3-feat' ? { number: 12, state: 'OPEN' } : null),
+			})
 			const result = await runLoopFixture({ slices: [doneSlice], gh, config: { ...baseConfig, pr: true } })
 			expect(result.spawned).toBe(0)
 			expect(result.logs.join('\n')).toContain('state=awaiting-review')
@@ -315,19 +378,35 @@ if (import.meta.vitest) {
 			const { gh, calls } = recordingGhOps({
 				findAnyPrByHead: async (head) => (head === '3-feat' ? { number: 12, state: 'OPEN', labels } : null),
 				findPrNumberByHead: async () => 12,
-				fetchPrReviews: async () => [{ author: { login: 'human' }, submittedAt: '2026-06-09T00:00:00.000Z', body: 'Fix it', state: 'CHANGES_REQUESTED' }],
-				editIssueLabels: async (_n, opts) => { labels = labels.filter((label) => !opts.remove?.includes(label.name)) },
+				fetchPrReviews: async () => [
+					{
+						author: { login: 'human' },
+						submittedAt: '2026-06-09T00:00:00.000Z',
+						body: 'Fix it',
+						state: 'CHANGES_REQUESTED',
+					},
+				],
+				editIssueLabels: async (_n, opts) => {
+					labels = labels.filter((label) => !opts.remove?.includes(label.name))
+				},
 			})
 			const result = await runLoopFixture({
 				slices: [doneSlice],
 				gh,
-				git: unmergedGit({ push: async (branch) => { gitCalls.push(`push(${branch})`) } }),
+				git: unmergedGit({
+					push: async (branch) => {
+						gitCalls.push(`push(${branch})`)
+					},
+				}),
 				config: { ...baseConfig, pr: true },
 				spawnTurn: async (args) => {
 					expect(args.change).toMatchObject({ id: '3', title: 'Feat' })
 					expect(args.slice).toBeUndefined()
 					expect(args.branch).toBe('3-feat')
-					expect(args.turnIn).toMatchObject({ change: { id: '3', title: 'Feat' }, pr: { number: 12, branch: '3-feat' } })
+					expect(args.turnIn).toMatchObject({
+						change: { id: '3', title: 'Feat' },
+						pr: { number: 12, branch: '3-feat' },
+					})
 					return { verdict: 'ready', commits: 1 }
 				},
 			})
@@ -340,9 +419,14 @@ if (import.meta.vitest) {
 		test('polling mode does not rerun Close-out Reviewer after one attempted revision', async () => {
 			let open = true
 			const { gh } = recordingGhOps({
-				findAnyPrByHead: async (head) => (head === '3-feat' && open ? { number: 12, state: 'OPEN', labels: [{ name: 'needs-revision' }] } : null),
+				findAnyPrByHead: async (head) =>
+					head === '3-feat' && open
+						? { number: 12, state: 'OPEN', labels: [{ name: 'needs-revision' }] }
+						: null,
 				findPrNumberByHead: async () => 12,
-				fetchPrThread: async () => [{ author: { login: 'reviewer' }, createdAt: '2026-01-01T00:00:00.000Z', body: 'please revise' }],
+				fetchPrThread: async () => [
+					{ author: { login: 'reviewer' }, createdAt: '2026-01-01T00:00:00.000Z', body: 'please revise' },
+				],
 			})
 			let sleeps = 0
 			const result = await runLoopFixture({
@@ -365,7 +449,9 @@ if (import.meta.vitest) {
 		})
 
 		test('landed Change → reports non-work state and does not finalize the Change', async () => {
-			const { gh } = recordingGhOps({ findAnyPrByHead: async (head) => (head === '3-feat' ? { number: 12, state: 'MERGED' } : null) })
+			const { gh } = recordingGhOps({
+				findAnyPrByHead: async (head) => (head === '3-feat' ? { number: 12, state: 'MERGED' } : null),
+			})
 			const result = await runLoopFixture({ slices: [doneSlice], gh })
 			expect(result.changeClosed).toBe(false)
 			expect(result.spawned).toBe(0)
@@ -374,7 +460,9 @@ if (import.meta.vitest) {
 		})
 
 		test('done and aborted Changes → report non-work states and run no Slice work', async () => {
-			const { gh } = recordingGhOps({ findAnyPrByHead: async (head) => (head === '3-feat' ? { number: 12, state: 'MERGED' } : null) })
+			const { gh } = recordingGhOps({
+				findAnyPrByHead: async (head) => (head === '3-feat' ? { number: 12, state: 'MERGED' } : null),
+			})
 			const done = await runLoopFixture({
 				change: {
 					id: '3',
@@ -455,7 +543,9 @@ if (import.meta.vitest) {
 
 				expect(await fixture.currentBranch()).toBe('main')
 				expect(fixture.state.slice.closedAt).not.toBeNull()
-				expect(logs.join('\n')).toContain(`merged ${fixture.state.slice.sliceBranch} into ${fixture.state.change.changeBranch}`)
+				expect(logs.join('\n')).toContain(
+					`merged ${fixture.state.slice.sliceBranch} into ${fixture.state.change.changeBranch}`,
+				)
 			} finally {
 				await fixture.cleanup()
 			}

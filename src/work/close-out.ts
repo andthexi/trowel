@@ -44,16 +44,28 @@ export type CloseOutDeps = {
 export async function runCloseOut(entity: CloseOutEntity, deps: CloseOutDeps): Promise<void> {
 	const tag = `[close-out ${entity.kind}-${entity.id}]`
 	const targetBranch = entity.targetBranch
-	return deps.config.pr ? closeOutViaPr(entity, deps, targetBranch, tag) : closeOutViaMerge(entity, deps, targetBranch, tag)
+	return deps.config.pr
+		? closeOutViaPr(entity, deps, targetBranch, tag)
+		: closeOutViaMerge(entity, deps, targetBranch, tag)
 }
 
-async function closeOutViaPr(entity: CloseOutEntity, deps: CloseOutDeps, targetBranch: string, tag: string): Promise<void> {
+async function closeOutViaPr(
+	entity: CloseOutEntity,
+	deps: CloseOutDeps,
+	targetBranch: string,
+	tag: string,
+): Promise<void> {
 	const prNumber = await ensureCloseOutPr(entity, deps, targetBranch, tag)
 	if (prNumber === null) return
 	deps.log(`${tag} PR #${prNumber} awaiting review or merge`)
 }
 
-async function ensureCloseOutPr(entity: CloseOutEntity, deps: CloseOutDeps, targetBranch: string, tag: string): Promise<number | null> {
+async function ensureCloseOutPr(
+	entity: CloseOutEntity,
+	deps: CloseOutDeps,
+	targetBranch: string,
+	tag: string,
+): Promise<number | null> {
 	const existing = await deps.gh.findAnyPrByHead(entity.changeBranch).catch(() => null)
 	if (!existing) return createCloseOutPr(entity, deps, targetBranch, tag)
 	if (existing.state === 'OPEN' && existing.isDraft) {
@@ -66,13 +78,28 @@ async function ensureCloseOutPr(entity: CloseOutEntity, deps: CloseOutDeps, targ
 	return null
 }
 
-async function createCloseOutPr(entity: CloseOutEntity, deps: CloseOutDeps, targetBranch: string, tag: string): Promise<number> {
-	const pr = await deps.gh.createPr({ title: entity.title, head: entity.changeBranch, base: targetBranch, body: bodyFor(entity) })
+async function createCloseOutPr(
+	entity: CloseOutEntity,
+	deps: CloseOutDeps,
+	targetBranch: string,
+	tag: string,
+): Promise<number> {
+	const pr = await deps.gh.createPr({
+		title: entity.title,
+		head: entity.changeBranch,
+		base: targetBranch,
+		body: bodyFor(entity),
+	})
 	deps.log(`${tag} opened PR #${pr.number} ${entity.changeBranch} → ${targetBranch}`)
 	return pr.number
 }
 
-async function closeOutViaMerge(entity: CloseOutEntity, deps: CloseOutDeps, targetBranch: string, tag: string): Promise<void> {
+async function closeOutViaMerge(
+	entity: CloseOutEntity,
+	deps: CloseOutDeps,
+	targetBranch: string,
+	tag: string,
+): Promise<void> {
 	await mergeCloseOutBranch(entity, deps, targetBranch)
 	deps.log(`${tag} host-merged ${entity.changeBranch} into ${targetBranch}`)
 	await finalizeEntity(entity, deps)
@@ -98,7 +125,11 @@ async function mergeCloseOutBranch(entity: CloseOutEntity, deps: CloseOutDeps, t
 	await legacyMergeCloseOutBranch(entity, deps, targetBranch)
 }
 
-async function legacyMergeCloseOutBranch(entity: CloseOutEntity, deps: CloseOutDeps, targetBranch: string): Promise<void> {
+async function legacyMergeCloseOutBranch(
+	entity: CloseOutEntity,
+	deps: CloseOutDeps,
+	targetBranch: string,
+): Promise<void> {
 	await requireMergeConflictPreflight({
 		git: deps.git,
 		destinationRef: targetBranch,
@@ -120,7 +151,11 @@ async function legacyMergeCloseOutBranch(entity: CloseOutEntity, deps: CloseOutD
 	await deps.git.push(targetBranch)
 }
 
-async function restoreAfterFailedCloseOutMerge(current: string, targetBranch: string, deps: CloseOutDeps): Promise<void> {
+async function restoreAfterFailedCloseOutMerge(
+	current: string,
+	targetBranch: string,
+	deps: CloseOutDeps,
+): Promise<void> {
 	if (current !== targetBranch && (await deps.git.branchExists(current))) await deps.git.checkout(current)
 }
 
@@ -220,13 +255,25 @@ if (import.meta.vitest) {
 		test('merge conflict preflight stops legacy Close-out merge before checkout', async () => {
 			const { storage, closed } = fakeStorage()
 			const { git, calls } = fakeGit()
-			git.mergeConflictPreflight = async () => ({ ok: false, files: ['README.md'], messages: 'CONFLICT (content): README.md' })
+			git.mergeConflictPreflight = async () => ({
+				ok: false,
+				files: ['README.md'],
+				messages: 'CONFLICT (content): README.md',
+			})
 			const { gh } = recordingGhOps()
 
-			await expect(runCloseOut(
-				{ kind: 'change', id: '3', changeBranch: '3-feat', targetBranch: 'release/1.2', title: 'Feat' },
-				{ storage, git, gh, log: () => {}, config: { pr: false, deleteBranch: 'never', mergeNoVerify: false } },
-			)).rejects.toThrow(/README\.md/)
+			await expect(
+				runCloseOut(
+					{ kind: 'change', id: '3', changeBranch: '3-feat', targetBranch: 'release/1.2', title: 'Feat' },
+					{
+						storage,
+						git,
+						gh,
+						log: () => {},
+						config: { pr: false, deleteBranch: 'never', mergeNoVerify: false },
+					},
+				),
+			).rejects.toThrow(/README\.md/)
 
 			expect(calls).not.toContain('checkout(release/1.2)')
 			expect(calls).not.toContain('mergeNoFf(3-feat)')
@@ -239,7 +286,13 @@ if (import.meta.vitest) {
 			const { gh } = recordingGhOps()
 			await runCloseOut(
 				{ kind: 'change', id: '5', changeBranch: 'change/5-x', targetBranch: 'main', title: 'X' },
-				{ storage, git, gh, log: () => {}, config: { pr: false, deleteBranch: 'prompt', mergeNoVerify: false } },
+				{
+					storage,
+					git,
+					gh,
+					log: () => {},
+					config: { pr: false, deleteBranch: 'prompt', mergeNoVerify: false },
+				},
 			)
 			expect(calls.find((c) => c.startsWith('deleteBranch'))).toBeUndefined()
 		})
@@ -253,7 +306,13 @@ if (import.meta.vitest) {
 			})
 			await runCloseOut(
 				{ kind: 'change', id: '3', changeBranch: '3-feat', targetBranch: 'release/1.2', title: 'Feat' },
-				{ storage, git, gh, log: (m) => logs.push(m), config: { pr: true, deleteBranch: 'never', mergeNoVerify: false } },
+				{
+					storage,
+					git,
+					gh,
+					log: (m) => logs.push(m),
+					config: { pr: true, deleteBranch: 'never', mergeNoVerify: false },
+				},
 			)
 			expect(calls.map((c) => c[0])).not.toContain('createPr')
 			expect(logs.join('\n')).toContain('existing draft Close-out PR #21')

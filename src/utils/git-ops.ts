@@ -4,9 +4,7 @@ import { exec, parseSemver, tryExec } from './shell.ts'
 
 type VersionInfo = { installed: boolean; version?: string }
 
-export type MergeConflictPreflight =
-	| { ok: true }
-	| { ok: false; files: string[]; messages: string }
+export type MergeConflictPreflight = { ok: true } | { ok: false; files: string[]; messages: string }
 
 /**
  * Single canonical surface for every git operation trowel performs against
@@ -70,7 +68,10 @@ export type GitOps = {
 
 // Branch-stable inspection surface for entity read commands. These methods may fetch
 // remote refs, but they cannot checkout, create, or delete local branches.
-export type ReadOnlyGitFacts = Pick<GitOps, 'baseBranch' | 'branchExists' | 'commitsAhead' | 'fetch' | 'isMerged' | 'remoteBranchExists'>
+export type ReadOnlyGitFacts = Pick<
+	GitOps,
+	'baseBranch' | 'branchExists' | 'commitsAhead' | 'fetch' | 'isMerged' | 'remoteBranchExists'
+>
 
 export function branchStableGitFacts(git: GitOps): ReadOnlyGitFacts {
 	return {
@@ -167,7 +168,9 @@ function isObjectIdLine(line: string | undefined): boolean {
 function preflightUnavailableError(destinationRef: string, sourceRef: string, cause: Error): Error {
 	const { output } = mergeTreeErrorOutput(cause)
 	const suffix = output ? `\n${output}` : ''
-	return new Error(`merge conflict preflight is unavailable for '${sourceRef}' into '${destinationRef}'; upgrade Git to a version that supports 'git merge-tree --write-tree'.${suffix}`)
+	return new Error(
+		`merge conflict preflight is unavailable for '${sourceRef}' into '${destinationRef}'; upgrade Git to a version that supports 'git merge-tree --write-tree'.${suffix}`,
+	)
 }
 
 export function createRepoGit(projectRoot: string): GitOps {
@@ -182,7 +185,14 @@ export function createRepoGit(projectRoot: string): GitOps {
 			child.on('error', reject)
 			child.on('close', (code, signal) => {
 				if (code === 0) resolve()
-				else reject(new Error(signal ? `git ${args.join(' ')} terminated by ${signal}` : `git ${args.join(' ')} exited with code ${String(code)}`))
+				else
+					reject(
+						new Error(
+							signal
+								? `git ${args.join(' ')} terminated by ${signal}`
+								: `git ${args.join(' ')} exited with code ${String(code)}`,
+						),
+					)
 			})
 		})
 	}
@@ -234,7 +244,16 @@ export function createRepoGit(projectRoot: string): GitOps {
 			await gitOrThrow(['merge', '--abort'], worktreePath)
 		},
 		mergeConflictPreflight: async (destinationRef, sourceRef, cwd = projectRoot) => {
-			const r = await tryExec('git', ['-C', cwd, 'merge-tree', '--write-tree', '--messages', '--name-only', destinationRef, sourceRef])
+			const r = await tryExec('git', [
+				'-C',
+				cwd,
+				'merge-tree',
+				'--write-tree',
+				'--messages',
+				'--name-only',
+				destinationRef,
+				sourceRef,
+			])
 			if (r.ok) return { ok: true }
 			const { code, output } = mergeTreeErrorOutput(r.error)
 			if (code !== 1) throw preflightUnavailableError(destinationRef, sourceRef, r.error)
@@ -265,7 +284,13 @@ export function createRepoGit(projectRoot: string): GitOps {
 			return r.ok ? r.stdout.trim() : ''
 		},
 		baseBranch: async () => {
-			const result = await tryExec('git', ['-C', projectRoot, 'symbolic-ref', '--short', 'refs/remotes/origin/HEAD'])
+			const result = await tryExec('git', [
+				'-C',
+				projectRoot,
+				'symbolic-ref',
+				'--short',
+				'refs/remotes/origin/HEAD',
+			])
 			if (!result.ok) return 'main'
 			const trimmed = result.stdout.trim()
 			if (!trimmed) return 'main'
@@ -291,20 +316,31 @@ export function createRepoGit(projectRoot: string): GitOps {
 			const n = parseInt(r.stdout.trim(), 10)
 			return Number.isFinite(n) ? n : 0
 		},
-		commitDate: async (ref, worktreePath) => (await gitOrThrow(['log', '-1', '--format=%cI', ref], worktreePath)).trim(),
+		commitDate: async (ref, worktreePath) =>
+			(await gitOrThrow(['log', '-1', '--format=%cI', ref], worktreePath)).trim(),
 		nonMergeCommitSubjects: async (fromExclusive, toInclusive, worktreePath) => {
-			const stdout = await gitOrThrow(['log', '--no-merges', '--format=%s', `${fromExclusive}..${toInclusive}`], worktreePath)
-			return stdout.split('\n').map((line) => line.trim()).filter(Boolean)
+			const stdout = await gitOrThrow(
+				['log', '--no-merges', '--format=%s', `${fromExclusive}..${toInclusive}`],
+				worktreePath,
+			)
+			return stdout
+				.split('\n')
+				.map((line) => line.trim())
+				.filter(Boolean)
 		},
 		listLocalBranches: async () => {
 			const r = await tryExec('git', ['-C', projectRoot, 'branch', '--format=%(refname:short)'])
 			if (!r.ok) return []
-			return r.stdout.split('\n').map((line) => line.trim()).filter(Boolean)
+			return r.stdout
+				.split('\n')
+				.map((line) => line.trim())
+				.filter(Boolean)
 		},
 		deleteBranch: async (b) => {
 			await tryExec('git', ['-C', projectRoot, 'branch', '-q', '-D', b])
 		},
-		resolveRef: async (ref, worktreePath) => (await gitOrThrow(['rev-parse', '--verify', ref], worktreePath)).trim(),
+		resolveRef: async (ref, worktreePath) =>
+			(await gitOrThrow(['rev-parse', '--verify', ref], worktreePath)).trim(),
 		checkoutDetached: async (worktreePath, ref) => {
 			await gitOrThrow(['checkout', '-q', '--detach', ref], worktreePath)
 		},
@@ -348,7 +384,14 @@ export function createRepoGit(projectRoot: string): GitOps {
 		},
 		statusShortIn: async (worktreePath) => gitOrThrow(['status', '--short'], worktreePath),
 		isAncestor: async (ancestorRef, descendantRef) => {
-			const r = await tryExec('git', ['-C', projectRoot, 'merge-base', '--is-ancestor', ancestorRef, descendantRef])
+			const r = await tryExec('git', [
+				'-C',
+				projectRoot,
+				'merge-base',
+				'--is-ancestor',
+				ancestorRef,
+				descendantRef,
+			])
 			return r.ok
 		},
 		isWorkingTreeClean: async () => {
@@ -403,7 +446,11 @@ function setWorktreeHead(_result: WorktreeEntry[], current: PartialWorktreeEntry
 	return { ...current, head: line.slice('HEAD '.length).trim() }
 }
 
-function setWorktreeBranch(_result: WorktreeEntry[], current: PartialWorktreeEntry, line: string): PartialWorktreeEntry {
+function setWorktreeBranch(
+	_result: WorktreeEntry[],
+	current: PartialWorktreeEntry,
+	line: string,
+): PartialWorktreeEntry {
 	return { ...current, branch: normalizeBranchRef(line.slice('branch '.length).trim()) }
 }
 
@@ -411,7 +458,11 @@ function detachWorktreeBranch(_result: WorktreeEntry[], current: PartialWorktree
 	return { ...current, branch: null }
 }
 
-function startWorktreeEntry(result: WorktreeEntry[], current: PartialWorktreeEntry, line: string): PartialWorktreeEntry {
+function startWorktreeEntry(
+	result: WorktreeEntry[],
+	current: PartialWorktreeEntry,
+	line: string,
+): PartialWorktreeEntry {
 	pushCompleteWorktree(result, current)
 	return { path: line.slice('worktree '.length).trim(), branch: null }
 }
@@ -434,27 +485,39 @@ if (import.meta.vitest) {
 	describe('branchStableGitOps', () => {
 		test('allows branch-stable fact reads but rejects checkout/create/delete operations', async () => {
 			const calls: string[] = []
-			const git = branchStableGitOps(noopGitOps({
-				fetch: async (branch) => { calls.push(`fetch(${branch})`) },
-				remoteBranchExists: async (branch) => {
-					calls.push(`remoteBranchExists(${branch})`)
-					return true
-				},
-				nonMergeCommitSubjects: async (from, to) => {
-					calls.push(`nonMergeCommitSubjects(${from},${to})`)
-					return ['chunk one']
-				},
-			}))
+			const git = branchStableGitOps(
+				noopGitOps({
+					fetch: async (branch) => {
+						calls.push(`fetch(${branch})`)
+					},
+					remoteBranchExists: async (branch) => {
+						calls.push(`remoteBranchExists(${branch})`)
+						return true
+					},
+					nonMergeCommitSubjects: async (from, to) => {
+						calls.push(`nonMergeCommitSubjects(${from},${to})`)
+						return ['chunk one']
+					},
+				}),
+			)
 
 			await git.fetch('change-1')
 			expect(await git.remoteBranchExists('change-1')).toBe(true)
 			expect(await git.nonMergeCommitSubjects('main', 'lane-1')).toEqual(['chunk one'])
 			await expect(git.checkout('change-1')).rejects.toThrow(/git\.checkout is not allowed/)
-			await expect(git.createLocalBranch('change-1', 'main')).rejects.toThrow(/git\.createLocalBranch is not allowed/)
+			await expect(git.createLocalBranch('change-1', 'main')).rejects.toThrow(
+				/git\.createLocalBranch is not allowed/,
+			)
 			await expect(git.deleteBranch('change-1')).rejects.toThrow(/git\.deleteBranch is not allowed/)
 			await expect(git.mergeSquashIn('/tmp/wt', 'lane-1')).rejects.toThrow(/git\.mergeSquashIn is not allowed/)
-			await expect(git.commitWithTemplateIn('/tmp/wt', '/tmp/template')).rejects.toThrow(/git\.commitWithTemplateIn is not allowed/)
-			expect(calls).toEqual(['fetch(change-1)', 'remoteBranchExists(change-1)', 'nonMergeCommitSubjects(main,lane-1)'])
+			await expect(git.commitWithTemplateIn('/tmp/wt', '/tmp/template')).rejects.toThrow(
+				/git\.commitWithTemplateIn is not allowed/,
+			)
+			expect(calls).toEqual([
+				'fetch(change-1)',
+				'remoteBranchExists(change-1)',
+				'nonMergeCommitSubjects(main,lane-1)',
+			])
 		})
 	})
 

@@ -21,7 +21,8 @@ const RESUME_RULES: ResumeRule[] = [
 	{ state: 'integrate', matches: (slice) => slice.state === 'audited' },
 	{
 		state: 'audit',
-		matches: (slice, config, changeBranch) => slice.state === 'implemented' && auditApplies(slice, config, changeBranch),
+		matches: (slice, config, changeBranch) =>
+			slice.state === 'implemented' && auditApplies(slice, config, changeBranch),
 	},
 	{ state: 'integrate', matches: (slice) => slice.state === 'implemented' },
 	{ state: 'implement', matches: (slice) => slice.state === 'open' },
@@ -60,7 +61,9 @@ if (import.meta.vitest) {
 
 	describe('classify', () => {
 		test('done → done', () => {
-			expect(classify(makeSlice({ state: 'done', closedAt: '2026-06-04T00:00:00.000Z' }), config, 'change-branch')).toBe('done')
+			expect(
+				classify(makeSlice({ state: 'done', closedAt: '2026-06-04T00:00:00.000Z' }), config, 'change-branch'),
+			).toBe('done')
 		})
 
 		test('draft → done (slice is waiting on the user)', () => {
@@ -68,11 +71,15 @@ if (import.meta.vitest) {
 		})
 
 		test('landed → finalize', () => {
-			expect(classify(makeSlice({ state: 'landed', prState: 'merged' }), config, 'change-branch')).toBe('finalize')
+			expect(classify(makeSlice({ state: 'landed', prState: 'merged' }), config, 'change-branch')).toBe(
+				'finalize',
+			)
 		})
 
 		test('awaiting-review → done (awaiting human merge)', () => {
-			expect(classify(makeSlice({ state: 'awaiting-review', prState: 'ready' }), config, 'change-branch')).toBe('done')
+			expect(classify(makeSlice({ state: 'awaiting-review', prState: 'ready' }), config, 'change-branch')).toBe(
+				'done',
+			)
 		})
 
 		test('draft PR without milestones → done (waits for process milestones)', () => {
@@ -80,25 +87,39 @@ if (import.meta.vitest) {
 		})
 
 		test('blocked → blocked', () => {
-			expect(classify(makeSlice({ state: 'blocked', blockedBy: ['s0'] }), config, 'change-branch')).toBe('blocked')
+			expect(classify(makeSlice({ state: 'blocked', blockedBy: ['s0'] }), config, 'change-branch')).toBe(
+				'blocked',
+			)
 		})
 
 		test('needs-revision with PR review feedback → review', () => {
-			expect(classify(makeSlice({ state: 'needs-revision', needsRevision: true, prState: 'ready' }), config, 'change-branch')).toBe(
-				'review',
-			)
+			expect(
+				classify(
+					makeSlice({ state: 'needs-revision', needsRevision: true, prState: 'ready' }),
+					config,
+					'change-branch',
+				),
+			).toBe('review')
 		})
 
 		test('implemented distinct Slice branch + work.audit → audit', () => {
-			expect(classify(makeSlice({ state: 'implemented', implementedAt: '2026-06-04T00:00:00.000Z' }), config, 'change-branch')).toBe(
-				'audit',
-			)
+			expect(
+				classify(
+					makeSlice({ state: 'implemented', implementedAt: '2026-06-04T00:00:00.000Z' }),
+					config,
+					'change-branch',
+				),
+			).toBe('audit')
 		})
 
 		test('implemented shared branch + work.audit → integrate (Auditing silently skipped)', () => {
 			expect(
 				classify(
-					makeSlice({ state: 'implemented', implementedAt: '2026-06-04T00:00:00.000Z', sliceBranch: 'change-branch' }),
+					makeSlice({
+						state: 'implemented',
+						implementedAt: '2026-06-04T00:00:00.000Z',
+						sliceBranch: 'change-branch',
+					}),
 					config,
 					'change-branch',
 				),

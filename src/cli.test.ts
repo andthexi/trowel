@@ -28,7 +28,12 @@ vi.mock('./commands/change-start.ts', () => ({ changeStart: mocks.start }))
 vi.mock('./commands/config.ts', () => ({ showConfig: vi.fn(async () => {}) }))
 vi.mock('./commands/doctor.ts', () => ({ doctor: mocks.doctor }))
 vi.mock('./commands/init.ts', () => ({ init: mocks.init }))
-vi.mock('./commands/lane/index.ts', () => ({ laneClose: mocks.laneClose, laneContinue: mocks.laneContinue, laneList: mocks.laneList, laneStart: mocks.laneStart }))
+vi.mock('./commands/lane/index.ts', () => ({
+	laneClose: mocks.laneClose,
+	laneContinue: mocks.laneContinue,
+	laneList: mocks.laneList,
+	laneStart: mocks.laneStart,
+}))
 vi.mock('./commands/list/index.ts', () => ({ list: mocks.list }))
 vi.mock('./commands/ship/index.ts', () => ({ shipChange: mocks.ship }))
 vi.mock('./commands/status/index.ts', () => ({ statusChange: mocks.status }))
@@ -37,7 +42,10 @@ vi.mock('./commands/work/index.ts', () => ({ changeWork: mocks.work }))
 const originalArgv = process.argv
 
 function stdin(text: string): void {
-	vi.spyOn(process.stdin, Symbol.asyncIterator).mockImplementation(async function* () { yield Buffer.from(text); return undefined })
+	vi.spyOn(process.stdin, Symbol.asyncIterator).mockImplementation(async function* () {
+		yield Buffer.from(text)
+		return undefined
+	})
 }
 
 async function expectRejected(args: string[], input: string, error: RegExp): Promise<void> {
@@ -95,7 +103,10 @@ test.each([
 	const temp = mkdtempSync(path.join(tmpdir(), 'trowel-cli-options-'))
 	try {
 		const cli = path.resolve(import.meta.dirname, 'main.ts')
-		const result = spawnSync(process.execPath, ['--import', import.meta.resolve('tsx'), cli, ...args], { cwd: temp, encoding: 'utf8' })
+		const result = spawnSync(process.execPath, ['--import', import.meta.resolve('tsx'), cli, ...args], {
+			cwd: temp,
+			encoding: 'utf8',
+		})
 		expect(result.status).toBe(1)
 		expect(result.stderr).toMatch(error)
 		expect(result.stderr).not.toMatch(/no project root found/)

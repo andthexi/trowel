@@ -108,7 +108,8 @@ export type PrMergeabilityFacts = {
 	state: 'OPEN' | 'CLOSED' | 'MERGED' | string
 	isDraft: boolean
 	mergeable?: 'MERGEABLE' | 'CONFLICTING' | 'UNKNOWN' | string | null
-	mergeStateStatus?: 'CLEAN' | 'DIRTY' | 'UNKNOWN' | 'BLOCKED' | 'BEHIND' | 'UNSTABLE' | 'DRAFT' | 'HAS_HOOKS' | string | null
+	mergeStateStatus?:
+		'CLEAN' | 'DIRTY' | 'UNKNOWN' | 'BLOCKED' | 'BEHIND' | 'UNSTABLE' | 'DRAFT' | 'HAS_HOOKS' | string | null
 }
 
 export type LineCommentRaw = {
@@ -161,7 +162,15 @@ export type GhOps = {
 	 * Look up the most recent PR for `head` regardless of state. Returns null when no PR exists.
 	 * Used by state computation to detect that a Close-out PR has been merged on GitHub.
 	 */
-	findAnyPrByHead(head: string): Promise<{ number: number; state: 'OPEN' | 'CLOSED' | 'MERGED'; isDraft?: boolean; labels?: Array<{ name: string }>; reviewDecision?: 'CHANGES_REQUESTED' | 'APPROVED' | 'REVIEW_REQUIRED' | string | null } | null>
+	findAnyPrByHead(
+		head: string,
+	): Promise<{
+		number: number
+		state: 'OPEN' | 'CLOSED' | 'MERGED'
+		isDraft?: boolean
+		labels?: Array<{ name: string }>
+		reviewDecision?: 'CHANGES_REQUESTED' | 'APPROVED' | 'REVIEW_REQUIRED' | string | null
+	} | null>
 	viewPrMergeability(prNumber: number): Promise<PrMergeabilityFacts>
 	closePr(prNumber: number, opts?: { comment?: string }): Promise<void>
 	mergePr(prNumber: number, method: ShipMergeMethod): Promise<void>
@@ -198,7 +207,11 @@ export function createGh(runner: GhRunner = (args) => tryExec('gh', args)): GhOp
 		// A DELETE 404 is harmless only if the exact issue is accessible and the
 		// requested label is absent. Read all pages, including concurrent changes.
 		const labels = await ghPaginatedArray<{ name: string }>(['api', '--paginate', '--slurp', endpoint])
-		if (!Array.isArray(labels) || labels.some((entry) => typeof entry?.name !== 'string' || entry.name.toLowerCase() === label.toLowerCase())) throw result.error
+		if (
+			!Array.isArray(labels) ||
+			labels.some((entry) => typeof entry?.name !== 'string' || entry.name.toLowerCase() === label.toLowerCase())
+		)
+			throw result.error
 	}
 
 	return {
@@ -269,7 +282,14 @@ export function createGh(runner: GhRunner = (args) => tryExec('gh', args)): GhOp
 		},
 		async closeIssue(id, opts) {
 			if (opts?.comment !== undefined)
-				await ghOrThrow(['api', '-X', 'POST', `repos/{owner}/{repo}/issues/${id}/comments`, '-f', `body=${opts.comment}`])
+				await ghOrThrow([
+					'api',
+					'-X',
+					'POST',
+					`repos/{owner}/{repo}/issues/${id}/comments`,
+					'-f',
+					`body=${opts.comment}`,
+				])
 			await ghOrThrow(['api', '-X', 'PATCH', `repos/{owner}/{repo}/issues/${id}`, '-f', 'state=closed'])
 		},
 		async reopenIssue(id) {
@@ -279,15 +299,28 @@ export function createGh(runner: GhRunner = (args) => tryExec('gh', args)): GhOp
 			await ghOrThrow(['api', '-X', 'PATCH', `repos/{owner}/{repo}/issues/${id}`, '-f', `body=${body}`])
 		},
 		async editIssueLabels(id, { add = [], remove = [] }) {
-			if (add.length > 0) await ghOrThrow(['api', '-X', 'POST', `repos/{owner}/{repo}/issues/${id}/labels`, ...labelFields(add)])
+			if (add.length > 0)
+				await ghOrThrow(['api', '-X', 'POST', `repos/{owner}/{repo}/issues/${id}/labels`, ...labelFields(add)])
 			for (const label of remove) await removeIssueLabel(id, label)
 		},
 
 		async listSubIssues(changeId) {
-			return ghPaginatedArray<RawSubIssue>(['api', '--paginate', '--slurp', `repos/{owner}/{repo}/issues/${changeId}/sub_issues`])
+			return ghPaginatedArray<RawSubIssue>([
+				'api',
+				'--paginate',
+				'--slurp',
+				`repos/{owner}/{repo}/issues/${changeId}/sub_issues`,
+			])
 		},
 		async addSubIssue(changeId, internalId) {
-			await ghOrThrow(['api', '-X', 'POST', `repos/{owner}/{repo}/issues/${changeId}/sub_issues`, '-F', `sub_issue_id=${internalId}`])
+			await ghOrThrow([
+				'api',
+				'-X',
+				'POST',
+				`repos/{owner}/{repo}/issues/${changeId}/sub_issues`,
+				'-F',
+				`sub_issue_id=${internalId}`,
+			])
 		},
 		async listBlockedBy(issueId) {
 			return ghPaginatedArray<BlockerEntry>([
@@ -308,7 +341,12 @@ export function createGh(runner: GhRunner = (args) => tryExec('gh', args)): GhOp
 			])
 		},
 		async removeBlockedBy(issueId, internalId) {
-			await ghOrThrow(['api', '-X', 'DELETE', `repos/{owner}/{repo}/issues/${issueId}/dependencies/blocked_by/${internalId}`])
+			await ghOrThrow([
+				'api',
+				'-X',
+				'DELETE',
+				`repos/{owner}/{repo}/issues/${issueId}/dependencies/blocked_by/${internalId}`,
+			])
 		},
 
 		async createPr({ title, head, base, body }) {
@@ -326,7 +364,12 @@ export function createGh(runner: GhRunner = (args) => tryExec('gh', args)): GhOp
 				'-f',
 				`body=${body}`,
 			])
-			return { number: pr.number, headRefName: pr.head?.ref ?? '', isDraft: pr.draft ?? false, url: pr.html_url ?? `#${pr.number}` }
+			return {
+				number: pr.number,
+				headRefName: pr.head?.ref ?? '',
+				isDraft: pr.draft ?? false,
+				url: pr.html_url ?? `#${pr.number}`,
+			}
 		},
 		async findPrNumberByHead(head) {
 			const prs = await ghJson<Array<{ number: number }>>(['pr', 'list', '--head', head, '--json', 'number'])
@@ -335,23 +378,59 @@ export function createGh(runner: GhRunner = (args) => tryExec('gh', args)): GhOp
 			return pr.number
 		},
 		async findAnyPrByHead(head) {
-			const r = await runner(['pr', 'list', '--head', head, '--state', 'all', '--json', 'number,state,isDraft,labels,reviewDecision'])
+			const r = await runner([
+				'pr',
+				'list',
+				'--head',
+				head,
+				'--state',
+				'all',
+				'--json',
+				'number,state,isDraft,labels,reviewDecision',
+			])
 			return r.ok ? parseAnyPrByHeadList(r.stdout) : null
 		},
 		async viewPrMergeability(prNumber) {
-			const out = await ghOrThrow(['pr', 'view', String(prNumber), '--json', 'state,isDraft,mergeable,mergeStateStatus'])
+			const out = await ghOrThrow([
+				'pr',
+				'view',
+				String(prNumber),
+				'--json',
+				'state,isDraft,mergeable,mergeStateStatus',
+			])
 			return JSON.parse(out) as PrMergeabilityFacts
 		},
 		async closePr(prNumber, opts) {
 			if (opts?.comment !== undefined)
-				await ghOrThrow(['api', '-X', 'POST', `repos/{owner}/{repo}/issues/${prNumber}/comments`, '-f', `body=${opts.comment}`])
+				await ghOrThrow([
+					'api',
+					'-X',
+					'POST',
+					`repos/{owner}/{repo}/issues/${prNumber}/comments`,
+					'-f',
+					`body=${opts.comment}`,
+				])
 			await ghOrThrow(['api', '-X', 'PATCH', `repos/{owner}/{repo}/pulls/${prNumber}`, '-f', 'state=closed'])
 		},
 		async mergePr(prNumber, method) {
-			await ghOrThrow(['api', '-X', 'PUT', `repos/{owner}/{repo}/pulls/${prNumber}/merge`, '-f', `merge_method=${method}`])
+			await ghOrThrow([
+				'api',
+				'-X',
+				'PUT',
+				`repos/{owner}/{repo}/pulls/${prNumber}/merge`,
+				'-f',
+				`merge_method=${method}`,
+			])
 		},
 		async listOpenPrs(opts) {
-			const args = ['pr', 'list', '--state', 'open', '--json', 'number,headRefName,isDraft,url,labels,reviewDecision']
+			const args = [
+				'pr',
+				'list',
+				'--state',
+				'open',
+				'--json',
+				'number,headRefName,isDraft,url,labels,reviewDecision',
+			]
 			if (opts?.base !== undefined) {
 				args.splice(2, 0, '--base', opts.base)
 			}
@@ -360,10 +439,20 @@ export function createGh(runner: GhRunner = (args) => tryExec('gh', args)): GhOp
 		},
 
 		async fetchPrLineComments(prNumber) {
-			return ghPaginatedArray<LineCommentRaw>(['api', '--paginate', '--slurp', `repos/{owner}/{repo}/pulls/${prNumber}/comments`])
+			return ghPaginatedArray<LineCommentRaw>([
+				'api',
+				'--paginate',
+				'--slurp',
+				`repos/{owner}/{repo}/pulls/${prNumber}/comments`,
+			])
 		},
 		async fetchPrReviews(prNumber) {
-			const reviews = await ghPaginatedArray<ApiReview>(['api', '--paginate', '--slurp', `repos/{owner}/{repo}/pulls/${prNumber}/reviews`])
+			const reviews = await ghPaginatedArray<ApiReview>([
+				'api',
+				'--paginate',
+				'--slurp',
+				`repos/{owner}/{repo}/pulls/${prNumber}/reviews`,
+			])
 			return reviews.map((review) => ({
 				author: { login: review.user.login },
 				submittedAt: review.submitted_at,
@@ -372,18 +461,47 @@ export function createGh(runner: GhRunner = (args) => tryExec('gh', args)): GhOp
 			}))
 		},
 		async fetchPrThread(prNumber) {
-			const comments = await ghPaginatedArray<ApiIssueComment>(['api', '--paginate', '--slurp', `repos/{owner}/{repo}/issues/${prNumber}/comments`])
-			return comments.map((comment) => ({ author: { login: comment.user.login }, createdAt: comment.created_at, body: comment.body }))
+			const comments = await ghPaginatedArray<ApiIssueComment>([
+				'api',
+				'--paginate',
+				'--slurp',
+				`repos/{owner}/{repo}/issues/${prNumber}/comments`,
+			])
+			return comments.map((comment) => ({
+				author: { login: comment.user.login },
+				createdAt: comment.created_at,
+				body: comment.body,
+			}))
 		},
 	}
 }
 
-type AnyPrByHead = { number: number; state: 'OPEN' | 'CLOSED' | 'MERGED'; isDraft?: boolean; labels?: Array<{ name: string }>; reviewDecision?: 'CHANGES_REQUESTED' | 'APPROVED' | 'REVIEW_REQUIRED' | string | null }
+type AnyPrByHead = {
+	number: number
+	state: 'OPEN' | 'CLOSED' | 'MERGED'
+	isDraft?: boolean
+	labels?: Array<{ name: string }>
+	reviewDecision?: 'CHANGES_REQUESTED' | 'APPROVED' | 'REVIEW_REQUIRED' | string | null
+}
 
 function parseAnyPrByHeadList(stdout: string): AnyPrByHead | null {
-	const prs = JSON.parse(stdout) as Array<{ number: number; state: string; isDraft?: boolean; labels?: Array<{ name: string }>; reviewDecision?: string | null }>
+	const prs = JSON.parse(stdout) as Array<{
+		number: number
+		state: string
+		isDraft?: boolean
+		labels?: Array<{ name: string }>
+		reviewDecision?: string | null
+	}>
 	const pr = prs[0]
-	return pr ? { number: pr.number, state: normalizePrState(pr.state), isDraft: pr.isDraft, labels: pr.labels, reviewDecision: pr.reviewDecision } : null
+	return pr
+		? {
+				number: pr.number,
+				state: normalizePrState(pr.state),
+				isDraft: pr.isDraft,
+				labels: pr.labels,
+				reviewDecision: pr.reviewDecision,
+			}
+		: null
 }
 
 function normalizePrState(state: string): AnyPrByHead['state'] {
@@ -422,14 +540,18 @@ if (import.meta.vitest) {
 
 	describe('createGh: environment probes', () => {
 		test('detectVersion parses the semver out of `gh --version` stdout', async () => {
-			const { runner, calls } = makeRunner([{ match: (a) => a[0] === '--version', respond: ok('gh version 2.50.0 (2026-04-01)\n') }])
+			const { runner, calls } = makeRunner([
+				{ match: (a) => a[0] === '--version', respond: ok('gh version 2.50.0 (2026-04-01)\n') },
+			])
 			const v = await createGh(runner).detectVersion()
 			expect(v).toEqual({ installed: true, version: '2.50.0' })
 			expect(calls[0]).toEqual(['--version'])
 		})
 
 		test('detectVersion reports installed:false when gh is not on PATH', async () => {
-			const { runner } = makeRunner([{ match: (a) => a[0] === '--version', respond: { ok: false, error: new Error('ENOENT') } }])
+			const { runner } = makeRunner([
+				{ match: (a) => a[0] === '--version', respond: { ok: false, error: new Error('ENOENT') } },
+			])
 			expect(await createGh(runner).detectVersion()).toEqual({ installed: false })
 		})
 
@@ -443,7 +565,10 @@ if (import.meta.vitest) {
 
 		test('isAuthenticated returns false when `gh auth status` fails', async () => {
 			const { runner } = makeRunner([
-				{ match: (a) => a[0] === 'auth' && a[1] === 'status', respond: { ok: false, error: new Error('not logged in') } },
+				{
+					match: (a) => a[0] === 'auth' && a[1] === 'status',
+					respond: { ok: false, error: new Error('not logged in') },
+				},
 			])
 			expect(await createGh(runner).isAuthenticated()).toBe(false)
 		})
@@ -452,8 +577,14 @@ if (import.meta.vitest) {
 	describe('createGh: issue methods', () => {
 		test('removing an absent label succeeds only after reading the accessible issue labels', async () => {
 			const { runner, calls } = makeRunner([
-				{ match: (a) => a.includes('DELETE'), respond: { ok: false, error: new Error('gh: Label does not exist (HTTP 404)') } },
-				{ match: (a) => a.join(' ') === 'api --paginate --slurp repos/{owner}/{repo}/issues/7/labels', respond: ok('[[{"name":"unrelated"}]]') },
+				{
+					match: (a) => a.includes('DELETE'),
+					respond: { ok: false, error: new Error('gh: Label does not exist (HTTP 404)') },
+				},
+				{
+					match: (a) => a.join(' ') === 'api --paginate --slurp repos/{owner}/{repo}/issues/7/labels',
+					respond: ok('[[{"name":"unrelated"}]]'),
+				},
 			])
 			await createGh(runner).editIssueLabels(7, { remove: ['ready-for-agent'] })
 			await createGh(runner).editIssueLabels(7, { remove: ['ready-for-agent'] })
@@ -461,35 +592,58 @@ if (import.meta.vitest) {
 			expect(calls[1]).toEqual(['api', '--paginate', '--slurp', 'repos/{owner}/{repo}/issues/7/labels'])
 		})
 
-		test.each(['ready-for-agent', 'needs-revision', 'custom / label'])('does not suppress 404 when %s remains present', async (label) => {
-			const error = new Error('gh: Not Found (HTTP 404)')
-			const { runner } = makeRunner([
-				{ match: (a) => a.includes('DELETE'), respond: { ok: false, error } },
-				{ match: () => true, respond: ok(JSON.stringify([{ name: label }])) },
-			])
-			await expect(createGh(runner).editIssueLabels(7, { remove: [label] })).rejects.toBe(error)
-		})
+		test.each(['ready-for-agent', 'needs-revision', 'custom / label'])(
+			'does not suppress 404 when %s remains present',
+			async (label) => {
+				const error = new Error('gh: Not Found (HTTP 404)')
+				const { runner } = makeRunner([
+					{ match: (a) => a.includes('DELETE'), respond: { ok: false, error } },
+					{ match: () => true, respond: ok(JSON.stringify([{ name: label }])) },
+				])
+				await expect(createGh(runner).editIssueLabels(7, { remove: [label] })).rejects.toBe(error)
+			},
+		)
 
-		test.each(['HTTP 403', 'HTTP 429', 'network unavailable', 'HTTP 500'])('preserves genuine deletion failure: %s', async (message) => {
-			const error = new Error(message)
-			const { runner, calls } = makeRunner([{ match: () => true, respond: { ok: false, error } }])
-			await expect(createGh(runner).editIssueLabels(7, { remove: ['ready-for-agent'] })).rejects.toBe(error)
-			expect(calls).toHaveLength(1)
-		})
+		test.each(['HTTP 403', 'HTTP 429', 'network unavailable', 'HTTP 500'])(
+			'preserves genuine deletion failure: %s',
+			async (message) => {
+				const error = new Error(message)
+				const { runner, calls } = makeRunner([{ match: () => true, respond: { ok: false, error } }])
+				await expect(createGh(runner).editIssueLabels(7, { remove: ['ready-for-agent'] })).rejects.toBe(error)
+				expect(calls).toHaveLength(1)
+			},
+		)
 
 		test('does not suppress 404 when exact-target verification fails', async () => {
-			const { runner } = makeRunner([{ match: () => true, respond: { ok: false, error: new Error('gh: Not Found (HTTP 404)') } }])
-			await expect(createGh(runner).editIssueLabels(7, { remove: ['ready-for-agent'] })).rejects.toThrow('HTTP 404')
+			const { runner } = makeRunner([
+				{ match: () => true, respond: { ok: false, error: new Error('gh: Not Found (HTTP 404)') } },
+			])
+			await expect(createGh(runner).editIssueLabels(7, { remove: ['ready-for-agent'] })).rejects.toThrow(
+				'HTTP 404',
+			)
 		})
 
 		test('handles another actor removing a custom label without replacing unrelated labels', async () => {
 			const label = 'custom / label'
 			const { runner, calls } = makeRunner([
-				{ match: (a) => a.includes('DELETE'), respond: { ok: false, error: Object.assign(new Error('command failed'), { stderr: 'gh: Label does not exist (HTTP 404)' }) } },
+				{
+					match: (a) => a.includes('DELETE'),
+					respond: {
+						ok: false,
+						error: Object.assign(new Error('command failed'), {
+							stderr: 'gh: Label does not exist (HTTP 404)',
+						}),
+					},
+				},
 				{ match: () => true, respond: ok('[{"name":"unrelated"}]') },
 			])
 			await createGh(runner).editIssueLabels(7, { remove: [label] })
-			expect(calls[0]).toEqual(['api', '-X', 'DELETE', 'repos/{owner}/{repo}/issues/7/labels/custom%20%2F%20label'])
+			expect(calls[0]).toEqual([
+				'api',
+				'-X',
+				'DELETE',
+				'repos/{owner}/{repo}/issues/7/labels/custom%20%2F%20label',
+			])
 			expect(calls).toHaveLength(2)
 		})
 
@@ -544,11 +698,22 @@ if (import.meta.vitest) {
 				},
 			])
 			await createGh(runner).createIssue({ title: 'T', body: 'B' })
-			expect(calls[0]).toEqual(['api', '-X', 'POST', 'repos/{owner}/{repo}/issues', '-f', 'title=T', '-f', 'body=B'])
+			expect(calls[0]).toEqual([
+				'api',
+				'-X',
+				'POST',
+				'repos/{owner}/{repo}/issues',
+				'-f',
+				'title=T',
+				'-f',
+				'body=B',
+			])
 		})
 
 		test('viewIssue throws when gh api fails (issue not found)', async () => {
-			const { runner } = makeRunner([{ match: () => true, respond: { ok: false, error: new Error('not found') } }])
+			const { runner } = makeRunner([
+				{ match: () => true, respond: { ok: false, error: new Error('not found') } },
+			])
 			await expect(createGh(runner).viewIssue(42)).rejects.toThrow(/not found/)
 		})
 
@@ -556,10 +721,28 @@ if (import.meta.vitest) {
 			const { runner, calls } = makeRunner([
 				{
 					match: () => true,
-					respond: ok(JSON.stringify({ id: 4200, number: 42, title: 'X', state: 'open', body: null, created_at: '2026-01-01T00:00:00Z', closed_at: null })),
+					respond: ok(
+						JSON.stringify({
+							id: 4200,
+							number: 42,
+							title: 'X',
+							state: 'open',
+							body: null,
+							created_at: '2026-01-01T00:00:00Z',
+							closed_at: null,
+						}),
+					),
 				},
 			])
-			expect(await createGh(runner).viewIssue(42)).toEqual({ number: 42, internalId: 4200, title: 'X', state: 'open', body: '', createdAt: '2026-01-01T00:00:00Z', closedAt: null })
+			expect(await createGh(runner).viewIssue(42)).toEqual({
+				number: 42,
+				internalId: 4200,
+				title: 'X',
+				state: 'open',
+				body: '',
+				createdAt: '2026-01-01T00:00:00Z',
+				closedAt: null,
+			})
 			expect(calls[0]).toEqual(['api', 'repos/{owner}/{repo}/issues/42'])
 		})
 
@@ -605,13 +788,24 @@ if (import.meta.vitest) {
 					match: () => true,
 					respond: ok(
 						JSON.stringify([
-							[{ id: 7000, number: 7, title: 't', state: 'open', created_at: '2026-05-01T00:00:00Z', body: null }],
+							[
+								{
+									id: 7000,
+									number: 7,
+									title: 't',
+									state: 'open',
+									created_at: '2026-05-01T00:00:00Z',
+									body: null,
+								},
+							],
 						]),
 					),
 				},
 			])
 			const out = await createGh(runner).listIssues({ label: 'change', state: 'open' })
-			expect(out).toEqual([{ number: 7, title: 't', createdAt: '2026-05-01T00:00:00Z', body: '', state: 'open', closedAt: null }])
+			expect(out).toEqual([
+				{ number: 7, title: 't', createdAt: '2026-05-01T00:00:00Z', body: '', state: 'open', closedAt: null },
+			])
 			expect(calls[0]).toEqual([
 				'api',
 				'--paginate',
@@ -632,7 +826,10 @@ if (import.meta.vitest) {
 	describe('createGh: sub-issue + blocker methods', () => {
 		test('listSubIssues paginates with --slurp and parses flattened pages', async () => {
 			const { runner, calls } = makeRunner([
-				{ match: () => true, respond: ok(JSON.stringify([[{ number: 1, title: 'a', body: '', state: 'open', labels: [] }]])) },
+				{
+					match: () => true,
+					respond: ok(JSON.stringify([[{ number: 1, title: 'a', body: '', state: 'open', labels: [] }]])),
+				},
 			])
 			const issues = await createGh(runner).listSubIssues(42)
 			expect(issues).toEqual([{ number: 1, title: 'a', body: '', state: 'open', labels: [] }])
@@ -642,25 +839,51 @@ if (import.meta.vitest) {
 		test('addSubIssue POSTs with sub_issue_id form', async () => {
 			const { runner, calls } = makeRunner([{ match: () => true, respond: ok() }])
 			await createGh(runner).addSubIssue(42, 999)
-			expect(calls[0]).toEqual(['api', '-X', 'POST', 'repos/{owner}/{repo}/issues/42/sub_issues', '-F', 'sub_issue_id=999'])
+			expect(calls[0]).toEqual([
+				'api',
+				'-X',
+				'POST',
+				'repos/{owner}/{repo}/issues/42/sub_issues',
+				'-F',
+				'sub_issue_id=999',
+			])
 		})
 
 		test('addBlockedBy POSTs with issue_id form', async () => {
 			const { runner, calls } = makeRunner([{ match: () => true, respond: ok() }])
 			await createGh(runner).addBlockedBy(57, 999)
-			expect(calls[0]).toEqual(['api', '-X', 'POST', 'repos/{owner}/{repo}/issues/57/dependencies/blocked_by', '-F', 'issue_id=999'])
+			expect(calls[0]).toEqual([
+				'api',
+				'-X',
+				'POST',
+				'repos/{owner}/{repo}/issues/57/dependencies/blocked_by',
+				'-F',
+				'issue_id=999',
+			])
 		})
 
 		test('listBlockedBy paginates with --slurp and parses flattened pages', async () => {
-			const { runner, calls } = makeRunner([{ match: () => true, respond: ok(JSON.stringify([[{ id: 999, number: 57 }]])) }])
+			const { runner, calls } = makeRunner([
+				{ match: () => true, respond: ok(JSON.stringify([[{ id: 999, number: 57 }]])) },
+			])
 			expect(await createGh(runner).listBlockedBy(58)).toEqual([{ id: 999, number: 57 }])
-			expect(calls[0]).toEqual(['api', '--paginate', '--slurp', 'repos/{owner}/{repo}/issues/58/dependencies/blocked_by'])
+			expect(calls[0]).toEqual([
+				'api',
+				'--paginate',
+				'--slurp',
+				'repos/{owner}/{repo}/issues/58/dependencies/blocked_by',
+			])
 		})
 
 		test('removeBlockedBy DELETEs the internal id', async () => {
 			const { runner, calls } = makeRunner([{ match: () => true, respond: ok() }])
 			await createGh(runner).removeBlockedBy(57, 999)
-			expect(calls[0]).toEqual(['api', '-X', 'DELETE', 'repos/{owner}/{repo}/issues/57/dependencies/blocked_by/999'])
+			expect(calls[0]).toEqual([
+				'api',
+				'-X',
+				'DELETE',
+				'repos/{owner}/{repo}/issues/57/dependencies/blocked_by/999',
+			])
 		})
 	})
 
@@ -699,7 +922,9 @@ if (import.meta.vitest) {
 		})
 
 		test('findPrNumberByHead parses structured gh pr list JSON', async () => {
-			const { runner, calls } = makeRunner([{ match: () => true, respond: ok(JSON.stringify([{ number: 168 }])) }])
+			const { runner, calls } = makeRunner([
+				{ match: () => true, respond: ok(JSON.stringify([{ number: 168 }])) },
+			])
 			expect(await createGh(runner).findPrNumberByHead('feature/x')).toBe(168)
 			expect(calls[0]).toEqual(['pr', 'list', '--head', 'feature/x', '--json', 'number'])
 		})
@@ -715,7 +940,14 @@ if (import.meta.vitest) {
 			])
 			const out = await createGh(runner).listOpenPrs()
 			expect(out).toEqual([{ number: 1, headRefName: 'a', isDraft: false }])
-			expect(calls[0]).toEqual(['pr', 'list', '--state', 'open', '--json', 'number,headRefName,isDraft,url,labels,reviewDecision'])
+			expect(calls[0]).toEqual([
+				'pr',
+				'list',
+				'--state',
+				'open',
+				'--json',
+				'number,headRefName,isDraft,url,labels,reviewDecision',
+			])
 		})
 
 		test('listOpenPrs with base filters by --base', async () => {
@@ -735,10 +967,38 @@ if (import.meta.vitest) {
 
 		test('findAnyPrByHead parses the first structured PR across all states', async () => {
 			const { runner, calls } = makeRunner([
-				{ match: () => true, respond: ok(JSON.stringify([{ number: 12, state: 'MERGED', isDraft: false, labels: [{ name: 'needs-revision' }], reviewDecision: 'CHANGES_REQUESTED' }])) },
+				{
+					match: () => true,
+					respond: ok(
+						JSON.stringify([
+							{
+								number: 12,
+								state: 'MERGED',
+								isDraft: false,
+								labels: [{ name: 'needs-revision' }],
+								reviewDecision: 'CHANGES_REQUESTED',
+							},
+						]),
+					),
+				},
 			])
-			expect(await createGh(runner).findAnyPrByHead('feature/x')).toEqual({ number: 12, state: 'MERGED', isDraft: false, labels: [{ name: 'needs-revision' }], reviewDecision: 'CHANGES_REQUESTED' })
-			expect(calls[0]).toEqual(['pr', 'list', '--head', 'feature/x', '--state', 'all', '--json', 'number,state,isDraft,labels,reviewDecision'])
+			expect(await createGh(runner).findAnyPrByHead('feature/x')).toEqual({
+				number: 12,
+				state: 'MERGED',
+				isDraft: false,
+				labels: [{ name: 'needs-revision' }],
+				reviewDecision: 'CHANGES_REQUESTED',
+			})
+			expect(calls[0]).toEqual([
+				'pr',
+				'list',
+				'--head',
+				'feature/x',
+				'--state',
+				'all',
+				'--json',
+				'number,state,isDraft,labels,reviewDecision',
+			])
 		})
 
 		test('closePr comments when provided, then patches PR state closed', async () => {
@@ -752,7 +1012,10 @@ if (import.meta.vitest) {
 
 		test('viewPrMergeability queries GitHub mergeability fields', async () => {
 			const { runner, calls } = makeRunner([
-				{ match: () => true, respond: ok('{"state":"OPEN","isDraft":false,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN"}') },
+				{
+					match: () => true,
+					respond: ok('{"state":"OPEN","isDraft":false,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN"}'),
+				},
 			])
 			expect(await createGh(runner).viewPrMergeability(12)).toEqual({
 				state: 'OPEN',
@@ -766,7 +1029,14 @@ if (import.meta.vitest) {
 		test('mergePr uses the PR merge API with the configured method', async () => {
 			const { runner, calls } = makeRunner([{ match: () => true, respond: ok('{}') }])
 			await createGh(runner).mergePr(12, 'squash')
-			expect(calls[0]).toEqual(['api', '-X', 'PUT', 'repos/{owner}/{repo}/pulls/12/merge', '-f', 'merge_method=squash'])
+			expect(calls[0]).toEqual([
+				'api',
+				'-X',
+				'PUT',
+				'repos/{owner}/{repo}/pulls/12/merge',
+				'-f',
+				'merge_method=squash',
+			])
 		})
 	})
 
@@ -781,7 +1051,9 @@ if (import.meta.vitest) {
 			const { runner, calls } = makeRunner([
 				{
 					match: () => true,
-					respond: ok(JSON.stringify([{ user: { login: 'r' }, submitted_at: 't', body: 'b', state: 'COMMENTED' }])),
+					respond: ok(
+						JSON.stringify([{ user: { login: 'r' }, submitted_at: 't', body: 'b', state: 'COMMENTED' }]),
+					),
 				},
 			])
 			const out = await createGh(runner).fetchPrReviews(168)
@@ -791,7 +1063,10 @@ if (import.meta.vitest) {
 
 		test('fetchPrThread maps issue comment API fields', async () => {
 			const { runner, calls } = makeRunner([
-				{ match: () => true, respond: ok(JSON.stringify([{ user: { login: 'r' }, created_at: 't', body: 'b' }])) },
+				{
+					match: () => true,
+					respond: ok(JSON.stringify([{ user: { login: 'r' }, created_at: 't', body: 'b' }])),
+				},
 			])
 			const out = await createGh(runner).fetchPrThread(168)
 			expect(out).toEqual([{ author: { login: 'r' }, createdAt: 't', body: 'b' }])

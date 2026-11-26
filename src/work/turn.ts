@@ -20,7 +20,12 @@ export type SpawnTurnDeps = {
 	projectRoot: string
 	copyToWorktree: string[]
 	git: GitOps
-	runAgent: (args: { worktree: TurnWorktree; logPath: string; role: Role; branch: string }) => Promise<{ commits: number }>
+	runAgent: (args: {
+		worktree: TurnWorktree
+		logPath: string
+		role: Role
+		branch: string
+	}) => Promise<{ commits: number }>
 	log?: (m: string) => void
 }
 
@@ -35,7 +40,13 @@ export async function spawnTurn(args: SpawnTurnArgs, deps: SpawnTurnDeps): Promi
 	// See ADR `2026-05-12-sandcastle-integration.md` — pre-pivot the path included a runId
 	// suffix because worktrees were also per-Turn; post-pivot worktrees are per-branch and
 	// logs follow the same one-per-(target,role) shape.
-	const logPath = path.join(deps.projectRoot, '.trowel', 'logs', deps.changeId, `${turnTargetId(args)}-${args.role}.log`)
+	const logPath = path.join(
+		deps.projectRoot,
+		'.trowel',
+		'logs',
+		deps.changeId,
+		`${turnTargetId(args)}-${args.role}.log`,
+	)
 
 	const worktree = await ensureWorktree({
 		changeId: deps.changeId,
@@ -148,8 +159,18 @@ if (import.meta.vitest) {
 			// stale turn-out.json between Turns; spawnTurn must explicitly unlink it.
 			await writeFile(path.join(projectRoot, '.gitignore'), '.trowel/\n')
 			const { exec } = await import('node:child_process')
-			await new Promise<void>((res, rej) => exec('git add .gitignore && git commit -m "ignore trowel"', { cwd: projectRoot }, (err) => err ? rej(err) : res()))
-			await new Promise<void>((res, rej) => exec('git checkout feature && git merge main --no-edit && git checkout main', { cwd: projectRoot }, (err) => err ? rej(err) : res()))
+			await new Promise<void>((res, rej) =>
+				exec('git add .gitignore && git commit -m "ignore trowel"', { cwd: projectRoot }, (err) =>
+					err ? rej(err) : res(),
+				),
+			)
+			await new Promise<void>((res, rej) =>
+				exec(
+					'git checkout feature && git merge main --no-edit && git checkout main',
+					{ cwd: projectRoot },
+					(err) => (err ? rej(err) : res()),
+				),
+			)
 
 			// First turn: agent writes a valid ready verdict
 			const firstDeps = depsWithAgent(async ({ worktree }) => {
@@ -216,7 +237,9 @@ if (import.meta.vitest) {
 				},
 			}
 			await spawnTurn(makeArgs(), deps)
-			expect(observedWorktreePath).toBe(path.join(projectRoot, '.trowel', 'worktrees', 'changes', '142', 'feature'))
+			expect(observedWorktreePath).toBe(
+				path.join(projectRoot, '.trowel', 'worktrees', 'changes', '142', 'feature'),
+			)
 			const s = await stat(observedWorktreePath!)
 			expect(s.isDirectory()).toBe(true)
 		})
@@ -240,7 +263,10 @@ if (import.meta.vitest) {
 			const deps2: SpawnTurnDeps = {
 				...deps,
 				runAgent: async ({ worktree }) => {
-					leftoverSeen = await stat(path.join(worktree.worktreePath, 'leftover.txt')).then(() => true, () => false)
+					leftoverSeen = await stat(path.join(worktree.worktreePath, 'leftover.txt')).then(
+						() => true,
+						() => false,
+					)
 					await writeTurnOut(worktree, { verdict: 'ready' })
 					return { commits: 1 }
 				},

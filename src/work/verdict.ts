@@ -45,7 +45,7 @@ export function parseVerdict(raw: string | null, role: Role, commits: number): T
 	rejectUnknownVerdictKind(parseVerdictJson(raw))
 	const value = validateJson(turnOutPipe(), raw, 'verdict file rejected')
 	const kind = assertVerdictAllowedForRole(value.verdict as VerdictKind, role)
-	assertImplementerReadyHasCommits(role, kind, commits)
+	assertImplementerReadyHasCommits(role, kind, value.notes, commits)
 	return toTurnOut(kind, value.notes, commits)
 }
 
@@ -73,8 +73,8 @@ function assertVerdictAllowedForRole(kind: VerdictKind, role: Role): VerdictKind
 	return kind
 }
 
-function assertImplementerReadyHasCommits(role: Role, kind: VerdictKind, commits: number): void {
-	if (role === 'implement' && kind === 'ready' && commits === 0) throw new Error('implementer reported ready but made no commits')
+function assertImplementerReadyHasCommits(role: Role, kind: VerdictKind, notes: string | undefined, commits: number): void {
+	if (role === 'implement' && kind === 'ready' && commits === 0 && !notes?.trim()) throw new Error('implementer reported ready but made no commits or documented no-change rationale')
 }
 
 function toTurnOut(kind: VerdictKind, notes: string | undefined, commits: number): TurnOut {
@@ -140,6 +140,11 @@ if (import.meta.vitest) {
 
 		test('throws when implementer reports ready but made zero commits', () => {
 			expect(() => parseVerdict('{"verdict":"ready"}', 'implement', 0)).toThrow(/implementer.*no commits|no commits.*implementer/i)
+		})
+
+		test('accepts implementer ready with zero commits only when explanatory no-change notes are present', () => {
+			expect(parseVerdict('{"verdict":"ready","notes":"No source change was warranted."}', 'implement', 0)).toMatchObject({ verdict: 'ready', notes: 'No source change was warranted.', commits: 0 })
+			expect(() => parseVerdict('{"verdict":"ready","notes":"  "}', 'implement', 0)).toThrow(/no-change rationale/)
 		})
 
 		test('reviewer ready + zero commits stays ready (coercion is implementer-only)', () => {

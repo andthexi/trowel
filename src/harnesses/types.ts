@@ -29,18 +29,18 @@ export type HarnessVersionInfo = {
 
 export type HarnessRuntimePrintArgs = Omit<HarnessSpawnPrintArgs, 'model' | 'profile'>
 export type HarnessRuntimeInteractiveArgs = Omit<HarnessSpawnInteractiveArgs, 'model' | 'profile'>
+export type HarnessInstructionTransport =
+	| { kind: 'argument'; flag: string }
+	| { kind: 'environment'; name: string }
+	| { kind: 'unsupported'; reason: string }
 
 export type HarnessKind = 'claude' | 'codex' | 'pi' | 'hermes'
 export type HarnessConfig = {
-	type: string
-	claude: { model: string | null }
-	codex: { model: string | null }
-	pi: { model: string | null }
-	hermes: { model: string | null; profile: string | null }
-}
+	[Kind in HarnessKind]: { type: Kind; model: string | null } & (Kind extends 'hermes' ? { profile: string | null } : {})
+}[HarnessKind]
 
 export interface HarnessAdapter {
-	readonly name: string
+	readonly name: HarnessKind
 	readonly defaultModel: string
 	spawnPrint(args: HarnessSpawnPrintArgs): Promise<HarnessSpawnHandle>
 	spawnInteractive(args: HarnessSpawnInteractiveArgs): Promise<HarnessSpawnHandle>
@@ -48,7 +48,7 @@ export interface HarnessAdapter {
 }
 
 export interface ConfiguredHarness {
-	readonly name: string
+	readonly name: HarnessKind
 	spawnPrint(args: HarnessRuntimePrintArgs): Promise<HarnessSpawnHandle>
 	spawnInteractive(args: HarnessRuntimeInteractiveArgs): Promise<HarnessSpawnHandle>
 	detectVersion(): Promise<HarnessVersionInfo>

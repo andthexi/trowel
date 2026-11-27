@@ -244,7 +244,7 @@ export async function spawnTurn(args: SpawnTurnArgs, deps: SpawnTurnDeps): Promi
 }
 
 if (import.meta.vitest) {
-	const { describe, test, expect, beforeEach, afterEach, vi } = import.meta.vitest
+	const { describe, test, expect, beforeAll, afterAll, beforeEach, afterEach, vi } = import.meta.vitest
 	const { createRepoGit } = await import('../utils/git-ops.ts')
 	const { setupTestRepo } = await import('../test-utils/git-repo.ts')
 	const { stat } = await import('node:fs/promises')
@@ -481,7 +481,8 @@ if (import.meta.vitest) {
 			}
 		})
 
-		test('runs an admitted implementation through the owned runner, refreshes owner config on continuation, and preserves legacy transport sentinels', async () => {
+		describe('owned implementation entry (integration)', () => {
+			async function prepareImplementationEntry() {
 		const { randomUUID } = await import('node:crypto')
 		const { mkdtemp, rm } = await import('node:fs/promises')
 		const { tmpdir } = await import('node:os')
@@ -715,6 +716,9 @@ if (import.meta.vitest) {
 				expect(originalAppliedReceipt).toMatchObject({ kind: 'execution-inputs-applied', payload: { executionId: first.execution.id, resourceId: first.resource.id, snapshotKey: first.resource.metadata.inputApplicationKey } })
 				expect(JSON.stringify(originalAppliedReceipt)).not.toContain('TOKEN=fixture-only')
 				if (!claim?.checkpointId) throw new Error('Owned runner did not return its stopped continuation checkpoint.')
+				return {
+					async continuation() {
+						if (!store) throw new Error('Fixture Repo is closed.')
 				const invalidConfigBytes = Buffer.from('{invalid project config after reservation')
 				await writeFile(configPath, invalidConfigBytes)
 				expect(await readFile(configPath)).toEqual(invalidConfigBytes)
@@ -734,7 +738,7 @@ if (import.meta.vitest) {
 					store,
 					inputApplicationReceiptId: undefined,
 					attempt: consumedAttempt,
-					continuation: { kind: 'continue', resourceId: first.resource.id, executionId: first.execution.id, checkpointId: claim.checkpointId },
+					continuation: { kind: 'continue', resourceId: first.resource.id, executionId: first.execution.id, checkpointId: claim.checkpointId! },
 				}))
 				await Promise.all(childCloses)
 				expect(children).toHaveLength(2)
@@ -802,6 +806,9 @@ if (import.meta.vitest) {
 				expect(await readFile(legacyTurnOut)).toEqual(legacySentinels.turnOut)
 				expect(await readFile(legacyLog)).toEqual(legacySentinels.log)
 
+					},
+					async lateBindingRefusal() {
+						if (!store) throw new Error('Fixture Repo is closed.')
 				const lateOperation: OperationRecord = { ...operation, id: randomUUID(), sourceRef: 'refs/heads/late-registration-fixture', attemptCount: '0', updatedAt: new Date().toISOString() }
 				await store.admitOperation(lateOperation, { id: randomUUID(), changeId, operationId: lateOperation.id, kind: 'operation-admitted', sourceId: source, baseId: base, payload: {}, createdAt: timestamp })
 				await exec('git', ['-C', repo.root, 'branch', 'late-registration-fixture', source])
@@ -844,7 +851,7 @@ if (import.meta.vitest) {
 				await expect(trackRun(runImplementationTurn(lateArgs))).rejects.toThrow(/detached|workspace\/project\/branch binding changed/i)
 				expect(driftDuringReservation).toBe(false)
 				expect(lateBuilderCalls).toBe(1)
-				expect(children).toHaveLength(2)
+				expect(children).toHaveLength(1)
 				expect((await store.readHistory(receiptSchema)).length).toBeGreaterThan(beforeLateRefusal.receipts.length)
 				expect((await store.list(attemptSchema))).toEqual([...beforeLateRefusal.attempts, expect.objectContaining({ id: lateAttempt.id })])
 				expect((await store.list(executionSchema))).toEqual(beforeLateRefusal.executions)
@@ -855,6 +862,10 @@ if (import.meta.vitest) {
 				expect((await exec('git', ['-C', lateWorkspacePath, 'ls-files', '--stage'])).stdout).toBe(lateIndex.stdout)
 				expect(await readFile(path.join(lateWorkspacePath, 'README.md'))).toEqual(lateReadme)
 				await exec('git', ['-C', lateWorkspacePath, 'checkout', '-q', 'late-registration-fixture'])
+					},
+					async cleanupFailure() {
+						if (!store) throw new Error('Fixture Repo is closed.')
+				await writeFile(configPath, JSON.stringify(ownerConfig({ type: 'codex', model: null }, { type: 'pi', model: '' }, []), null, 2))
 				const beforeCleanupFailure = cleanupEvents.length
 				holdFailureChild = true
 				const failureOperation: OperationRecord = { ...operation, id: randomUUID(), sourceRef: 'refs/heads/turn-failure-workspace', attemptCount: '0', updatedAt: new Date().toISOString() }
@@ -896,7 +907,7 @@ if (import.meta.vitest) {
 				})
 				expect(failureResult.transport.executionId).toBe(failureResult.execution.id)
 				expect(failureResult.resource).toMatchObject({ operationId: failureOperation.id, executionId: failureResult.execution.id, state: 'held' })
-				const cleanupMilestones = cleanupEvents.slice(beforeCleanupFailure).filter((event) => event === 'extra-worktree-removed' ? cleanupEvents.indexOf('worktree-removed', beforeCleanupFailure) === -1 : true)
+				const cleanupMilestones = cleanupEvents.slice(beforeCleanupFailure)
 				const exactMilestoneIndex = (milestone: string): number => {
 					const matches = cleanupMilestones.flatMap((event, index) => event === milestone || (milestone === 'extra-worktree-removed' && event === 'late-worktree-removed') ? [index] : [])
 					expect(matches).toHaveLength(1)
@@ -933,10 +944,37 @@ if (import.meta.vitest) {
 				expect(closeResults.at(-1)).toMatchObject({ status: 'fulfilled', value: { code: 0, signal: null } })
 				expect(drainResults).toHaveLength(children.length * 2)
 				expect(drainResults.every((result) => result.status === 'fulfilled')).toBe(true)
-			} finally {
+					},
+					initial: async () => { expect(first.execution.outcome).toBe('partial:partial'); expect(first.resource.state).toBe('held') },
+					close: cleanupFixture,
+				}
+			} catch (error) {
 				await cleanupFixture()
+				throw error
 			}
-		}, 30_000)
+			}
+			for (const scenario of ['initial', 'continuation', 'lateBindingRefusal', 'cleanupFailure'] as const) {
+				describe(scenario, () => {
+					let preparation: ReturnType<typeof prepareImplementationEntry> | undefined
+					let context: Awaited<ReturnType<typeof prepareImplementationEntry>> | undefined
+					let pending: Promise<void> | undefined
+					beforeAll(async () => {
+						preparation = prepareImplementationEntry()
+						context = await preparation
+					})
+					afterAll(async () => {
+						await preparation?.catch(() => undefined)
+						await pending?.catch(() => undefined)
+						await context?.close()
+					})
+					test(`preserves owned implementation ${scenario} contract`, async () => {
+						pending = context![scenario]()
+						await pending
+					}, 30_000)
+				})
+			}
+		})
+
 	})
 
 	function makeArgs(overrides: Partial<SpawnTurnArgs> = {}): SpawnTurnArgs {

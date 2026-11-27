@@ -982,7 +982,7 @@ export function compareCandidateSource(before: SourceStateObservation, after: So
 }
 
 if (import.meta.vitest) {
-	const { describe, test, expect } = import.meta.vitest
+	const { describe, test, expect, beforeAll, afterAll } = import.meta.vitest
 	const { mkdtemp, rm, writeFile, mkdir, readFile, lstat } = await import('node:fs/promises')
 	const { tmpdir } = await import('node:os')
 	const { spawnHarness, waitForChildClose, waitForChildExit } = await import('../harnesses/process.ts')
@@ -1078,26 +1078,21 @@ if (import.meta.vitest) {
 		const reservationWaiters = new Map<number, Array<() => void>>()
 		const launchSnapshots: Array<{ operationId: string; operation: OperationRecord | null; attempts: AttemptRecord[]; resources: ResourceRecord[]; receipts: ReceiptRecord[] }> = []
 		const reservationSnapshots: Array<{ operationId: string; operation: OperationRecord | null; attempts: AttemptRecord[]; resources: ResourceRecord[]; receipts: ReceiptRecord[] }> = []
+		const snapshot = (operationId: string) => store.withSession(async () => {
+			const [operation, attempts, resources, receipts] = await Promise.all([
+				store.read(operationSchema, operationId), store.list(attemptSchema),
+				store.list(resourceSchema), store.readHistory(receiptSchema),
+			])
+			return { operationId, operation, attempts: attempts.filter((row) => row.operationId === operationId), resources: resources.filter((row) => row.operationId === operationId), receipts: receipts.filter((row) => row.operationId === operationId) }
+		})
 		for (const args of argsList) {
 			const resolve = args.resolveSelection
 			args.resolveSelection = async () => {
-				reservationSnapshots.push({
-					operationId: args.operation.id,
-					operation: await store.read(operationSchema, args.operation.id),
-					attempts: (await store.list(attemptSchema)).filter((attempt) => attempt.operationId === args.operation.id),
-					resources: (await store.list(resourceSchema)).filter((resource) => resource.operationId === args.operation.id),
-					receipts: (await store.readHistory(receiptSchema)).filter((receipt) => receipt.operationId === args.operation.id),
-				})
+				reservationSnapshots.push(await snapshot(args.operation.id))
 				for (const [count, callbacks] of reservationWaiters) if (reservationSnapshots.length >= count) { reservationWaiters.delete(count); for (const callback of callbacks) callback() }
 				const selection = await resolve()
 				return { ...selection, launch: async (launchArgs) => {
-					launchSnapshots.push({
-						operationId: args.operation.id,
-						operation: await store.read(operationSchema, args.operation.id),
-						attempts: (await store.list(attemptSchema)).filter((attempt) => attempt.operationId === args.operation.id),
-						resources: (await store.list(resourceSchema)).filter((resource) => resource.operationId === args.operation.id),
-						receipts: (await store.readHistory(receiptSchema)).filter((receipt) => receipt.operationId === args.operation.id),
-					})
+					launchSnapshots.push(await snapshot(args.operation.id))
 					const handle = await selection.launch(launchArgs)
 					children.push({ child: handle.child, waitForExit: handle.waitForExit })
 					for (const [count, callbacks] of waiters) if (children.length >= count) { waiters.delete(count); for (const callback of callbacks) callback() }
@@ -1149,7 +1144,8 @@ if (import.meta.vitest) {
 			} finally { await reopened?.close(); await fixture.close() }
 		})
 
-		test('Candidate admission binds actual copied inputs to their immutable Repo creation receipt', async () => {
+		describe('copied-input Candidate provenance (integration)', () => {
+			async function prepare() {
 			const fixture = await runnerFixture()
 			try {
 				const branch = 'copied-input-candidate'
@@ -1163,7 +1159,10 @@ if (import.meta.vitest) {
 				const prepared = await prepareOwnedWorktree({ store: fixture.store, operation, copyToWorktree: selection })
 				fixture.setWorkspace(fixture.args.operation.id, prepared.worktreePath)
 				const originalSelection = fixture.args.resolveSelection
-				const result = await runOwnedExecution({ ...fixture.args, operation, attempt: { ...fixture.args.attempt, id: randomUUID(), operationId: operation.id }, workspacePath: prepared.worktreePath, inputApplicationReceiptId: prepared.inputApplicationReceiptId, resolveSelection: async () => ({ ...await originalSelection(), configuredInputSelection: selection }) })
+				return { check: async () => {
+				const pendingRun = runOwnedExecution({ ...fixture.args, operation, attempt: { ...fixture.args.attempt, id: randomUUID(), operationId: operation.id }, workspacePath: prepared.worktreePath, inputApplicationReceiptId: prepared.inputApplicationReceiptId, resolveSelection: async () => ({ ...await originalSelection(), configuredInputSelection: selection }) })
+				fixture.trackRun(pendingRun)
+				const result = await pendingRun
 				expect(result.candidate).toMatchObject({ evidenceRefs: [] })
 				expect(result.resource.inventory).toEqual(selection)
 				const history = await fixture.store.readHistory(receiptSchema)
@@ -1171,7 +1170,16 @@ if (import.meta.vitest) {
 				expect(applied?.payload.creationReceiptId).toBe(prepared.inputApplicationReceiptId)
 				expect(history.find((row) => row.kind === 'candidate-admitted')?.payload).toMatchObject({ candidateId: result.candidate?.id, inputApplicationKey: result.resource.metadata.inputApplicationKey, inputApplicationReceiptId: applied?.id, inputObservationKey: result.execution.metadata.inputObservationKey, freshEvidenceRequired: true })
 				expect(await readFile(path.join(prepared.worktreePath, 'input-fixture.env'), 'utf8')).toBe('TOKEN=synthetic-private-bytes\n')
-			} finally { await fixture.close() }
+
+				}, close: () => fixture.close() }
+			} catch (error) { await fixture.close(); throw error }
+			}
+			let preparation: ReturnType<typeof prepare> | undefined
+			let context: Awaited<ReturnType<typeof prepare>> | undefined
+			let pending: Promise<void> | undefined
+			beforeAll(async () => { preparation = prepare(); context = await preparation })
+			afterAll(async () => { await preparation?.catch(() => undefined); await pending?.catch(() => undefined); await context?.close() })
+			test('Candidate admission binds actual copied inputs to their immutable Repo creation receipt', async () => { pending = context!.check(); await pending })
 		})
 
 		test('creation failures are receipted without launch or guessed provenance, and preserve partial copies', async () => {
@@ -1368,26 +1376,42 @@ if (import.meta.vitest) {
 			} finally { releaseSelection?.(); await fixture.close() }
 		})
 
-		test.each([
+		describe.each([
 			['same workspace', true], ['same destination', false],
-		] as const)('distinct operations racing on the %s leave the loser without attempt, resource, or reservation receipt', async (_label, sameWorkspace) => {
-			const fixture = await runnerFixture()
-			fixture.setMode('gated')
-			const workspaceA = fixture.repo.root
-			const workspaceB = sameWorkspace ? workspaceA : await fixture.createWorktree('conflict-secondary')
-			const argsA = await addOperation(fixture, workspaceA, 'destination-a', 2)
-			const argsB = await addOperation(fixture, workspaceB, sameWorkspace ? 'destination-b' : 'destination-a', 2)
+		] as const)('prepared distinct-operation %s race', (_label, sameWorkspace) => {
+			let fixture: Awaited<ReturnType<typeof runnerFixture>>
+			let preparation: Promise<void> | undefined
+			let pendingCheck: Promise<void> | undefined
+			let workspaceA: string
+			let workspaceB: string
+			let argsA: OwnedExecutionArgs
+			let argsB: OwnedExecutionArgs
+			beforeAll(async () => {
+				preparation = (async () => {
+				fixture = await runnerFixture()
+				fixture.setMode('gated')
+				workspaceA = fixture.repo.root
+				workspaceB = sameWorkspace ? workspaceA : await fixture.createWorktree('conflict-secondary')
+				argsA = await addOperation(fixture, workspaceA, 'destination-a', 2)
+				argsB = await addOperation(fixture, workspaceB, sameWorkspace ? 'destination-b' : 'destination-a', 2)
+				})()
+				await preparation
+			})
+			afterAll(async () => { await preparation?.catch(() => undefined); await pendingCheck?.catch(() => undefined); await fixture?.close() })
+			test('distinct operations racing leave the loser without attempt, resource, or reservation receipt', async () => {
+				pendingCheck = (async () => {
 			const gate = gateChildLaunches(fixture.store, [argsA, argsB])
 			let executionRuns: Promise<OwnedExecutionResult>[] = []
 			try {
 				await withInvocationClaim(fixture.store, async (invocation) => {
 					executionRuns = [argsA, argsB].map((args) => executeWithinClaim(args, invocation))
+					for (const run of executionRuns) fixture.trackRun(run)
 					const events = executionRuns.map((run, index) => run.then(
 						(value) => ({ index, status: 'fulfilled' as const, value }),
 						(reason: unknown) => ({ index, status: 'rejected' as const, reason }),
 					))
 					try {
-						await gate.waitFor(1)
+						await Promise.race([gate.waitFor(1), Promise.allSettled(executionRuns).then(() => { throw new Error('All competing runs settled before any child launched.') })])
 						const reservation = await Promise.race([Promise.race(events), gate.waitForReservations(2).then(() => null)])
 						expect(reservation).not.toBeNull()
 						expect(reservation?.status).toBe('rejected')
@@ -1435,29 +1459,47 @@ if (import.meta.vitest) {
 			} finally {
 				gate.release()
 				await Promise.allSettled(executionRuns)
-				await fixture.close()
 			}
+				})()
+				await pendingCheck
+		})
 		})
 
-		test.each([[1, 1], [2, 2]] as const)('counts reserved and active resources at cap %i before child completion', async (cap, expectedLaunches) => {
-			const fixture = await runnerFixture()
-			const secondaryWorkspace = await fixture.createWorktree(`cap-${cap}-secondary`)
-			fixture.setMode('gated')
-			const argsA = await addOperation(fixture, fixture.repo.root, 'destination-a', cap)
-			const argsB = await addOperation(fixture, secondaryWorkspace, 'destination-b', cap)
-			const argsList = [argsA, argsB]
-			const gate = gateChildLaunches(fixture.store, argsList)
+		describe.each([[1, 1], [2, 2]] as const)('cap %i contract', (cap, expectedLaunches) => {
+			describe.each(['live', 'terminal'] as const)('%s accounting', (phase) => {
+			let fixture: Awaited<ReturnType<typeof runnerFixture>>
+			let preparation: Promise<void> | undefined
+			let pendingCheck: Promise<void> | undefined
+			let raceRun: Promise<void> | undefined
+			let gate: ReturnType<typeof gateChildLaunches>
+			let liveReady: Promise<void>
+			let signalReady: () => void
+			let secondaryWorkspace: string
+			let argsList: OwnedExecutionArgs[]
+			beforeAll(async () => {
+				preparation = (async () => {
+				fixture = await runnerFixture()
+				secondaryWorkspace = await fixture.createWorktree(`cap-${cap}-secondary`)
+				fixture.setMode('gated')
+				argsList = [await addOperation(fixture, fixture.repo.root, 'destination-a', cap), await addOperation(fixture, secondaryWorkspace, 'destination-b', cap)]
+				})()
+				await preparation
+			})
+			afterAll(async () => { await preparation?.catch(() => undefined); await pendingCheck?.catch(() => undefined); await raceRun?.catch(() => undefined); await fixture?.close() })
+			async function runRace() {
+			gate = gateChildLaunches(fixture.store, argsList)
 			let executionRuns: Promise<OwnedExecutionResult>[] = []
 			try {
 				await withInvocationClaim(fixture.store, async (invocation) => {
 					executionRuns = argsList.map((args) => executeWithinClaim(args, invocation))
+					for (const run of executionRuns) fixture.trackRun(run)
 					const events = executionRuns.map((run, index) => run.then(
 						(value) => ({ index, status: 'fulfilled' as const, value }),
 						(reason: unknown) => ({ index, status: 'rejected' as const, reason }),
 					))
 					try {
 						if (expectedLaunches === 1) {
-							await gate.waitFor(1)
+							await Promise.race([gate.waitFor(1), Promise.allSettled(executionRuns).then(() => { throw new Error('All competing runs settled before any child launched.') })])
 							const reservation = await Promise.race([Promise.race(events), gate.waitForReservations(2).then(() => null)])
 							expect(reservation).not.toBeNull()
 							expect(reservation?.status).toBe('rejected')
@@ -1493,11 +1535,28 @@ if (import.meta.vitest) {
 						}
 						expect(await readFile(path.join(fixture.repo.root, 'README.md'), 'utf8')).toBe('x\n')
 						expect(await readFile(path.join(secondaryWorkspace, 'README.md'), 'utf8')).toBe('x\n')
+						signalReady()
 					} finally {
 						gate.release()
 						await Promise.allSettled(executionRuns)
 					}
 				})
+
+			} finally {
+				gate.release()
+				await Promise.allSettled(executionRuns)
+			}
+			}
+			beforeAll(async () => {
+				liveReady = new Promise<void>((resolve) => { signalReady = resolve })
+				if (phase === 'terminal') { raceRun = runRace(); await raceRun }
+			})
+			test('counts admitted resources and preserves terminal accounting', async () => {
+				pendingCheck = (async () => {
+					if (phase === 'live') {
+						raceRun = runRace()
+						await Promise.race([liveReady, raceRun])
+					} else {
 				const reopened = await fixture.reopen()
 				try {
 					const attempts = await reopened.list(attemptSchema)
@@ -1512,11 +1571,11 @@ if (import.meta.vitest) {
 					expect(finalResources.filter((resource) => resource.state === 'released')).toHaveLength(expectedLaunches)
 					expect(receipts.filter((receipt) => receipt.kind === 'execution-terminal')).toHaveLength(expectedLaunches)
 				} finally { await reopened.close() }
-			} finally {
-				gate.release()
-				await Promise.allSettled(executionRuns)
-				await fixture.close()
-			}
+					}
+				})()
+				await pendingCheck
+			})
+			})
 		})
 
 		test('low-level execution refuses an unregistered workspace without a binding hint', async () => {
@@ -1671,12 +1730,15 @@ if (import.meta.vitest) {
 			} finally { await fixture.close() }
 		})
 
-		test('continuation requires persisted binding and rejects physical branch drift without changing prior receipts', async () => {
+		describe.each(['missing', 'tampered', 'detached'] as const)('continuation physical binding %s (integration)', (kind) => {
+			async function prepare() {
 			const fixture = await runnerFixture()
 			fixture.setMode('dirty')
 			await writeFile(path.join(fixture.repo.root, 'manual.sentinel'), 'held workspace sentinel\\n')
 			try {
-				const original = await runOwnedExecution(fixture.args)
+				const baseline = runOwnedExecution(fixture.args)
+				fixture.trackRun(baseline)
+				const original = await baseline
 				const originalTransport = await readFile(original.transport.path)
 				const sentinel = await readFile(path.join(fixture.repo.root, 'manual.sentinel'))
 				const tracked = await readFile(path.join(fixture.repo.root, 'README.md'))
@@ -1685,7 +1747,9 @@ if (import.meta.vitest) {
 				const savedBinding = resource!.metadata.workspaceBinding
 				const terminal = (await fixture.store.readHistory(receiptSchema)).find((row) => row.kind === 'execution-terminal' && row.payload.executionId === original.execution.id)!
 				const continuation = { ...fixture.args, attempt, workspaceBinding: undefined, resourceId: resource!.id, executionId: original.execution.id, checkpointId: terminal.id }
-				for (const corrupted of [undefined, { ...(savedBinding as Record<string, unknown>), branch: 'tampered-branch' }]) {
+				return { check: async () => {
+				if (kind !== 'detached') {
+					const corrupted = kind === 'missing' ? undefined : { ...(savedBinding as Record<string, unknown>), branch: 'tampered-branch' }
 					const current = await fixture.store.read(resourceSchema, resource!.id)
 					const metadata = { ...current!.metadata }
 					if (corrupted === undefined) delete metadata.workspaceBinding
@@ -1704,6 +1768,8 @@ if (import.meta.vitest) {
 						id: randomUUID(), changeId: tampered!.changeId, operationId: tampered!.operationId, kind: 'fixture-binding-restored', sourceId: fixture.args.operation.expectedSource, baseId: fixture.args.operation.expectedBase, payload: {}, createdAt: new Date().toISOString(),
 					}, () => ({ ...tampered!, metadata: { ...tampered!.metadata, workspaceBinding: savedBinding } }))
 				}
+
+				if (kind === 'detached') {
 				const restored = { receipts: await fixture.store.readHistory(receiptSchema), resources: await fixture.store.list(resourceSchema), attempts: await fixture.store.list(attemptSchema), executions: await fixture.store.list(executionSchema) }
 				await exec('git', ['-C', fixture.repo.root, 'checkout', '--detach', '-q'])
 				await expect(continueOwnedExecution(continuation)).rejects.toThrow(/detached|registered branch/i)
@@ -1711,14 +1777,22 @@ if (import.meta.vitest) {
 				expect(await fixture.store.list(resourceSchema)).toEqual(restored.resources)
 				expect(await fixture.store.list(attemptSchema)).toEqual(restored.attempts)
 				expect(await fixture.store.list(executionSchema)).toEqual(restored.executions)
+
+				}
 				expect(await fixture.store.read(resourceSchema, original.resource.id)).toMatchObject({ metadata: { workspaceBinding: savedBinding }, state: 'held' })
 				expect(await readFile(original.transport.path)).toEqual(originalTransport)
 				expect(await readFile(path.join(fixture.repo.root, 'manual.sentinel'))).toEqual(sentinel)
 				expect(await readFile(path.join(fixture.repo.root, 'README.md'))).toEqual(tracked)
-			} finally {
-				await exec('git', ['-C', fixture.repo.root, 'checkout', '-q', 'main'])
-				await fixture.close()
+
+				}, close: async () => { await exec('git', ['-C', fixture.repo.root, 'checkout', '-q', 'main']); await fixture.close() } }
+			} catch (error) { await fixture.close(); throw error }
 			}
+			let preparation: ReturnType<typeof prepare> | undefined
+			let context: Awaited<ReturnType<typeof prepare>> | undefined
+			let pending: Promise<void> | undefined
+			beforeAll(async () => { preparation = prepare(); context = await preparation })
+			afterAll(async () => { await preparation?.catch(() => undefined); await pending?.catch(() => undefined); await context?.close() })
+			test('rejects invalid physical binding without changing prior evidence', async () => { pending = context!.check(); await pending })
 		})
 
 		test('low-level real-Git admission rejects forged hints, wrong refs, detached worktrees and path aliases before effects', async () => {
@@ -2077,158 +2151,438 @@ if (import.meta.vitest) {
 			}
 		}, 60_000)
 
-		test('exported continuation preserves dirty workspace and exact consumed Attempt after reopen', async () => {
+		test('tracked baseline setup settles terminal work before fixture cleanup closes its Repo', async () => {
 			const fixture = await runnerFixture()
 			fixture.setMode('dirty')
-			await writeFile(path.join(fixture.repo.root, 'manual.sentinel'), 'manual sentinel\\n')
-			let selectionCount = 0
-			const originalResolve = fixture.args.resolveSelection
-			fixture.args.resolveSelection = async () => { const selection = await originalResolve(); selectionCount += 1; return { ...selection, harness: { name: `fixture-node-${selectionCount}`, model: `model-${selectionCount}` }, configIdentity: `config-${selectionCount}` } }
-			let reopened: Awaited<ReturnType<typeof WorkflowStore.open>> | null = null
+			const observe = fixture.args.git.observeSourceState!
+			let observed!: () => void
+			let release!: () => void
+			const terminalObserved = new Promise<void>((resolve) => { observed = resolve })
+			const hold = new Promise<void>((resolve) => { release = resolve })
+			let observations = 0
+			fixture.args.git.observeSourceState = async (...args) => {
+				if (++observations === 2) { observed(); await hold }
+				return observe(...args)
+			}
+			const baseline = runOwnedExecution(fixture.args)
+			fixture.trackRun(baseline)
+			let closing: Promise<void> | undefined
 			try {
-				const original = await runOwnedExecution(fixture.args)
-				const transportBytes = await readFile(original.transport.path), trackedBytes = await readFile(path.join(fixture.repo.root, 'README.md')), sentinelBytes = await readFile(path.join(fixture.repo.root, 'manual.sentinel'))
-				const oldChunks = await fixture.store.readOutputChunks(original.execution.id), oldReceipts = await fixture.store.readHistory(receiptSchema), oldResource = await fixture.store.read(resourceSchema, original.resource.id)
-				const attempt = (await fixture.store.list(attemptSchema)).find((row) => row.id === fixture.args.attempt.id)!
-				const terminal = oldReceipts.find((receipt) => receipt.kind === 'execution-terminal' && receipt.payload.executionId === original.execution.id)!
-				expect(original.execution.outcome).toBe('source-uncommitted-hold'); expect(original.resource.state).toBe('held'); expect(terminal.id).toBe((oldResource!.metadata.claim as WriterClaim).checkpointId)
-				reopened = await fixture.reopen()
-				const prior = { receipts: await reopened.readHistory(receiptSchema), resources: await reopened.list(resourceSchema), attempts: await reopened.list(attemptSchema) }
-				expect(selectionCount).toBe(1)
-				const wrong: Array<{ attempt: AttemptRecord; resourceId: string; executionId: string; checkpointId: string }> = [ { attempt: { ...attempt, id: randomUUID() }, resourceId: original.resource.id, executionId: original.execution.id, checkpointId: terminal.id }, { attempt, resourceId: randomUUID(), executionId: original.execution.id, checkpointId: terminal.id }, { attempt, resourceId: original.resource.id, executionId: randomUUID(), checkpointId: terminal.id }, { attempt, resourceId: original.resource.id, executionId: original.execution.id, checkpointId: randomUUID() } ]
-				for (const binding of wrong) await expect(continueOwnedExecution({ ...fixture.args, store: reopened, ...binding })).rejects.toThrow()
-				for (const binding of [ { workspacePath: `${fixture.args.workspacePath}-wrong` }, { destinationKey: 'wrong-destination' }, { operation: { ...fixture.args.operation, revisionId: randomUUID() } } ]) await expect(continueOwnedExecution({ ...fixture.args, store: reopened, attempt, resourceId: original.resource.id, executionId: original.execution.id, checkpointId: terminal.id, ...binding })).rejects.toThrow()
-				expect(selectionCount).toBe(1); expect(await reopened.readHistory(receiptSchema)).toEqual(prior.receipts); expect(await reopened.list(resourceSchema)).toEqual(prior.resources); expect(await reopened.list(attemptSchema)).toEqual(prior.attempts)
-				const held = await reopened.read(resourceSchema, original.resource.id), claim = readWriterClaim(held!)!
-				await reopened.appendReceiptAndTransition(resourceSchema, original.resource.id, { state: 'held', ownerInvocationId: held!.ownerInvocationId, metadata: held!.metadata }, { id: randomUUID(), changeId: fixture.args.operation.changeId, operationId: fixture.args.operation.id, kind: 'fixture-controller-loss', sourceId: fixture.args.operation.expectedSource, baseId: fixture.args.operation.expectedBase, payload: { executionId: original.execution.id }, createdAt: new Date().toISOString() }, (current) => ({ ...current, state: 'active' as const, metadata: { ...current.metadata, claim: { ...claim, phase: 'running' as const, originalExitObserved: false, stdoutClosed: false, stderrClosed: false, stopReceiptId: null } } }))
-				const unknown = (await holdUnacknowledgedClaims(reopened, 'replacement-invocation'))[0], checkpointId = readWriterClaim(unknown)!.checkpointId!, unknownBefore = { receipts: await reopened.readHistory(receiptSchema), resources: await reopened.list(resourceSchema), attempts: await reopened.list(attemptSchema) }
-				await expect(continueOwnedExecution({ ...fixture.args, store: reopened, attempt, resourceId: original.resource.id, executionId: original.execution.id, checkpointId })).rejects.toThrow(/acknowledged/); expect(selectionCount).toBe(1); expect(await reopened.readHistory(receiptSchema)).toEqual(unknownBefore.receipts); expect(await reopened.list(resourceSchema)).toEqual(unknownBefore.resources); expect(await reopened.list(attemptSchema)).toEqual(unknownBefore.attempts)
-				const badAttempt = { ...attempt, budget: '999' }
-				await expect(continueOwnedExecution({ ...fixture.args, store: reopened, attempt: badAttempt, resourceId: original.resource.id, executionId: original.execution.id, checkpointId })).rejects.toThrow(/acknowledged/)
-				const { confirmWriterStopped } = await import('./ownership.ts'); await confirmWriterStopped({ store: reopened, resourceId: original.resource.id, executionId: original.execution.id, checkpointId, confirmedBy: 'operator@example.test', evidence: 'Original child exit and stream drainage confirmed before this exact checkpoint acknowledgment.' })
-				const confirmed = await reopened.read(resourceSchema, original.resource.id), confirmedClaim = readWriterClaim(confirmed!)!
-				const confirmedReceipts = await reopened.readHistory(receiptSchema)
-				expect(confirmedClaim.humanStoppedConfirmed).toBe(true)
-				expect(confirmedReceipts.find((receipt) => receipt.id === confirmedClaim.humanConfirmationReceiptId)).toMatchObject({ kind: 'human-stopped-writer-confirmed', payload: { resourceId: original.resource.id, executionId: original.execution.id, checkpointId, attemptId: attempt.id } })
-				let launchResource: ResourceRecord | null = null; fixture.setMode('preserve-check'); const resolveFresh = fixture.args.resolveSelection; fixture.args.resolveSelection = async () => { const selection = await resolveFresh(); return { ...selection, launch: async (args) => { launchResource = await reopened!.read(resourceSchema, original.resource.id); return selection.launch(args) } } }
-				const continued = await continueOwnedExecution({ ...fixture.args, store: reopened, attempt, resourceId: original.resource.id, executionId: original.execution.id, checkpointId }), finalResource = await reopened.read(resourceSchema, original.resource.id), receipts = await reopened.readHistory(receiptSchema), attempts = await reopened.list(attemptSchema), executions = await reopened.list(executionSchema), terminal2 = receipts.find((receipt) => receipt.kind === 'execution-terminal' && receipt.payload.executionId === continued.execution.id), launchClaim = readWriterClaim(launchResource!)!
-				expect(launchResource).toMatchObject({ id: original.resource.id, state: 'active', executionId: continued.execution.id, metadata: { claim: { executionId: continued.execution.id, phase: 'running', originalExitObserved: false, stdoutClosed: false, stderrClosed: false, stopReceiptId: null } } }); expect(launchClaim).not.toHaveProperty('humanStoppedConfirmed'); expect(launchClaim).not.toHaveProperty('humanConfirmationReceiptId'); expect(launchClaim).not.toHaveProperty('checkpointId'); expect(() => assertStopAcknowledged(launchClaim)).toThrow(/not proven stopped/)
-				expect(selectionCount).toBe(2); expect(continued.resource.id).toBe(original.resource.id); expect(continued.execution.id).not.toBe(original.execution.id); expect(continued.execution.harness).toMatchObject({ name: 'fixture-node-2', model: 'model-2' }); expect(continued.execution.metadata.configIdentity).toBe('config-2'); expect(continued.transport.path).not.toBe(original.transport.path); expect(continued.execution.outcome).toMatch(/^failed: exit=31;/)
-				expect(finalResource).toMatchObject({ id: original.resource.id, executionId: continued.execution.id, state: 'held', metadata: { claim: { phase: 'stopped', attemptId: attempt.id, checkpointId: terminal2?.id } } }); expect(await reopened.read(operationSchema, fixture.args.operation.id)).toMatchObject({ attemptCount: '1' }); expect(attempts.filter((row) => row.operationId === fixture.args.operation.id)).toEqual([attempt]); expect(executions.map((row) => row.id)).toEqual([original.execution.id, continued.execution.id]); expect(receipts.map((row) => row.id)).toEqual(expect.arrayContaining(oldReceipts.map((row) => row.id)))
-				const closedClaim = readWriterClaim(finalResource!)!; expect(closedClaim).toMatchObject({ originalExitObserved: true, stdoutClosed: true, stderrClosed: true, stopReceiptId: terminal2?.id }); expect(closedClaim.stopReceiptId).not.toBe(terminal.id); expect(() => assertStopAcknowledged(closedClaim)).not.toThrow()
-				expect(receipts.some((row) => row.kind === 'execution-attempt-continued' && row.payload.attemptId === attempt.id && row.payload.priorExecutionId === original.execution.id)).toBe(true); expect(receipts.some((row) => row.kind === 'execution-resource-continuation-reserved' && row.payload.resourceId === original.resource.id && row.payload.priorExecutionId === original.execution.id && row.payload.attemptId === attempt.id)).toBe(true); expect(terminal2).toMatchObject({ payload: { executionId: continued.execution.id, resourceId: original.resource.id, attemptId: attempt.id, stdoutClosed: true, stderrClosed: true } })
-				expect(await reopened.readOutputChunks(original.execution.id)).toEqual(oldChunks); expect(await readFile(original.transport.path)).toEqual(transportBytes); expect(await readFile(path.join(fixture.repo.root, 'README.md'))).toEqual(trackedBytes); expect(await readFile(path.join(fixture.repo.root, 'manual.sentinel'))).toEqual(sentinelBytes)
-			} finally { if (reopened) await reopened.close(); await fixture.close() }
+				await terminalObserved
+				let cleaned = false
+				closing = fixture.close().then(() => { cleaned = true })
+				await new Promise((resolve) => setImmediate(resolve))
+				expect(cleaned).toBe(false)
+				expect(await lstat(fixture.repo.root)).toBeDefined()
+				expect(await fixture.store.read(operationSchema, fixture.args.operation.id)).not.toBeNull()
+				release()
+				await baseline
+				await closing
+				await expect(lstat(fixture.repo.root)).rejects.toMatchObject({ code: 'ENOENT' })
+			} finally {
+				release()
+				await baseline.catch(() => undefined)
+				if (closing) await closing
+				else await fixture.close()
+			}
 		})
 
-		test('exported continuation reuses terminal acknowledgment and exact Attempt after store reopen', async () => {
-			const fixture = await runnerFixture(); fixture.setMode('dirty'); await writeFile(path.join(fixture.repo.root, 'manual.sentinel'), 'manual sentinel\\n')
-			let selections = 0; const originalResolve = fixture.args.resolveSelection; fixture.args.resolveSelection = async () => { const selection = await originalResolve(); selections += 1; return { ...selection, harness: { name: `fixture-${selections}`, model: `model-${selections}` }, configIdentity: `config-${selections}` } }
-			let store: Awaited<ReturnType<typeof WorkflowStore.open>> | null = null
-			try {
-				const first = await runOwnedExecution(fixture.args), tracked = await readFile(path.join(fixture.repo.root, 'README.md')), sentinel = await readFile(path.join(fixture.repo.root, 'manual.sentinel')), transport = await readFile(first.transport.path), chunks = await fixture.store.readOutputChunks(first.execution.id), oldReceipts = await fixture.store.readHistory(receiptSchema), oldResource = await fixture.store.read(resourceSchema, first.resource.id), attempt = (await fixture.store.list(attemptSchema)).find((row) => row.id === fixture.args.attempt.id)!
-				const terminal = oldReceipts.find((row) => row.kind === 'execution-terminal' && row.payload.executionId === first.execution.id)!
-				expect(first.execution.outcome).toBe('source-uncommitted-hold'); expect(first.resource.state).toBe('held'); expect(oldResource!.metadata.claim).toMatchObject({ checkpointId: terminal.id, attemptId: attempt.id })
-				store = await fixture.reopen(); const before = { receipts: await store.readHistory(receiptSchema), resources: await store.list(resourceSchema), attempts: await store.list(attemptSchema) }
-				const mismatches: Array<{ attempt: AttemptRecord; resourceId: string; executionId: string; checkpointId: string }> = [ { attempt: { ...attempt, id: randomUUID() }, resourceId: first.resource.id, executionId: first.execution.id, checkpointId: terminal.id }, { attempt, resourceId: randomUUID(), executionId: first.execution.id, checkpointId: terminal.id }, { attempt, resourceId: first.resource.id, executionId: randomUUID(), checkpointId: terminal.id }, { attempt, resourceId: first.resource.id, executionId: first.execution.id, checkpointId: randomUUID() } ]
-				for (const mismatch of mismatches) await expect(continueOwnedExecution({ ...fixture.args, store, ...mismatch })).rejects.toThrow()
-				for (const binding of [ { workspacePath: `${fixture.args.workspacePath}-other` }, { destinationKey: 'other' }, { operation: { ...fixture.args.operation, revisionId: randomUUID() } } ]) await expect(continueOwnedExecution({ ...fixture.args, store, attempt, resourceId: first.resource.id, executionId: first.execution.id, checkpointId: terminal.id, ...binding })).rejects.toThrow()
-				expect(selections).toBe(1); expect(await store.readHistory(receiptSchema)).toEqual(before.receipts); expect(await store.list(resourceSchema)).toEqual(before.resources); expect(await store.list(attemptSchema)).toEqual(before.attempts)
-				fixture.setMode('preserve-check'); let launchResource: ResourceRecord | null = null; const resolve = fixture.args.resolveSelection; fixture.args.resolveSelection = async () => { const selection = await resolve(); return { ...selection, launch: async (args) => { launchResource = await store!.read(resourceSchema, first.resource.id); return selection.launch(args) } } }
-				const result = await continueOwnedExecution({ ...fixture.args, store, attempt, resourceId: first.resource.id, executionId: first.execution.id, checkpointId: terminal.id }), newReceipts = await store.readHistory(receiptSchema), current = await store.read(resourceSchema, first.resource.id)
-				const newTerminal = newReceipts.find((row) => row.kind === 'execution-terminal' && row.payload.executionId === result.execution.id), claimAtLaunch = readWriterClaim(launchResource!)!
-				expect(selections).toBe(2); expect(result.resource.id).toBe(first.resource.id); expect(result.execution.id).not.toBe(first.execution.id); expect(result.execution.harness).toMatchObject({ name: 'fixture-2', model: 'model-2' }); expect(result.execution.metadata.configIdentity).toBe('config-2'); expect(result.transport.path).not.toBe(first.transport.path); expect(result.execution.outcome).toMatch(/^failed: exit=31;/)
-				expect(launchResource).toMatchObject({ id: first.resource.id, state: 'active', executionId: result.execution.id, metadata: { claim: { executionId: result.execution.id, phase: 'running', originalExitObserved: false, stdoutClosed: false, stderrClosed: false, stopReceiptId: null } } }); expect(claimAtLaunch).not.toHaveProperty('humanStoppedConfirmed'); expect(claimAtLaunch).not.toHaveProperty('humanConfirmationReceiptId'); expect(claimAtLaunch).not.toHaveProperty('checkpointId'); expect(() => assertStopAcknowledged(claimAtLaunch)).toThrow(/not proven stopped/)
-				expect(current).toMatchObject({ id: first.resource.id, state: 'held', executionId: result.execution.id, metadata: { claim: { phase: 'stopped', attemptId: attempt.id, checkpointId: newTerminal?.id } } }); expect(await store.read(operationSchema, fixture.args.operation.id)).toMatchObject({ attemptCount: '1' }); expect(await store.list(attemptSchema)).toEqual([attempt]); expect((await store.list(executionSchema)).map((row) => row.id)).toEqual([first.execution.id, result.execution.id])
-				const closedClaim = readWriterClaim(current!)!; expect(closedClaim).toMatchObject({ originalExitObserved: true, stdoutClosed: true, stderrClosed: true, stopReceiptId: newTerminal?.id }); expect(closedClaim.stopReceiptId).not.toBe(terminal.id); expect(() => assertStopAcknowledged(closedClaim)).not.toThrow()
-				expect(newReceipts.map((row) => row.id)).toEqual(expect.arrayContaining(oldReceipts.map((row) => row.id))); expect(newReceipts.some((row) => row.kind === 'execution-attempt-continued' && row.payload.attemptId === attempt.id && row.payload.priorExecutionId === first.execution.id)).toBe(true); expect(newReceipts.some((row) => row.kind === 'execution-resource-continuation-reserved' && row.payload.resourceId === first.resource.id && row.payload.priorExecutionId === first.execution.id && row.payload.attemptId === attempt.id)).toBe(true); expect(newTerminal).toMatchObject({ payload: { executionId: result.execution.id, resourceId: first.resource.id, attemptId: attempt.id, stdoutClosed: true, stderrClosed: true } })
-				expect(await store.readOutputChunks(first.execution.id)).toEqual(chunks); expect(await readFile(first.transport.path)).toEqual(transport); expect(await readFile(path.join(fixture.repo.root, 'README.md'))).toEqual(tracked); expect(await readFile(path.join(fixture.repo.root, 'manual.sentinel'))).toEqual(sentinel)
-			} finally { if (store) await store.close(); await fixture.close() }
-		})
+		describe('dirty continuation after reopen (integration)', () => {
+			async function prepareDirtyContinuation() {
+				const fixture = await runnerFixture()
+				let store: WorkflowStore | null = null
+				let selections = 0
+				try {
+					fixture.setMode('dirty')
+					await writeFile(path.join(fixture.repo.root, 'manual.sentinel'), 'manual sentinel\\n')
+					const resolve = fixture.args.resolveSelection
+					fixture.args.resolveSelection = async () => {
+						const selection = await resolve()
+						selections += 1
+						return { ...selection, harness: { name: `fixture-node-${selections}`, model: `model-${selections}` }, configIdentity: `config-${selections}` }
+					}
+					const baseline = runOwnedExecution(fixture.args)
+					fixture.trackRun(baseline)
+					const original = await baseline
+					const transportBytes = await readFile(original.transport.path)
+					const trackedBytes = await readFile(path.join(fixture.repo.root, 'README.md'))
+					const sentinelBytes = await readFile(path.join(fixture.repo.root, 'manual.sentinel'))
+					const oldChunks = await fixture.store.readOutputChunks(original.execution.id)
+					const oldReceipts = await fixture.store.readHistory(receiptSchema)
+					const oldResource = await fixture.store.read(resourceSchema, original.resource.id)
+					const attempt = (await fixture.store.list(attemptSchema)).find((row) => row.id === fixture.args.attempt.id)!
+					const terminal = oldReceipts.find((receipt) => receipt.kind === 'execution-terminal' && receipt.payload.executionId === original.execution.id)!
+					expect(original.execution.outcome).toBe('source-uncommitted-hold')
+					expect(original.resource.state).toBe('held')
+					expect(terminal.id).toBe(readWriterClaim(oldResource!)!.checkpointId)
+					expect(selections).toBe(1)
+					store = await fixture.reopen()
+					const reopened = store
+					return {
+						fixture, store: reopened, original, attempt, terminal,
+						transportBytes, trackedBytes, sentinelBytes, oldChunks, oldReceipts,
+						selections: () => selections,
+						args: (checkpointId = terminal.id) => ({ ...fixture.args, store: reopened, attempt, resourceId: original.resource.id, executionId: original.execution.id, checkpointId }),
+						close: async () => { await reopened.close(); await fixture.close() },
+					}
+				} catch (error) {
+					if (store) await store.close()
+					await fixture.close()
+					throw error
+				}
+			}
 
-		test('exported continuation permits the exact human-confirmed checkpoint', async () => {
-			const fixture = await runnerFixture()
-			fixture.setMode('dirty')
-			try {
-				const original = await runOwnedExecution(fixture.args)
-				const attempt = (await fixture.store.list(attemptSchema)).find((row) => row.id === fixture.args.attempt.id)!
-				const held = await fixture.store.read(resourceSchema, original.resource.id)
-				const stoppedClaim = readWriterClaim(held!)!
-				await fixture.store.appendReceiptAndTransition(resourceSchema, original.resource.id, { state: 'held', ownerInvocationId: held!.ownerInvocationId, metadata: held!.metadata }, { id: randomUUID(), changeId: fixture.args.operation.changeId, operationId: fixture.args.operation.id, kind: 'fixture-controller-loss', sourceId: fixture.args.operation.expectedSource, baseId: fixture.args.operation.expectedBase, payload: { executionId: original.execution.id }, createdAt: new Date().toISOString() }, (current) => ({ ...current, state: 'active' as const, metadata: { ...current.metadata, claim: { ...stoppedClaim, phase: 'running' as const, originalExitObserved: false, stdoutClosed: false, stderrClosed: false, stopReceiptId: null } } }))
-				const unknown = (await holdUnacknowledgedClaims(fixture.store, 'replacement-invocation'))[0]
-				const checkpointId = readWriterClaim(unknown)!.checkpointId!
+			type DirtyContinuation = Awaited<ReturnType<typeof prepareDirtyContinuation>>
+
+			// Each scenario owns its setup promise, real Repo and child handles.
+			// Teardown waits for setup and the test body before closing their resources.
+			function scenario(name: string, check: (context: DirtyContinuation) => Promise<void>) {
+				describe(name, () => {
+					let preparation: Promise<DirtyContinuation> | undefined
+					let context: DirtyContinuation | undefined
+					let pendingCheck: Promise<void> | undefined
+					beforeAll(async () => {
+						preparation = prepareDirtyContinuation()
+						context = await preparation
+					})
+					afterAll(async () => {
+						await preparation?.catch(() => undefined)
+						await pendingCheck?.catch(() => undefined)
+						await context?.close()
+					})
+					test(name, async () => {
+						pendingCheck = check(context!)
+						await pendingCheck
+					})
+				})
+			}
+
+			async function persistedState(store: WorkflowStore) {
+				return { receipts: await store.readHistory(receiptSchema), resources: await store.list(resourceSchema), attempts: await store.list(attemptSchema) }
+			}
+
+			async function loseController(context: DirtyContinuation): Promise<string> {
+				const { store, original, fixture } = context
+				const held = await store.read(resourceSchema, original.resource.id)
+				const claim = readWriterClaim(held!)!
+				await store.appendReceiptAndTransition(resourceSchema, original.resource.id,
+					{ state: 'held', ownerInvocationId: held!.ownerInvocationId, metadata: held!.metadata },
+					{ id: randomUUID(), changeId: fixture.args.operation.changeId, operationId: fixture.args.operation.id, kind: 'fixture-controller-loss', sourceId: fixture.args.operation.expectedSource, baseId: fixture.args.operation.expectedBase, payload: { executionId: original.execution.id }, createdAt: new Date().toISOString() },
+					(current) => ({ ...current, state: 'active' as const, metadata: { ...current.metadata, claim: { ...claim, phase: 'running' as const, originalExitObserved: false, stdoutClosed: false, stderrClosed: false, stopReceiptId: null } } }),
+				)
+				const unknown = (await holdUnacknowledgedClaims(store, 'replacement-invocation'))[0]
+				return readWriterClaim(unknown)!.checkpointId!
+			}
+
+			async function confirmStopped(context: DirtyContinuation, checkpointId: string) {
 				const { confirmWriterStopped } = await import('./ownership.ts')
-				await confirmWriterStopped({ store: fixture.store, resourceId: original.resource.id, executionId: original.execution.id, checkpointId, confirmedBy: 'operator@example.test', evidence: 'Original child process exited and both output streams drained; exact checkpoint confirmed.' })
-				const confirmedResource = await fixture.store.read(resourceSchema, original.resource.id)
-				const confirmationId = readWriterClaim(confirmedResource!)!.humanConfirmationReceiptId!
-				const continued = await continueOwnedExecution({ ...fixture.args, attempt, resourceId: original.resource.id, executionId: original.execution.id, checkpointId })
-				const receipts = await fixture.store.readHistory(receiptSchema)
-				expect(receipts.find((receipt) => receipt.id === confirmationId)).toMatchObject({ kind: 'human-stopped-writer-confirmed', payload: { resourceId: original.resource.id, executionId: original.execution.id, checkpointId, attemptId: attempt.id } })
+				await confirmWriterStopped({ store: context.store, resourceId: context.original.resource.id, executionId: context.original.execution.id, checkpointId, confirmedBy: 'operator@example.test', evidence: 'Original child exit and stream drainage confirmed before this exact checkpoint acknowledgment.' })
+				const confirmed = await context.store.read(resourceSchema, context.original.resource.id)
+				const claim = readWriterClaim(confirmed!)!
+				const receipts = await context.store.readHistory(receiptSchema)
+				expect(claim.humanStoppedConfirmed).toBe(true)
+				expect(receipts.find((receipt) => receipt.id === claim.humanConfirmationReceiptId)).toMatchObject({ kind: 'human-stopped-writer-confirmed', payload: { resourceId: context.original.resource.id, executionId: context.original.execution.id, checkpointId, attemptId: context.attempt.id } })
+			}
+
+			const bindingCases: Array<{ name: string; change: (context: DirtyContinuation) => Partial<Parameters<typeof continueOwnedExecution>[0]> }> = [
+				{ name: 'Attempt', change: ({ attempt }) => ({ attempt: { ...attempt, id: randomUUID() } }) },
+				{ name: 'resource', change: () => ({ resourceId: randomUUID() }) },
+				{ name: 'Execution', change: () => ({ executionId: randomUUID() }) },
+				{ name: 'checkpoint', change: () => ({ checkpointId: randomUUID() }) },
+				{ name: 'workspace', change: ({ fixture }) => ({ workspacePath: `${fixture.args.workspacePath}-wrong` }) },
+				{ name: 'destination', change: () => ({ destinationKey: 'wrong-destination' }) },
+				{ name: 'Revision', change: ({ fixture }) => ({ operation: { ...fixture.args.operation, revisionId: randomUUID() } }) },
+			]
+			for (const binding of bindingCases) {
+				scenario(`rejects mismatched ${binding.name} without selection or persisted effects`, async (context) => {
+					const before = await persistedState(context.store)
+					await expect(continueOwnedExecution({ ...context.args(), ...binding.change(context) })).rejects.toThrow()
+					expect(context.selections()).toBe(1)
+					expect(await persistedState(context.store)).toEqual(before)
+				})
+			}
+
+			scenario('refuses controller-loss continuation without stop acknowledgment', async (context) => {
+				const checkpointId = await loseController(context)
+				const before = await persistedState(context.store)
+				await expect(continueOwnedExecution(context.args(checkpointId))).rejects.toThrow(/acknowledged/)
+				expect(context.selections()).toBe(1)
+				expect(await persistedState(context.store)).toEqual(before)
+			})
+
+			scenario('refuses altered Attempt budget before stop acknowledgment', async (context) => {
+				const checkpointId = await loseController(context)
+				const before = await persistedState(context.store)
+				await expect(continueOwnedExecution({ ...context.args(checkpointId), attempt: { ...context.attempt, budget: '999' } })).rejects.toThrow(/acknowledged/)
+				expect(context.selections()).toBe(1)
+				expect(await persistedState(context.store)).toEqual(before)
+			})
+
+			scenario('human-confirmed continuation resets acknowledgments and proves its own terminal close', async (context) => {
+				const { fixture, store, original, attempt, terminal } = context
+				const checkpointId = await loseController(context)
+				await confirmStopped(context, checkpointId)
+				let launchResource: ResourceRecord | null = null
+				fixture.setMode('preserve-check')
+				const resolve = fixture.args.resolveSelection
+				fixture.args.resolveSelection = async () => {
+					const selection = await resolve()
+					return { ...selection, launch: async (args) => {
+						launchResource = await store.read(resourceSchema, original.resource.id)
+						return selection.launch(args)
+					} }
+				}
+				const pending = continueOwnedExecution(context.args(checkpointId))
+				fixture.trackRun(pending)
+				const continued = await pending
+				const finalResource = await store.read(resourceSchema, original.resource.id)
+				const receipts = await store.readHistory(receiptSchema)
+				const terminal2 = receipts.find((receipt) => receipt.kind === 'execution-terminal' && receipt.payload.executionId === continued.execution.id)
+				const launchClaim = readWriterClaim(launchResource!)!
+				expect(launchResource).toMatchObject({ id: original.resource.id, state: 'active', executionId: continued.execution.id, metadata: { claim: { executionId: continued.execution.id, phase: 'running', originalExitObserved: false, stdoutClosed: false, stderrClosed: false, stopReceiptId: null } } })
+				expect(launchClaim).not.toHaveProperty('humanStoppedConfirmed')
+				expect(launchClaim).not.toHaveProperty('humanConfirmationReceiptId')
+				expect(launchClaim).not.toHaveProperty('checkpointId')
+				expect(() => assertStopAcknowledged(launchClaim)).toThrow(/not proven stopped/)
+				expect(context.selections()).toBe(2)
 				expect(continued.resource.id).toBe(original.resource.id)
 				expect(continued.execution.id).not.toBe(original.execution.id)
-				expect(await fixture.store.read(operationSchema, fixture.args.operation.id)).toMatchObject({ attemptCount: '1' })
-				expect(await fixture.store.list(attemptSchema)).toEqual([attempt])
-			} finally { await fixture.close() }
+				expect(continued.execution.harness).toMatchObject({ name: 'fixture-node-2', model: 'model-2' })
+				expect(continued.execution.metadata.configIdentity).toBe('config-2')
+				expect(continued.transport.path).not.toBe(original.transport.path)
+				expect(continued.execution.outcome).toMatch(/^failed: exit=31;/)
+				expect(finalResource).toMatchObject({ id: original.resource.id, executionId: continued.execution.id, state: 'held', metadata: { claim: { phase: 'stopped', attemptId: attempt.id, checkpointId: terminal2?.id } } })
+				const closedClaim = readWriterClaim(finalResource!)!
+				expect(closedClaim).toMatchObject({ originalExitObserved: true, stdoutClosed: true, stderrClosed: true, stopReceiptId: terminal2?.id })
+				expect(closedClaim.stopReceiptId).not.toBe(terminal.id)
+				expect(() => assertStopAcknowledged(closedClaim)).not.toThrow()
+				expect(terminal2).toMatchObject({ payload: { executionId: continued.execution.id, resourceId: original.resource.id, attemptId: attempt.id, stdoutClosed: true, stderrClosed: true } })
+			})
+
+			scenario('human-confirmed continuation preserves dirty bytes, evidence and the consumed Attempt', async (context) => {
+				const { fixture, store, original, attempt } = context
+				const checkpointId = await loseController(context)
+				await confirmStopped(context, checkpointId)
+				fixture.setMode('preserve-check')
+				const pending = continueOwnedExecution(context.args(checkpointId))
+				fixture.trackRun(pending)
+				const continued = await pending
+				const receipts = await store.readHistory(receiptSchema)
+				expect(continued.resource.id).toBe(original.resource.id)
+				expect(continued.execution.id).not.toBe(original.execution.id)
+				expect(continued.execution.outcome).toMatch(/^failed: exit=31;/)
+				expect(await store.read(operationSchema, fixture.args.operation.id)).toMatchObject({ attemptCount: '1' })
+				expect((await store.list(attemptSchema)).filter((row) => row.operationId === fixture.args.operation.id)).toEqual([attempt])
+				expect((await store.list(executionSchema)).map((row) => row.id)).toEqual([original.execution.id, continued.execution.id])
+				expect(receipts.map((row) => row.id)).toEqual(expect.arrayContaining(context.oldReceipts.map((row) => row.id)))
+				expect(receipts.some((row) => row.kind === 'execution-attempt-continued' && row.payload.attemptId === attempt.id && row.payload.priorExecutionId === original.execution.id)).toBe(true)
+				expect(receipts.some((row) => row.kind === 'execution-resource-continuation-reserved' && row.payload.resourceId === original.resource.id && row.payload.priorExecutionId === original.execution.id && row.payload.attemptId === attempt.id)).toBe(true)
+				expect(await store.readOutputChunks(original.execution.id)).toEqual(context.oldChunks)
+				expect(await readFile(original.transport.path)).toEqual(context.transportBytes)
+				expect(await readFile(path.join(fixture.repo.root, 'README.md'))).toEqual(context.trackedBytes)
+				expect(await readFile(path.join(fixture.repo.root, 'manual.sentinel'))).toEqual(context.sentinelBytes)
+			})
 		})
 
-		test('exported runner persists a new committed Candidate beside immutable older evidence and reopens it', async () => {
+		describe('terminal-acknowledged continuation after reopen (integration)', () => {
+			async function prepareTerminalContinuation() {
+				const fixture = await runnerFixture()
+				let store: WorkflowStore | null = null
+				let selections = 0
+				try {
+					fixture.setMode('dirty')
+					await writeFile(path.join(fixture.repo.root, 'manual.sentinel'), 'manual sentinel\\n')
+					const resolve = fixture.args.resolveSelection
+					fixture.args.resolveSelection = async () => {
+						const selection = await resolve()
+						selections += 1
+						return { ...selection, harness: { name: `fixture-${selections}`, model: `model-${selections}` }, configIdentity: `config-${selections}` }
+					}
+					const baseline = runOwnedExecution(fixture.args)
+					fixture.trackRun(baseline)
+					const original = await baseline
+					const transportBytes = await readFile(original.transport.path)
+					const trackedBytes = await readFile(path.join(fixture.repo.root, 'README.md'))
+					const sentinelBytes = await readFile(path.join(fixture.repo.root, 'manual.sentinel'))
+					const oldChunks = await fixture.store.readOutputChunks(original.execution.id)
+					const oldReceipts = await fixture.store.readHistory(receiptSchema)
+					const oldResource = await fixture.store.read(resourceSchema, original.resource.id)
+					const attempt = (await fixture.store.list(attemptSchema)).find((row) => row.id === fixture.args.attempt.id)!
+					const terminal = oldReceipts.find((receipt) => receipt.kind === 'execution-terminal' && receipt.payload.executionId === original.execution.id)!
+					expect(original.execution.outcome).toBe('source-uncommitted-hold')
+					expect(original.resource.state).toBe('held')
+					expect(readWriterClaim(oldResource!)!).toMatchObject({ checkpointId: terminal.id, attemptId: attempt.id })
+					expect(selections).toBe(1)
+					store = await fixture.reopen()
+					const reopened = store
+					return {
+						fixture, store: reopened, original, attempt, terminal,
+						transportBytes, trackedBytes, sentinelBytes, oldChunks, oldReceipts,
+						selections: () => selections,
+						args: (checkpointId = terminal.id) => ({ ...fixture.args, store: reopened, attempt, resourceId: original.resource.id, executionId: original.execution.id, checkpointId }),
+						close: async () => { await reopened.close(); await fixture.close() },
+					}
+				} catch (error) {
+					if (store) await store.close()
+					await fixture.close()
+					throw error
+				}
+			}
+
+			type TerminalContinuation = Awaited<ReturnType<typeof prepareTerminalContinuation>>
+
+			async function checkTerminalLifecycle(context: TerminalContinuation) {
+				const { fixture, store, original, attempt, terminal } = context
+				const priorClaim = readWriterClaim((await store.read(resourceSchema, original.resource.id))!)!
+				expect(() => assertStopAcknowledged(priorClaim)).not.toThrow()
+				expect(priorClaim).not.toHaveProperty('humanStoppedConfirmed')
+				expect(priorClaim).not.toHaveProperty('humanConfirmationReceiptId')
+				let launchResource: ResourceRecord | null = null
+				fixture.setMode('preserve-check')
+				const resolve = fixture.args.resolveSelection
+				fixture.args.resolveSelection = async () => {
+					const selection = await resolve()
+					return { ...selection, launch: async (args) => {
+						launchResource = await store.read(resourceSchema, original.resource.id)
+						return selection.launch(args)
+					} }
+				}
+				const pending = continueOwnedExecution(context.args())
+				fixture.trackRun(pending)
+				const result = await pending
+				const receipts = await store.readHistory(receiptSchema)
+				const current = await store.read(resourceSchema, original.resource.id)
+				const newTerminal = receipts.find((row) => row.kind === 'execution-terminal' && row.payload.executionId === result.execution.id)
+				const claimAtLaunch = readWriterClaim(launchResource!)!
+				expect(context.selections()).toBe(2)
+				expect(result.resource.id).toBe(original.resource.id)
+				expect(result.execution.id).not.toBe(original.execution.id)
+				expect(result.execution.harness).toMatchObject({ name: 'fixture-2', model: 'model-2' })
+				expect(result.execution.metadata.configIdentity).toBe('config-2')
+				expect(result.transport.path).not.toBe(original.transport.path)
+				expect(result.execution.outcome).toMatch(/^failed: exit=31;/)
+				expect(launchResource).toMatchObject({ id: original.resource.id, state: 'active', executionId: result.execution.id, metadata: { claim: { executionId: result.execution.id, phase: 'running', originalExitObserved: false, stdoutClosed: false, stderrClosed: false, stopReceiptId: null } } })
+				expect(claimAtLaunch).not.toHaveProperty('humanStoppedConfirmed')
+				expect(claimAtLaunch).not.toHaveProperty('humanConfirmationReceiptId')
+				expect(claimAtLaunch).not.toHaveProperty('checkpointId')
+				expect(() => assertStopAcknowledged(claimAtLaunch)).toThrow(/not proven stopped/)
+				expect(current).toMatchObject({ id: original.resource.id, state: 'held', executionId: result.execution.id, metadata: { claim: { phase: 'stopped', attemptId: attempt.id, checkpointId: newTerminal?.id } } })
+				const closedClaim = readWriterClaim(current!)!
+				expect(closedClaim).toMatchObject({ originalExitObserved: true, stdoutClosed: true, stderrClosed: true, stopReceiptId: newTerminal?.id })
+				expect(closedClaim.stopReceiptId).not.toBe(terminal.id)
+				expect(() => assertStopAcknowledged(closedClaim)).not.toThrow()
+				expect(newTerminal).toMatchObject({ payload: { executionId: result.execution.id, resourceId: original.resource.id, attemptId: attempt.id, stdoutClosed: true, stderrClosed: true } })
+				expect(receipts.some((row) => row.kind === 'human-stopped-writer-confirmed')).toBe(false)
+			}
+
+			async function checkTerminalPreservation(context: TerminalContinuation) {
+				const { fixture, store, original, attempt } = context
+				fixture.setMode('preserve-check')
+				const pending = continueOwnedExecution(context.args())
+				fixture.trackRun(pending)
+				const result = await pending
+				const receipts = await store.readHistory(receiptSchema)
+				expect(result.resource.id).toBe(original.resource.id)
+				expect(result.execution.id).not.toBe(original.execution.id)
+				expect(result.execution.outcome).toMatch(/^failed: exit=31;/)
+				expect(await store.read(operationSchema, fixture.args.operation.id)).toMatchObject({ attemptCount: '1' })
+				expect(await store.list(attemptSchema)).toEqual([attempt])
+				expect((await store.list(executionSchema)).map((row) => row.id)).toEqual([original.execution.id, result.execution.id])
+				expect(receipts.map((row) => row.id)).toEqual(expect.arrayContaining(context.oldReceipts.map((row) => row.id)))
+				expect(receipts.some((row) => row.kind === 'execution-attempt-continued' && row.payload.attemptId === attempt.id && row.payload.priorExecutionId === original.execution.id)).toBe(true)
+				expect(receipts.some((row) => row.kind === 'execution-resource-continuation-reserved' && row.payload.resourceId === original.resource.id && row.payload.priorExecutionId === original.execution.id && row.payload.attemptId === attempt.id)).toBe(true)
+				expect(await store.readOutputChunks(original.execution.id)).toEqual(context.oldChunks)
+				expect(await readFile(original.transport.path)).toEqual(context.transportBytes)
+				expect(await readFile(path.join(fixture.repo.root, 'README.md'))).toEqual(context.trackedBytes)
+				expect(await readFile(path.join(fixture.repo.root, 'manual.sentinel'))).toEqual(context.sentinelBytes)
+			}
+
+			// Binding rejections are already covered by the isolated scenarios above,
+			// using the same reopened, terminal-acknowledged dirty baseline.
+			for (const { name, check } of [
+				{ name: 'terminal-acknowledged continuation selects fresh config and proves its own close', check: checkTerminalLifecycle },
+				{ name: 'terminal-acknowledged continuation preserves dirty evidence and the consumed Attempt', check: checkTerminalPreservation },
+			]) {
+				describe(name, () => {
+					let preparation: Promise<TerminalContinuation> | undefined
+					let context: TerminalContinuation | undefined
+					let pendingCheck: Promise<void> | undefined
+					beforeAll(async () => {
+						preparation = prepareTerminalContinuation()
+						context = await preparation
+					})
+					afterAll(async () => {
+						await preparation?.catch(() => undefined)
+						await pendingCheck?.catch(() => undefined)
+						await context?.close()
+					})
+					test(name, async () => {
+						pendingCheck = check(context!)
+						await pendingCheck
+					})
+				})
+			}
+		})
+
+		test('new committed Candidate preserves historical evidence without inheriting it after reopen', async () => {
 			const fixture = await runnerFixture()
-			fixture.setMode('candidate')
-			const beforeHead = fixture.args.operation.expectedSource!
-			const beforeTree = await fixture.args.git.resolveRef('HEAD^{tree}', fixture.repo.root)
-			const oldCandidate = { id: randomUUID(), changeId: fixture.args.operation.changeId, operationId: fixture.args.operation.id, revisionId: fixture.args.operation.revisionId, sourceSha: beforeHead, baseSha: fixture.args.operation.expectedBase, treeSha: beforeTree, assembledTreeSha: null, createdAt: new Date().toISOString(), evidenceRefs: [] }
-			const oldEvidence = { id: randomUUID(), changeId: fixture.args.operation.changeId, candidateId: oldCandidate.id, step: 'implement', policy: ['true'], status: 'passed' as const, commands: [{ command: 'true', exitCode: 0 }], sourceKey: 'historical-source-key', baseSha: fixture.args.operation.expectedBase, inputKey: 'historical-input-key', createdAt: new Date().toISOString() }
-			await fixture.store.insertImmutable(candidateSchema, oldCandidate)
-			await fixture.store.insertImmutable(gateSchema, oldEvidence)
-			let reopened: Awaited<ReturnType<typeof WorkflowStore.open>> | null = null
+			let reopened: WorkflowStore | null = null
 			try {
-				const result = await runOwnedExecution(fixture.args)
-				const candidate = result.candidate
+				fixture.setMode('candidate')
+				const beforeHead = fixture.args.operation.expectedSource!
+				const beforeTree = await fixture.args.git.resolveRef('HEAD^{tree}', fixture.repo.root)
+				const oldCandidate = { id: randomUUID(), changeId: fixture.args.operation.changeId, operationId: fixture.args.operation.id, revisionId: fixture.args.operation.revisionId, sourceSha: beforeHead, baseSha: fixture.args.operation.expectedBase, treeSha: beforeTree, assembledTreeSha: null, createdAt: new Date().toISOString(), evidenceRefs: [] }
+				const oldEvidence = { id: randomUUID(), changeId: fixture.args.operation.changeId, candidateId: oldCandidate.id, step: 'implement', policy: ['true'], status: 'passed' as const, commands: [{ command: 'true', exitCode: 0 }], sourceKey: 'historical-source-key', baseSha: fixture.args.operation.expectedBase, inputKey: 'historical-input-key', createdAt: new Date().toISOString() }
+				await fixture.store.insertImmutable(candidateSchema, oldCandidate)
+				await fixture.store.insertImmutable(gateSchema, oldEvidence)
+
+				const pending = runOwnedExecution(fixture.args)
+				fixture.trackRun(pending)
+				const candidate = (await pending).candidate
 				expect(candidate).toBeDefined()
-				expect(candidate).not.toEqual(oldCandidate)
+				expect(candidate?.id).not.toBe(oldCandidate.id)
 				expect(candidate).toMatchObject({ sourceSha: await fixture.args.git.resolveRef('HEAD', fixture.repo.root), baseSha: fixture.args.operation.expectedBase, treeSha: await fixture.args.git.resolveRef('HEAD^{tree}', fixture.repo.root), assembledTreeSha: null, evidenceRefs: [] })
 				expect(candidate?.sourceSha).not.toBe(beforeHead)
 				expect(candidate?.treeSha).not.toBe(beforeTree)
-				expect(result.resource.state).toBe('released')
-				const admission = (await fixture.store.readHistory(receiptSchema)).find((receipt) => receipt.kind === 'candidate-admitted' && receipt.payload.candidateId === candidate?.id)
-				expect(admission).toMatchObject({ changeId: fixture.args.operation.changeId, operationId: fixture.args.operation.id, sourceId: beforeHead, baseId: fixture.args.operation.expectedBase, payload: { candidateId: candidate?.id, executionId: result.execution.id, attemptId: fixture.args.attempt.id, resourceId: result.resource.id, freshEvidenceRequired: true, evidenceRefs: [] } })
 				expect(await fixture.store.read(candidateSchema, oldCandidate.id)).toEqual(oldCandidate)
 				expect(await fixture.store.read(gateSchema, oldEvidence.id)).toEqual(oldEvidence)
 				expect((await fixture.store.list(gateSchema)).filter((row) => row.candidateId === candidate?.id)).toEqual([])
+
 				reopened = await fixture.reopen()
-				const view = await reopened.readOperationView(fixture.args.operation.id)
-				expect(view?.candidates).toContainEqual(candidate)
-				expect(view?.gates).toContainEqual(oldEvidence)
-				expect(view?.receipts).toContainEqual(admission)
-				expect(await reopened.readOutputChunks(result.execution.id)).toHaveLength(2)
+				expect(await reopened.read(candidateSchema, candidate!.id)).toEqual(candidate)
+				expect(await reopened.read(candidateSchema, oldCandidate.id)).toEqual(oldCandidate)
+				expect(await reopened.read(gateSchema, oldEvidence.id)).toEqual(oldEvidence)
+				expect((await reopened.list(gateSchema)).filter((row) => row.candidateId === candidate?.id)).toEqual([])
 			} finally { if (reopened) await reopened.close(); await fixture.close() }
 		})
 
 		test('exported runner admits a real child candidate and durably binds its terminal result', async () => {
 			const fixture = await runnerFixture()
 			try {
-				const result = await runOwnedExecution(fixture.args)
+				const pending = runOwnedExecution(fixture.args)
+				fixture.trackRun(pending)
+				const result = await pending
 				expect(result.execution.outcome).toBe('completed:ready')
 				expect(result.verdict).toMatchObject({ verdict: 'ready', commits: 1, notes: 'Committed a candidate source change.' })
 				expect(result.source.changedPaths).toContain('README.md')
 				expect(result.candidate).toMatchObject({ sourceSha: await fixture.args.git.resolveRef('HEAD', fixture.repo.root), baseSha: fixture.args.operation.expectedBase, evidenceRefs: [] })
 				expect(result.resource).toMatchObject({ state: 'released', executionId: result.execution.id, operationId: fixture.args.operation.id })
-				expect(await fixture.store.read(operationSchema, fixture.args.operation.id)).toMatchObject({ attemptCount: '1' })
-				expect(await fixture.store.read(executionSchema, result.execution.id)).toMatchObject({ outcome: 'completed:ready', operationId: fixture.args.operation.id })
-				expect(await fixture.store.read(resourceSchema, result.resource.id)).toMatchObject({ state: 'released', executionId: result.execution.id })
 				const receipts = await fixture.store.readHistory(receiptSchema)
 				const admission = receipts.find((receipt) => receipt.kind === 'candidate-admitted' && receipt.payload.candidateId === result.candidate?.id)
 				const terminal = receipts.find((receipt) => receipt.kind === 'execution-terminal' && receipt.payload.executionId === result.execution.id)
 				const reopened = await fixture.reopen()
 				try {
+					expect(await reopened.read(operationSchema, fixture.args.operation.id)).toMatchObject({ attemptCount: '1' })
+					expect(await reopened.read(executionSchema, result.execution.id)).toMatchObject({ outcome: 'completed:ready', operationId: fixture.args.operation.id })
+					expect(await reopened.read(resourceSchema, result.resource.id)).toMatchObject({ state: 'released', executionId: result.execution.id })
 					const view = await reopened.readOperationView(fixture.args.operation.id)
 					expect(view?.candidates).toContainEqual(result.candidate)
 					expect(view?.receipts).toContainEqual(admission)
 					expect(view?.receipts).toContainEqual(terminal)
-					expect(view?.output.filter((chunk) => chunk.executionId === result.execution.id)).toHaveLength(2)
-					expect(admission).toMatchObject({ operationId: fixture.args.operation.id, sourceId: fixture.args.operation.expectedSource, baseId: fixture.args.operation.expectedBase, payload: { candidateId: result.candidate?.id, executionId: result.execution.id, attemptId: result.execution.metadata.attemptId, freshEvidenceRequired: true } })
+					expect(admission).toMatchObject({ changeId: fixture.args.operation.changeId, operationId: fixture.args.operation.id, sourceId: fixture.args.operation.expectedSource, baseId: fixture.args.operation.expectedBase, payload: { candidateId: result.candidate?.id, executionId: result.execution.id, attemptId: result.execution.metadata.attemptId, resourceId: result.resource.id, freshEvidenceRequired: true, evidenceRefs: [] } })
 					expect(terminal).toMatchObject({ operationId: fixture.args.operation.id, sourceId: fixture.args.operation.expectedSource, baseId: fixture.args.operation.expectedBase, payload: { executionId: result.execution.id, outcome: 'completed:ready', candidateId: result.candidate?.id, freshEvidenceRequired: true } })
 					const chunks = await reopened.readOutputChunks(result.execution.id)
+					expect(view?.output.filter((chunk) => chunk.executionId === result.execution.id)).toEqual(chunks)
 					expect(chunks.filter((chunk) => chunk.stream === 'stdout').map((chunk) => chunk.payload).join('')).toBe('runner stdout 🙂')
 					expect(chunks.filter((chunk) => chunk.stream === 'stderr').map((chunk) => chunk.payload).join('')).toBe('runner stderr')
 				} finally { await reopened.close() }
@@ -2237,41 +2591,70 @@ if (import.meta.vitest) {
 
 		test('late durable control change blocks Candidate admission and preserves committed writer output', async () => {
 			const fixture = await runnerFixture()
-			fixture.setMode('candidate')
-			const originalObserve = fixture.args.git.observeSourceState
-			let observations = 0
-			fixture.args.git.observeSourceState = async (workspacePath, exemptions) => {
-				observations += 1
-				if (observations === 3) {
-					const controlStore = await fixture.openControlStore()
-					try {
-						const operation = await controlStore.read(operationSchema, fixture.args.operation.id)
-						if (!operation) throw new Error('Candidate control-drift fixture lost its operation.')
-						const controlReceipt: ReceiptRecord = {
-							id: randomUUID(), changeId: operation.changeId, operationId: operation.id, kind: 'operation-control-requested',
-							sourceId: operation.expectedSource, baseId: operation.expectedBase,
-							payload: { desiredControl: 'stopping' }, createdAt: new Date().toISOString(),
-						}
-						await controlStore.appendReceiptAndTransition(operationSchema, operation.id, { desiredControl: 'running' }, controlReceipt, (current) => ({ ...current, desiredControl: 'stopping' as const, updatedAt: new Date().toISOString() }))
-					} finally { await controlStore.close() }
-				}
-				return originalObserve!(workspacePath, exemptions)
-			}
+			const originalObserve = fixture.args.git.observeSourceState!
+			const originalCommitCount = fixture.args.commitCount
+			let reopened: WorkflowStore | null = null
+			let verdictCommitCountObserved = false
+			let committedHead: string | null = null
+			let stopReceiptId: string | null = null
 			try {
-				const result = await runOwnedExecution(fixture.args)
-				expect(observations).toBeGreaterThanOrEqual(3)
+				fixture.setMode('candidate')
+				fixture.args.commitCount = async (workspacePath) => {
+					const count = await originalCommitCount(workspacePath)
+					verdictCommitCountObserved = count > 0
+					return count
+				}
+				fixture.args.git.observeSourceState = async (workspacePath, exemptions) => {
+					const observation = await originalObserve(workspacePath, exemptions)
+					// Inject during Candidate freshness after the real child committed and
+					// verdict processing counted its commits, not on an incidental call ordinal.
+					if (!stopReceiptId && verdictCommitCountObserved && observation.head !== fixture.args.operation.expectedSource && observation.dirtyPaths.length === 0) {
+						committedHead = observation.head
+						const controlStore = await fixture.openControlStore()
+						try {
+							const operation = await controlStore.read(operationSchema, fixture.args.operation.id)
+							if (!operation) throw new Error('Candidate control-drift fixture lost its operation.')
+							const history = await controlStore.readHistory(receiptSchema)
+							expect(history.some((receipt) => receipt.operationId === operation.id && (receipt.kind === 'candidate-admitted' || receipt.kind === 'execution-terminal'))).toBe(false)
+							const controlReceipt: ReceiptRecord = {
+								id: randomUUID(), changeId: operation.changeId, operationId: operation.id, kind: 'operation-control-requested',
+								sourceId: operation.expectedSource, baseId: operation.expectedBase,
+								payload: { desiredControl: 'stopping' }, createdAt: new Date().toISOString(),
+							}
+							await controlStore.appendReceiptAndTransition(operationSchema, operation.id, { desiredControl: 'running' }, controlReceipt, (current) => ({ ...current, desiredControl: 'stopping' as const, updatedAt: new Date().toISOString() }))
+							stopReceiptId = controlReceipt.id
+						} finally { await controlStore.close() }
+					}
+					return observation
+				}
+				const pending = runOwnedExecution(fixture.args)
+				fixture.trackRun(pending)
+				const result = await pending
+				expect(verdictCommitCountObserved).toBe(true)
+				expect(stopReceiptId).not.toBeNull()
+				expect(committedHead).not.toBeNull()
+				expect(committedHead).not.toBe(fixture.args.operation.expectedSource)
 				expect(result.stopRequested).toBe(true)
 				expect(result.candidate).toBeNull()
 				expect(result.execution.outcome).toBe('interrupted')
-				expect(await fixture.store.read(operationSchema, fixture.args.operation.id)).toMatchObject({ desiredControl: 'stopping' })
-				expect(await readFile(path.join(fixture.repo.root, 'README.md'), 'utf8')).toBe('candidate source\n')
-				expect((await fixture.store.list(candidateSchema)).filter((row) => row.operationId === fixture.args.operation.id)).toEqual([])
 				expect(result.resource).toMatchObject({ state: 'held', metadata: { claim: { phase: 'stopped', originalExitObserved: true, stdoutClosed: true, stderrClosed: true } } })
-				const history = await fixture.store.readHistory(receiptSchema)
-				expect(history.some((receipt) => receipt.kind === 'candidate-admitted' && receipt.operationId === fixture.args.operation.id)).toBe(false)
-				expect(history.some((receipt) => receipt.kind === 'execution-terminal' && receipt.operationId === fixture.args.operation.id)).toBe(true)
+
+				reopened = await fixture.reopen()
+				expect(await reopened.read(operationSchema, fixture.args.operation.id)).toMatchObject({ desiredControl: 'stopping' })
+				expect(await reopened.read(executionSchema, result.execution.id)).toMatchObject({ operationId: fixture.args.operation.id, outcome: 'interrupted' })
+				expect((await reopened.list(candidateSchema)).filter((row) => row.operationId === fixture.args.operation.id)).toEqual([])
+				const history = (await reopened.readHistory(receiptSchema)).filter((receipt) => receipt.operationId === fixture.args.operation.id)
+				expect(history.some((receipt) => receipt.kind === 'candidate-admitted')).toBe(false)
+				expect(history.find((receipt) => receipt.id === stopReceiptId)).toMatchObject({ kind: 'operation-control-requested', payload: { desiredControl: 'stopping' } })
+				const terminal = history.find((receipt) => receipt.kind === 'execution-terminal' && receipt.payload.executionId === result.execution.id)
+				expect(terminal).toMatchObject({ operationId: fixture.args.operation.id, sourceId: fixture.args.operation.expectedSource, baseId: fixture.args.operation.expectedBase, payload: { executionId: result.execution.id, resourceId: result.resource.id, attemptId: fixture.args.attempt.id, outcome: 'interrupted', candidateId: null, stdoutClosed: true, stderrClosed: true } })
+				expect(await reopened.read(resourceSchema, result.resource.id)).toMatchObject({ state: 'held', executionId: result.execution.id, metadata: { claim: { phase: 'stopped', originalExitObserved: true, stdoutClosed: true, stderrClosed: true, stopReceiptId: terminal?.id } } })
+				expect(await fixture.args.git.resolveRef('HEAD', fixture.repo.root)).toBe(committedHead)
+				expect(await readFile(path.join(fixture.repo.root, 'README.md'), 'utf8')).toBe('candidate source\n')
 			} finally {
 				fixture.args.git.observeSourceState = originalObserve
+				fixture.args.commitCount = originalCommitCount
+				if (reopened) await reopened.close()
 				await fixture.close()
 			}
 		})
@@ -2406,23 +2789,110 @@ if (import.meta.vitest) {
 
 		test('exported runner admits documented unchanged ready outcome without a fabricated commit', async () => {
 			const fixture = await runnerFixture()
-			fixture.setMode('no-change')
+			let reopened: WorkflowStore | null = null
 			try {
-				const result = await runOwnedExecution(fixture.args)
+				fixture.setMode('no-change')
+				const beforeHead = await fixture.args.git.resolveRef('HEAD', fixture.repo.root)
+				const beforeTree = await fixture.args.git.resolveRef('HEAD^{tree}', fixture.repo.root)
+				const pending = runOwnedExecution(fixture.args)
+				fixture.trackRun(pending)
+				const result = await pending
 				expect(result.execution.outcome).toBe('completed:ready')
 				expect(result.verdict).toMatchObject({ verdict: 'ready', commits: 0, notes: 'No source change was warranted.' })
 				expect(result.source.changedPaths).toEqual([])
 				expect(result.resource.state).toBe('released')
-				expect(result.candidate).toMatchObject({ sourceSha: fixture.args.operation.expectedSource, baseSha: fixture.args.operation.expectedBase, evidenceRefs: [] })
-				expect((await fixture.args.git.resolveRef('HEAD^{tree}', fixture.repo.root))).toBe(result.candidate?.treeSha)
-				const receipts = await fixture.store.readHistory(receiptSchema)
-				expect(receipts.some((receipt) => receipt.kind === 'candidate-admitted' && receipt.payload.candidateId === result.candidate?.id)).toBe(true)
-				expect(receipts.some((receipt) => receipt.kind === 'execution-terminal' && receipt.payload.candidateId === result.candidate?.id && receipt.payload.freshEvidenceRequired === true)).toBe(true)
-			} finally { await fixture.close() }
+				expect(await fixture.args.git.resolveRef('HEAD', fixture.repo.root)).toBe(beforeHead)
+				expect(await fixture.args.git.resolveRef('HEAD^{tree}', fixture.repo.root)).toBe(beforeTree)
+				expect(result.candidate).toMatchObject({ sourceSha: beforeHead, baseSha: fixture.args.operation.expectedBase, treeSha: beforeTree, evidenceRefs: [] })
+				const consumedAttempt = await fixture.store.read(attemptSchema, fixture.args.attempt.id)
+				expect(consumedAttempt).toEqual({ ...fixture.args.attempt, consumedAt: expect.any(String) })
+
+				reopened = await fixture.reopen()
+				expect(await reopened.read(candidateSchema, result.candidate!.id)).toEqual(result.candidate)
+				expect(await reopened.read(executionSchema, result.execution.id)).toMatchObject({ operationId: fixture.args.operation.id, outcome: 'completed:ready', metadata: { candidateId: result.candidate!.id, freshEvidenceRequired: true } })
+				expect(await reopened.read(resourceSchema, result.resource.id)).toMatchObject({ state: 'released', executionId: result.execution.id, operationId: fixture.args.operation.id })
+				expect(await reopened.read(operationSchema, fixture.args.operation.id)).toMatchObject({ attemptCount: '1' })
+				expect(await reopened.list(attemptSchema)).toEqual([consumedAttempt])
+				const receipts = await reopened.readHistory(receiptSchema)
+				const admission = receipts.find((receipt) => receipt.kind === 'candidate-admitted' && receipt.payload.candidateId === result.candidate!.id)
+				const terminal = receipts.find((receipt) => receipt.kind === 'execution-terminal' && receipt.payload.executionId === result.execution.id)
+				expect(admission).toMatchObject({ changeId: fixture.args.operation.changeId, operationId: fixture.args.operation.id, sourceId: beforeHead, baseId: fixture.args.operation.expectedBase, payload: { candidateId: result.candidate!.id, executionId: result.execution.id, resourceId: result.resource.id, attemptId: fixture.args.attempt.id, freshEvidenceRequired: true, evidenceRefs: [] } })
+				expect(terminal).toMatchObject({ changeId: fixture.args.operation.changeId, operationId: fixture.args.operation.id, sourceId: beforeHead, baseId: fixture.args.operation.expectedBase, payload: { candidateId: result.candidate!.id, executionId: result.execution.id, resourceId: result.resource.id, attemptId: fixture.args.attempt.id, outcome: 'completed:ready', freshEvidenceRequired: true, stdoutClosed: true, stderrClosed: true } })
+			} finally { if (reopened) await reopened.close(); await fixture.close() }
+		})
+
+		test('missing child result preserves held execution and output after reopen', async () => {
+			const fixture = await runnerFixture()
+			let reopened: WorkflowStore | null = null
+			try {
+				fixture.setMode('missing')
+				const pending = runOwnedExecution(fixture.args)
+				fixture.trackRun(pending)
+				const result = await pending
+				expect(result.execution.outcome).not.toMatch(/^completed:/)
+				expect(result.execution.outcome).toMatch(/^failed: exit=0; signal=none; output=missing$/)
+				expect(result.verdict).toBeNull()
+				expect(result.candidate).toBeNull()
+				expect(result.resource.state).toBe('held')
+				expect(result.execution.metadata).toMatchObject({ outputStatus: 'missing', outputReason: expect.any(String) })
+				await expect(readFile(result.transport.path)).rejects.toMatchObject({ code: 'ENOENT' })
+
+				const consumedAttempt = await fixture.store.read(attemptSchema, fixture.args.attempt.id)
+				expect(consumedAttempt).toEqual({ ...fixture.args.attempt, consumedAt: expect.any(String) })
+				reopened = await fixture.reopen()
+				expect(await reopened.list(attemptSchema)).toEqual([consumedAttempt])
+				expect(await reopened.read(operationSchema, fixture.args.operation.id)).toMatchObject({ changeId: fixture.args.operation.changeId, attemptCount: '1' })
+				expect(await reopened.read(executionSchema, result.execution.id)).toMatchObject({ changeId: fixture.args.operation.changeId, operationId: fixture.args.operation.id, revisionId: fixture.args.operation.revisionId, attempt: '1', outcome: result.execution.outcome, metadata: { attemptId: fixture.args.attempt.id, resourceId: result.resource.id, outputStatus: 'missing', outputReason: expect.any(String), candidateId: null, freshEvidenceRequired: false } })
+				expect((await reopened.list(candidateSchema)).filter((candidate) => candidate.operationId === fixture.args.operation.id)).toEqual([])
+				const receipts = (await reopened.readHistory(receiptSchema)).filter((receipt) => receipt.operationId === fixture.args.operation.id)
+				expect(receipts.some((receipt) => receipt.kind === 'candidate-admitted')).toBe(false)
+				const terminal = receipts.find((receipt) => receipt.kind === 'execution-terminal' && receipt.payload.executionId === result.execution.id)
+				expect(terminal).toMatchObject({ changeId: fixture.args.operation.changeId, operationId: fixture.args.operation.id, sourceId: fixture.args.operation.expectedSource, baseId: fixture.args.operation.expectedBase, payload: { executionId: result.execution.id, resourceId: result.resource.id, attemptId: fixture.args.attempt.id, outcome: result.execution.outcome, outputStatus: 'missing', candidateId: null, freshEvidenceRequired: false, stdoutClosed: true, stderrClosed: true } })
+				expect(await reopened.read(resourceSchema, result.resource.id)).toMatchObject({ changeId: fixture.args.operation.changeId, operationId: fixture.args.operation.id, state: 'held', executionId: result.execution.id, metadata: { claim: { attemptId: fixture.args.attempt.id, executionId: result.execution.id, checkpointId: terminal?.id, phase: 'stopped', originalExitObserved: true, stdoutClosed: true, stderrClosed: true, stopReceiptId: terminal?.id } } })
+				const chunks = await reopened.readOutputChunks(result.execution.id)
+				expect(chunks.filter((chunk) => chunk.stream === 'stdout').map((chunk) => chunk.payload).join('')).toBe('runner stdout 🙂')
+				expect(chunks.filter((chunk) => chunk.stream === 'stderr').map((chunk) => chunk.payload).join('')).toBe('runner stderr')
+				await expect(readFile(result.transport.path)).rejects.toMatchObject({ code: 'ENOENT' })
+			} finally { if (reopened) await reopened.close(); await fixture.close() }
+		})
+
+		test('malformed child result preserves invalid bytes, held execution and output after reopen', async () => {
+			const fixture = await runnerFixture()
+			let reopened: WorkflowStore | null = null
+			try {
+				fixture.setMode('malformed')
+				const pending = runOwnedExecution(fixture.args)
+				fixture.trackRun(pending)
+				const result = await pending
+				expect(result.execution.outcome).not.toMatch(/^completed:/)
+				expect(result.execution.outcome).toMatch(/^failed: exit=0; signal=none; output=malformed$/)
+				expect(result.verdict).toBeNull()
+				expect(result.candidate).toBeNull()
+				expect(result.resource.state).toBe('held')
+				expect(result.execution.metadata).toMatchObject({ outputStatus: 'malformed', outputReason: expect.any(String) })
+				expect(await readFile(result.transport.path, 'utf8')).toBe('{bad json')
+
+				const consumedAttempt = await fixture.store.read(attemptSchema, fixture.args.attempt.id)
+				expect(consumedAttempt).toEqual({ ...fixture.args.attempt, consumedAt: expect.any(String) })
+				reopened = await fixture.reopen()
+				expect(await reopened.list(attemptSchema)).toEqual([consumedAttempt])
+				expect(await reopened.read(operationSchema, fixture.args.operation.id)).toMatchObject({ changeId: fixture.args.operation.changeId, attemptCount: '1' })
+				expect(await reopened.read(executionSchema, result.execution.id)).toMatchObject({ changeId: fixture.args.operation.changeId, operationId: fixture.args.operation.id, revisionId: fixture.args.operation.revisionId, attempt: '1', outcome: result.execution.outcome, metadata: { attemptId: fixture.args.attempt.id, resourceId: result.resource.id, outputStatus: 'malformed', outputReason: expect.any(String), candidateId: null, freshEvidenceRequired: false } })
+				expect((await reopened.list(candidateSchema)).filter((candidate) => candidate.operationId === fixture.args.operation.id)).toEqual([])
+				const receipts = (await reopened.readHistory(receiptSchema)).filter((receipt) => receipt.operationId === fixture.args.operation.id)
+				expect(receipts.some((receipt) => receipt.kind === 'candidate-admitted')).toBe(false)
+				const terminal = receipts.find((receipt) => receipt.kind === 'execution-terminal' && receipt.payload.executionId === result.execution.id)
+				expect(terminal).toMatchObject({ changeId: fixture.args.operation.changeId, operationId: fixture.args.operation.id, sourceId: fixture.args.operation.expectedSource, baseId: fixture.args.operation.expectedBase, payload: { executionId: result.execution.id, resourceId: result.resource.id, attemptId: fixture.args.attempt.id, outcome: result.execution.outcome, outputStatus: 'malformed', candidateId: null, freshEvidenceRequired: false, stdoutClosed: true, stderrClosed: true } })
+				expect(await reopened.read(resourceSchema, result.resource.id)).toMatchObject({ changeId: fixture.args.operation.changeId, operationId: fixture.args.operation.id, state: 'held', executionId: result.execution.id, metadata: { claim: { attemptId: fixture.args.attempt.id, executionId: result.execution.id, checkpointId: terminal?.id, phase: 'stopped', originalExitObserved: true, stdoutClosed: true, stderrClosed: true, stopReceiptId: terminal?.id } } })
+				const chunks = await reopened.readOutputChunks(result.execution.id)
+				expect(chunks.filter((chunk) => chunk.stream === 'stdout').map((chunk) => chunk.payload).join('')).toBe('runner stdout 🙂')
+				expect(chunks.filter((chunk) => chunk.stream === 'stderr').map((chunk) => chunk.payload).join('')).toBe('runner stderr')
+				expect(await readFile(result.transport.path, 'utf8')).toBe('{bad json')
+			} finally { if (reopened) await reopened.close(); await fixture.close() }
 		})
 
 		test.each([
-			['missing', 'missing'], ['malformed', 'malformed'], ['wrong-binding', 'stale'], ['wrong-source', 'stale'], ['wrong-verdict-type', 'malformed'],
+			['wrong-binding', 'stale'], ['wrong-source', 'stale'], ['wrong-verdict-type', 'malformed'],
 			['wrong-operation', 'stale'], ['wrong-revision', 'stale'], ['wrong-base', 'stale'], ['nonzero', 'ready'], ['dirty', 'ready'], ['stale', 'stale'],
 		] as const)('exported runner holds resource after %s result/source admission failure', async (mode, expectedStatus) => {
 			const fixture = await runnerFixture()

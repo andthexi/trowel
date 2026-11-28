@@ -1,7 +1,3 @@
-autoInstallPeers: false
-
-minimumReleaseAge: 1440
-
 # Update the shared preset's parser family together to remove vulnerable minimatch 10.
 overrides:
     'xi-configs>typescript-eslint': 8.74.0
@@ -11,5 +7,15 @@ allowBuilds:
     esbuild: true
     unrs-resolver: true
 
+minimumReleaseAge: 1440
 minimumReleaseAgeExclude:
-    - vite@8.4.0
+    - xi-configs
+    - valleyed
+    - equipped
+
+autoInstallPeers: false
+
+nodeVersion: 24.11.0
+engineStrict: true
+strictPeerDependencies: false
+enablePrePostScripts: true

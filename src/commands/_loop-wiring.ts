@@ -85,11 +85,11 @@ export async function buildLoopWiring(): Promise<LoopWiring> {
 		})
 
 	const loopConfig = {
-		pr: config.ship.pr,
-		audit: config.work.audit,
-		perSliceBranches: config.work.perSliceBranches,
+		pr: config.ship.pr.slice,
+		audit: config.work.audit.slice,
+		perSliceBranches: true,
 		maxConcurrent: config.turn.maxConcurrent,
-		mergeNoVerify: config.work.mergeNoVerify,
+		mergeNoVerify: false,
 		loopPollSeconds: config.work.loopPollSeconds,
 		needsRevisionLabel: config.labels.needsRevision,
 	}

@@ -5,8 +5,8 @@ import { readOptionalFile } from './grill-flow.ts'
 import { getConfiguredHarness } from '../harnesses/registry.ts'
 import type { ConfiguredHarness } from '../harnesses/types.ts'
 import { loadPrompt, type PromptName } from '../prompts/load.ts'
-import { getStorage } from '../storages/registry.ts'
 import type { Storage } from '../storages/types.ts'
+import { workflowStorage } from '../storages/workflow-storage.ts'
 import { createGh, type GhOps } from '../utils/gh-ops.ts'
 import { createRepoGit, type GitOps } from '../utils/git-ops.ts'
 
@@ -27,12 +27,7 @@ export async function loadCommandBase(commandName: string): Promise<CommandBase>
 }
 
 export function buildStorage(base: CommandBase): Storage {
-	return getStorage(base.config.storage, {
-		gh: base.gh,
-		git: base.git,
-		changesDir: path.resolve(base.projectRoot, base.config.docs.changesDir),
-		labels: base.config.labels,
-	})
+	return workflowStorage(base.config.storage, base.projectRoot, base.git)
 }
 
 export type GrillCommandRuntime = {

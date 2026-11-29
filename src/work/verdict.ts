@@ -26,7 +26,64 @@ export type TurnIn = {
 	feedback?: FeedbackEntry[]
 }
 
+export type WorkflowRole = 'implement' | 'audit' | 'review' | 'classifier' | 'revision-plan' | 'conflict-resolve' | 'environment-repair'
+export type ImplementationReport = { verdict: 'ready' | 'partial' | 'disputed'; explanation: string }
+export type AuditReport = { result: 'pass' | 'findings'; summary: string; findings: Array<{ title: string; detail: string; severity: 'blocker' | 'issue' | 'note'; paths: string[] }> }
+export type ReviewReport = {
+	result: 'triage'
+	summary: string
+	dispositions: Array<{ findingId: string; disposition: 'unresolved' | 'verified' | 'not-applicable'; rationale: string }>
+	targetedVerification: Array<{ findingId: string; evidenceRefs: string[]; rationale: string }>
+}
+export type TargetedVerificationRequest = { findingId: string; purpose: string }
+export type TargetedVerificationResult = { findingId: string; passed: boolean; summary: string; evidenceRefs: string[] }
+export type ClassifierReport = { cause: 'process' | 'protocol' | 'gate' | 'source' | 'configuration' | 'unsupported' | 'inconclusive'; evidence: string[]; proposal: 'retry' | 'repair' | 'revision' | 'human'; explanation: string }
+export type RevisionPlanReport = { result: 'proposal' | 'inconclusive'; rationale: string; affectedSlices: string[]; contractSummary: string }
+export type RepairReport = { result: 'applied' | 'partial' | 'blocked'; explanation: string; observedPaths: string[] }
+export type WorkflowRoleReport = ImplementationReport | AuditReport | ReviewReport | ClassifierReport | RevisionPlanReport | RepairReport
+
+const implementationReportPipe = v.object({ verdict: v.in(['ready', 'partial', 'disputed'] as const),
+	explanation: v.string().pipe(v.custom((value) => value.trim().length > 0, 'must contain an implementation explanation')) })
+const auditFindingPipe = v.object({ title: v.string(), detail: v.string(), severity: v.in(['blocker', 'issue', 'note'] as const), paths: v.array(v.string()) })
+const auditReportPipe = v.discriminate((value: Record<string, unknown>) => value.result as string, {
+	pass: v.object({ result: v.is('pass' as const), summary: v.string(), findings: v.array(auditFindingPipe).pipe(v.custom((items) => items.length === 0, 'pass cannot carry Findings')) }),
+	findings: v.object({ result: v.is('findings' as const), summary: v.string(), findings: v.array(auditFindingPipe).pipe(v.custom((items) => items.length > 0, 'findings outcome requires Findings')) }),
+})
+const reviewReportPipe = v.object({ result: v.in(['triage'] as const), summary: v.string(), dispositions: v.array(v.object({ findingId: v.string(), disposition: v.in(['unresolved', 'verified', 'not-applicable'] as const), rationale: v.string() })), targetedVerification: v.array(v.object({ findingId: v.string(), evidenceRefs: v.array(v.string()), rationale: v.string() })) })
+const classifierReportPipe = v.object({ cause: v.in(['process', 'protocol', 'gate', 'source', 'configuration', 'unsupported', 'inconclusive'] as const), evidence: v.array(v.string()), proposal: v.in(['retry', 'repair', 'revision', 'human'] as const), explanation: v.string() })
+const revisionPlanReportPipe = v.object({ result: v.in(['proposal', 'inconclusive'] as const), rationale: v.string(), affectedSlices: v.array(v.string()), contractSummary: v.string() })
+const repairReportPipe = v.object({ result: v.in(['applied', 'partial', 'blocked'] as const), explanation: v.string(), observedPaths: v.array(v.string()) })
 const ALL_VERDICTS = ['ready', 'no-work-needed', 'partial'] as const
+const executionReportPipe = v.discriminate((value: Record<string, unknown>) => 'explanation' in value ? 'canonical' : 'legacy', {
+	canonical: implementationReportPipe,
+	legacy: v.object({ verdict: v.in(ALL_VERDICTS), notes: v.optional(v.string()) }),
+})
+
+/** Execution transports may retain legacy notes, but canonical implementation
+ * reports carry explanation and can stop for human resolution of a dispute. */
+export function parseExecutionReport(raw: string, commits: number): { verdict: TurnOut | null; dispute: ImplementationReport | null } {
+	const report = validateJson(executionReportPipe, raw, 'execution implementation report rejected')
+	if ('explanation' in report) {
+		if (report.verdict === 'disputed') return { verdict: null, dispute: report }
+		assertImplementerReadyHasCommits('implement', report.verdict, report.explanation, commits)
+		return { verdict: toTurnOut(report.verdict, report.explanation, commits), dispute: null }
+	}
+	assertImplementerReadyHasCommits('implement', report.verdict, report.notes, commits)
+	return { verdict: toTurnOut(report.verdict, report.notes, commits), dispute: null }
+}
+
+/** Parse role-specific schema-owned reports. Host bindings and lifecycle fields are absent. */
+export function parseWorkflowReport(role: WorkflowRole, raw: string): WorkflowRoleReport {
+	switch (role) {
+		case 'implement': return validateJson(implementationReportPipe, raw, 'implementation report rejected')
+		case 'audit': return validateJson(auditReportPipe, raw, 'audit report rejected')
+		case 'review': return validateJson(reviewReportPipe, raw, 'review report rejected')
+		case 'classifier': return validateJson(classifierReportPipe, raw, 'classifier report rejected')
+		case 'revision-plan': return validateJson(revisionPlanReportPipe, raw, 'revision plan report rejected')
+		case 'conflict-resolve':
+		case 'environment-repair': return validateJson(repairReportPipe, raw, `${role} report rejected`)
+	}
+}
 
 const ROLE_VERDICTS: Record<Role, VerdictKind[]> = {
 	implement: ['ready', 'no-work-needed', 'partial'],
@@ -34,47 +91,24 @@ const ROLE_VERDICTS: Record<Role, VerdictKind[]> = {
 	review: ['ready', 'no-work-needed', 'partial'],
 }
 
-const turnOutPipe = () =>
-	v.object({
-		verdict: v.in(ALL_VERDICTS),
-		notes: v.optional(v.string()),
-	})
+const turnOutPipes = Object.fromEntries(Object.entries(ROLE_VERDICTS).map(([role, verdicts]) => [role, v.object({
+	verdict: v.string().pipe(v.custom((value) => {
+		if (!ALL_VERDICTS.includes(value as VerdictKind)) throw new Error(`unknown verdict kind '${value}'`)
+		if (!verdicts.includes(value as VerdictKind)) throw new Error(`verdict '${value}' is not valid for role '${role}'`)
+		return true
+	})), notes: v.optional(v.string()),
+})]))
 
 export function parseVerdict(raw: string | null, role: Role, commits: number): TurnOut {
 	if (raw === null) throw new Error('verdict file missing (.trowel/turn-out.json)')
-	rejectUnknownVerdictKind(parseVerdictJson(raw))
-	const value = validateJson(turnOutPipe(), raw, 'verdict file rejected')
-	const kind = assertVerdictAllowedForRole(value.verdict as VerdictKind, role)
+	const value = validateJson(turnOutPipes[role]!, raw, 'verdict file rejected')
+	const kind = value.verdict as VerdictKind
 	assertImplementerReadyHasCommits(role, kind, value.notes, commits)
 	return toTurnOut(kind, value.notes, commits)
 }
 
-function parseVerdictJson(raw: string): unknown {
-	try {
-		return JSON.parse(raw)
-	} catch (e) {
-		throw new Error(`verdict file parse error: ${(e as Error).message}`)
-	}
-}
-
-function rejectUnknownVerdictKind(parsed: unknown): void {
-	const verdict = rawVerdictField(parsed)
-	if (typeof verdict === 'string' && !ALL_VERDICTS.includes(verdict as VerdictKind)) {
-		throw new Error(`verdict file rejected: unknown verdict kind '${verdict}'`)
-	}
-}
-
-function rawVerdictField(parsed: unknown): unknown {
-	return typeof parsed === 'object' && parsed !== null && 'verdict' in parsed ? (parsed as { verdict: unknown }).verdict : undefined
-}
-
-function assertVerdictAllowedForRole(kind: VerdictKind, role: Role): VerdictKind {
-	if (!ROLE_VERDICTS[role].includes(kind)) throw new Error(`verdict '${kind}' is not valid for role '${role}'`)
-	return kind
-}
-
 function assertImplementerReadyHasCommits(role: Role, kind: VerdictKind, notes: string | undefined, commits: number): void {
-	if (role === 'implement' && kind === 'ready' && commits === 0 && !notes?.trim()) throw new Error('implementer reported ready but made no commits or documented no-change rationale')
+	if (role === 'implement' && kind === 'ready' && commits === 0 && !notes?.trim()) throw new Error('implementer reported ready but made no commits or documented unchanged-source rationale')
 }
 
 function toTurnOut(kind: VerdictKind, notes: string | undefined, commits: number): TurnOut {
@@ -142,10 +176,14 @@ if (import.meta.vitest) {
 			expect(() => parseVerdict('{"verdict":"ready"}', 'implement', 0)).toThrow(/implementer.*no commits|no commits.*implementer/i)
 		})
 
-		test('accepts implementer ready with zero commits only when explanatory no-change notes are present', () => {
-			expect(parseVerdict('{"verdict":"ready","notes":"No source change was warranted."}', 'implement', 0)).toMatchObject({ verdict: 'ready', notes: 'No source change was warranted.', commits: 0 })
-			expect(() => parseVerdict('{"verdict":"ready","notes":"  "}', 'implement', 0)).toThrow(/no-change rationale/)
+		test('accepts legacy implementer ready with an explicit unchanged-source rationale and zero commits', () => {
+			expect(parseVerdict('{"verdict":"ready","notes":"No source change was warranted."}', 'implement', 0)).toEqual({ verdict: 'ready', notes: 'No source change was warranted.', commits: 0 })
 		})
+
+		test('rejects blank or whitespace-only unchanged-source rationale', () => {
+			expect(() => parseVerdict('{"verdict":"ready","notes":"   "}', 'implement', 0)).toThrow(/no commits or documented unchanged-source rationale/i)
+		})
+
 
 		test('reviewer ready + zero commits stays ready (coercion is implementer-only)', () => {
 			expect(parseVerdict('{"verdict":"ready"}', 'review', 0).verdict).toBe('ready')

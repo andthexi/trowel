@@ -15,7 +15,7 @@ export async function list(): Promise<void> {
 	const base = await loadCommandBase('change list')
 	const git = branchStableGitOps(base.git)
 	const storage = buildStorage({ ...base, git })
-	const rows = await listChangeRows({ storage, pr: base.config.ship.pr, gh: base.gh, git: branchStableGitFacts(git), needsRevisionLabel: base.config.labels.needsRevision })
+	const rows = await listChangeRows({ storage, pr: base.config.ship.pr.slice, gh: base.gh, git: branchStableGitFacts(git), needsRevisionLabel: base.config.labels.needsRevision })
 	for (const row of rows) process.stdout.write(`${formatChangeRow(row)}\n`)
 }
 

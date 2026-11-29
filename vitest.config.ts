@@ -6,5 +6,8 @@ export default defineConfig({
 		includeSource: ['src/**/*.ts'],
 		setupFiles: ['./test/setup-clean-git-env.ts'],
 		pool: 'threads',
+		// Native process/lock integration tests retain their internal concurrency;
+		// unrelated files must not consume each other's bounded wall-clock budget.
+		fileParallelism: false,
 	},
 })

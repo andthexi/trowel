@@ -4,35 +4,42 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 
-import { expect, test } from 'vitest'
+import { afterAll, beforeAll, describe, expect, test } from 'vitest'
 
 import { runChangeCreate } from './change-create'
 import { runChangeStart } from './change-start'
-import { defaultConfig } from '../config'
+import { parseConfigJson } from '../config'
 import { createFileStorage } from '../storages/implementations/file'
 import { DEFAULT_GH_OPS } from '../test-utils/gh-ops-defaults'
 import { createRepoGit } from '../utils/git-ops'
+
+const defaultConfig = parseConfigJson(JSON.stringify({ storage: { type: 'json', path: '.trowel/workflow.json' }, harness: { type: 'claude' } }), 'Fixture config')
 
 const exec = promisify(execFile)
 
 async function fixture() {
 	const root = await mkdtemp(path.join(tmpdir(), 'trowel-create-integration-'))
-	const projectRoot = path.join(root, 'project')
-	const remote = path.join(root, 'remote.git')
-	await mkdir(projectRoot)
-	const git = async (...args: string[]) => (await exec('git', ['-C', projectRoot, ...args])).stdout.trim()
-	await exec('git', ['init', '--bare', remote])
-	await git('init', '-b', 'develop')
-	await git('config', 'user.email', 'test@example.com')
-	await git('config', 'user.name', 'Test')
-	await writeFile(path.join(projectRoot, 'tracked.txt'), 'original\n')
-	await git('add', 'tracked.txt')
-	await git('commit', '-m', 'fixture')
-	await git('remote', 'add', 'origin', remote)
-	await git('push', '-u', 'origin', 'develop')
-	const ops = createRepoGit(projectRoot)
-	const storage = createFileStorage({ git: ops, gh: DEFAULT_GH_OPS, labels: defaultConfig.labels, changesDir: path.join(projectRoot, 'changes') })
-	return { root, projectRoot, git, rt: { projectRoot, git: ops, storage, stdout: () => {} } }
+	try {
+		const projectRoot = path.join(root, 'project')
+		const remote = path.join(root, 'remote.git')
+		await mkdir(projectRoot)
+		const git = async (...args: string[]) => (await exec('git', ['-C', projectRoot, ...args])).stdout.trim()
+		await exec('git', ['init', '--bare', remote])
+		await git('init', '-b', 'develop')
+		await git('config', 'user.email', 'test@example.com')
+		await git('config', 'user.name', 'Test')
+		await writeFile(path.join(projectRoot, 'tracked.txt'), 'original\n')
+		await git('add', 'tracked.txt')
+		await git('commit', '-m', 'fixture')
+		await git('remote', 'add', 'origin', remote)
+		await git('push', '-u', 'origin', 'develop')
+		const ops = createRepoGit(projectRoot)
+		const storage = createFileStorage({ git: ops, gh: DEFAULT_GH_OPS, labels: defaultConfig.labels, changesDir: path.join(projectRoot, 'changes') })
+		return { root, projectRoot, git, rt: { projectRoot, git: ops, storage, stdout: () => {} } }
+	} catch (error) {
+		await rm(root, { recursive: true, force: true })
+		throw error
+	}
 }
 
 const raw = JSON.stringify({
@@ -43,24 +50,38 @@ const raw = JSON.stringify({
 	],
 })
 
-test.each(['positional', 'stdin'])('real CLI creates file records via %s without launching configured harness', async (channel) => {
-	const f = await fixture()
-	try {
-		const home = path.join(f.root, 'home')
-		await mkdir(home)
-		await mkdir(path.join(f.projectRoot, '.trowel'))
-		await writeFile(path.join(f.projectRoot, '.trowel/config.json'), JSON.stringify({ storage: 'file', docs: { changesDir: 'changes' }, harness: { type: 'hermes', hermes: { model: null, profile: 'work' } } }))
-		const cli = path.resolve(import.meta.dirname, '../main.ts')
-		const result = spawnSync(process.execPath, ['--import', import.meta.resolve('tsx'), cli, 'change', 'create', ...(channel === 'positional' ? [raw] : [])], {
-			cwd: f.projectRoot, env: { ...process.env, HOME: home }, input: channel === 'stdin' ? raw : '', encoding: 'utf8', timeout: 10_000,
-		})
-		expect(result.status, result.stderr).toBe(0)
-		expect(result.stdout).toContain('Created Change 1')
-		expect(await f.rt.storage.findChange('1')).toMatchObject({ title: 'Real Git', targetBranch: 'develop' })
-		expect(await f.git('branch', '--show-current')).toBe('change-1-real-git')
-	} finally {
-		await rm(f.root, { recursive: true, force: true })
-	}
+describe.each(['positional', 'stdin'])('CLI create via %s (integration)', (channel) => {
+	let preparation: Promise<Awaited<ReturnType<typeof fixture>>> | undefined
+	let prepared: Awaited<ReturnType<typeof fixture>> | undefined
+	let pending: Promise<void> | undefined
+	beforeAll(async () => {
+		preparation = fixture()
+		prepared = await preparation
+	})
+	afterAll(async () => {
+		await preparation?.catch(() => undefined)
+		await pending?.catch(() => undefined)
+		if (prepared) await rm(prepared.root, { recursive: true, force: true })
+	})
+	test('creates Equipped records without launching configured harness', async () => {
+		pending = (async () => {
+			const f = prepared!
+				const home = path.join(f.root, 'home')
+				await mkdir(home)
+				await mkdir(path.join(f.projectRoot, '.trowel'))
+				await writeFile(path.join(f.projectRoot, '.trowel/config.json'), JSON.stringify({ storage: { type: 'json', path: '.trowel/workflow.json' }, harness: { type: 'hermes', model: null, profile: 'work' } }))
+				const cli = path.resolve(import.meta.dirname, '../main.ts')
+				const result = spawnSync(process.execPath, ['--import', import.meta.resolve('tsx'), cli, 'change', 'create', ...(channel === 'positional' ? [raw] : [])], {
+					cwd: f.projectRoot, env: { ...process.env, HOME: home }, input: channel === 'stdin' ? raw : '', encoding: 'utf8', timeout: 10_000,
+				})
+				expect(result.status, result.stderr).toBe(0)
+				expect(result.stdout).toContain('Created Change 1')
+				const { workflowStorage } = await import('../storages/workflow-storage.ts')
+				expect(await workflowStorage({ type: 'json', path: '.trowel/workflow.json' }, f.projectRoot, f.rt.git).findChange('1')).toMatchObject({ title: 'Real Git', targetBranch: 'develop' })
+				expect(await f.git('branch', '--show-current')).toBe('change-1-real-git')
+		})()
+		await pending
+	})
 })
 
 test('real git and file storage preserve dirty work and Grill file, resolve forward blockers, and create no commits', async () => {

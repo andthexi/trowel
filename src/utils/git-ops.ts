@@ -3,6 +3,8 @@ import { createHash } from 'node:crypto'
 import { lstat, readFile, readlink } from 'node:fs/promises'
 import path from 'node:path'
 
+import { readControlledGit } from './git-read-controller.ts'
+import { readGitSourceMetadata } from './git-source-metadata.ts'
 import { exec, parseSemver, tryExec } from './shell.ts'
 
 type VersionInfo = { installed: boolean; version?: string }
@@ -20,6 +22,8 @@ export type SourceTransportExemption = { path: string; executionId: string; iden
 export type SourceStateObservation = {
 	head: string
 	headRef: string
+	/** Fresh HEAD tree from the same metadata call; excluded from the source key. */
+	treeSha?: string
 	refsSha256: string
 	indexSha256: string
 	dirtyPaths: string[]
@@ -323,7 +327,10 @@ export function createRepoGit(projectRoot: string): GitOps {
 		deleteBranch: async (b) => {
 			await tryExec('git', ['-C', projectRoot, 'branch', '-q', '-D', b])
 		},
-		resolveRef: async (ref, worktreePath) => (await gitOrThrow(['rev-parse', '--verify', ref], worktreePath)).trim(),
+		resolveRef: async (ref, worktreePath) => {
+			const controlled = readControlledGit({ kind: 'ref', cwd: worktreePath ?? projectRoot, ref })
+			return controlled ? (await controlled)[0]!.toString('utf8').trim() : (await gitOrThrow(['rev-parse', '--verify', ref], worktreePath)).trim()
+		},
 		checkoutDetached: async (worktreePath, ref) => {
 			await gitOrThrow(['checkout', '-q', '--detach', ref], worktreePath)
 		},
@@ -349,7 +356,8 @@ export function createRepoGit(projectRoot: string): GitOps {
 			await gitOrThrow(args)
 		},
 		worktreeList: async () => {
-			const stdout = await gitOrThrow(['worktree', 'list', '--porcelain'])
+			const controlled = readControlledGit({ kind: 'worktrees', cwd: projectRoot })
+			const stdout = controlled ? (await controlled)[0]!.toString('utf8') : await gitOrThrow(['worktree', 'list', '--porcelain'])
 			return parseWorktreePorcelain(stdout)
 		},
 	observeSourceState: async (worktreePath, transportPaths = []) => observeGitSourceState(worktreePath, transportPaths),
@@ -388,21 +396,21 @@ export function createRepoGit(projectRoot: string): GitOps {
 }
 
 export async function observeGitSourceState(worktreePath: string, transportPaths: SourceTransportExemption[] = []): Promise<SourceStateObservation> {
-	const run = async (args: string[]): Promise<Buffer> => {
-		const { stdout } = await exec('git', ['-C', worktreePath, ...args], { encoding: 'buffer', maxBuffer: 64 * 1024 * 1024 })
-		return Buffer.isBuffer(stdout) ? stdout : Buffer.from(stdout)
-	}
-	const text = async (args: string[]): Promise<string> => (await run(args)).toString('utf8').trimEnd()
-	const head = await text(['rev-parse', '--verify', 'HEAD'])
-	const headRef = await text(['symbolic-ref', '-q', 'HEAD']).catch(() => 'HEAD')
-	const refsSha256 = createHash('sha256').update(await run(['for-each-ref', '--format=%(refname)%00%(objectname)%00%(symref)'])).digest('hex')
-	const statusBytes = await run(['status', '--porcelain', '-z', '--untracked-files=all'])
-	const dirtyPaths = parsePorcelainStatusPaths(statusBytes)
-	const [stagedEntries, indexFlags] = await Promise.all([run(['ls-files', '--stage', '-z']), run(['ls-files', '-v', '-z'])])
-	const indexSha256 = createHash('sha256').update(stagedEntries).update(indexFlags).digest('hex')
-	const trackedPaths = await nulPaths(await run(['ls-files', '-z']))
-	const untrackedPaths = await nulPaths(await run(['ls-files', '--others', '--exclude-standard', '-z']))
-	const ignoredPaths = await ignoredVerificationArtifacts(run)
+	const [headBytes, refs, statusBytes, stagedEntries, indexFlags, untrackedBytes, ignoredBytes] = await readGitSourceMetadata(worktreePath)
+	// rev-parse returns the verified object and its full ref together; a detached
+	// HEAD has no symbolic second line. No value or source observation is cached.
+	const [head, treeSha, symbolicHead] = headBytes!.toString('utf8').trimEnd().split('\n')
+	if (!head) throw new Error('Git source observation has no verified HEAD.')
+	const headRef = symbolicHead || 'HEAD'
+	const refsSha256 = createHash('sha256').update(refs!).digest('hex')
+	const dirtyPaths = parsePorcelainStatusPaths(statusBytes!)
+	const indexSha256 = createHash('sha256').update(stagedEntries!).update(indexFlags!).digest('hex')
+	// Every stage record names its path after the first tab. Keep paths byte-for-
+	// byte (including tabs/newlines) and deduplicate unmerged index stages.
+	const trackedPaths = [...new Set(stagedEntries!.toString('utf8').split('\0').filter(Boolean).map((entry) => entry.slice(entry.indexOf('	') + 1)))]
+	const untrackedPaths = untrackedBytes!.toString('utf8').split('\0').filter(Boolean)
+	const ignoredPaths = ignoredBytes!.toString('utf8').split('\0').filter(Boolean)
+		.filter((entry) => !entry.split('/').some((segment) => /^node_modules$/.test(segment) || /^\.env(?:\.|$)/.test(segment)))
 	const exemptionResults = await Promise.all(transportPaths.map(async (item) => {
 		const relativePath = path.relative(worktreePath, item.path)
 		if (relativePath.startsWith('..') || path.isAbsolute(relativePath)) throw new Error(`Transport exemption must be inside the observed worktree: ${item.path}`)
@@ -423,7 +431,7 @@ export async function observeGitSourceState(worktreePath: string, transportPaths
 	const ignored = ignoredPaths.filter((entry) => !exempt.has(entry))
 	const ownedByPath = new Map(exemptions.map((item) => [item.path, item]))
 	const dirtySourcePaths = dirtyPaths.filter((filePath) => !ownedByPath.has(filePath))
-	return { head, headRef, refsSha256, indexSha256, dirtyPaths: dirtySourcePaths, tracked, untracked, ignored, transportExemptions: exemptions }
+	return { head, headRef, treeSha, refsSha256, indexSha256, dirtyPaths: dirtySourcePaths, tracked, untracked, ignored, transportExemptions: exemptions }
 }
 
 function parsePorcelainStatusPaths(statusBytes: Buffer): string[] {
@@ -441,17 +449,6 @@ function parsePorcelainStatusPaths(statusBytes: Buffer): string[] {
 		}
 	}
 	return paths
-}
-
-async function nulPaths(bytes: Buffer): Promise<string[]> {
-	return bytes.toString('utf8').split('\0').filter(Boolean)
-}
-
-function ignoredVerificationArtifacts(run: (args: string[]) => Promise<Buffer>): Promise<string[]> {
-	return run(['ls-files', '--others', '--ignored', '--exclude-standard', '-z']).then((bytes) => {
-		const ignored = bytes.toString('utf8').split('\0').filter(Boolean)
-		return ignored.filter((entry) => !entry.split('/').some((segment) => /^node_modules$/.test(segment) || /^\.env(?:\.|$)/.test(segment)))
-	})
 }
 
 async function observePaths(root: string, paths: string[]): Promise<SourceFileObservation[]> {

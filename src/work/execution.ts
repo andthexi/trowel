@@ -4,23 +4,31 @@ import { lstat, mkdir, open, readFile, realpath, unlink } from 'node:fs/promises
 import path from 'node:path'
 import { Writable } from 'node:stream'
 import { StringDecoder } from 'node:string_decoder'
+import { isDeepStrictEqual } from 'node:util'
 
 import { v } from 'valleyed'
 
+import { observeCurrentAssessmentSource, type AssessmentHostLaunch } from './assessment.ts'
 import { compareSourceObservations, observeCandidateSourceFreshness, type SourceActor, type SourceComparison } from './candidate-source.ts'
-import { assertStopAcknowledged, holdUnacknowledgedClaims, isExactHumanConfirmationReceipt, isExactUnknownWriterCheckpoint, newWriterClaim, readWriterClaim, type InvocationContext, type WriterClaim, withInvocationClaim } from './ownership.ts'
-import { parseVerdict, type TurnOut } from './verdict.ts'
+import { executionTransportOutputPipe, producerTransportExemptions, readStoppedAttemptContinuation, readProducerTransport, readProducerTransportChain, type CanonicalProducerTransport } from './execution-transports.ts'
+import { assertGateCommandHistory } from './gate-command-history.ts'
+import { assertStopAcknowledged, holdUnacknowledgedClaims, isExactHumanConfirmationReceipt, isExactUnknownWriterCheckpoint, newWriterClaim, readNeverLaunchedCessation, readNeverLaunchedCessationProof, readPhysicalTransport, readWriterClaim, type InvocationContext, type WriterClaim, withInvocationClaim } from './ownership.ts'
+import { readHistoricalFailedGate, readRecoveryReservation } from './recovery.ts'
+import { parseExecutionReport, parseWorkflowReport, type ImplementationReport, type TurnOut } from './verdict.ts'
 import { ensureWorktree, explicitEmptyInputSnapshot, observeAppliedInputContents, parseInputApplicationSnapshot, type AppliedInputObservation, type InputApplicationSnapshot } from './worktrees.ts'
+import { loadConfig, pathForProject, resolveStoragePath } from '../config/config.ts'
+import { parseConfigJson } from '../config/schema.ts'
 import { registerOutputFlusher, waitForChildClose, waitForChildExit } from '../harnesses/process.ts'
 import type { HarnessSpawnHandle } from '../harnesses/types.ts'
-import { attemptSchema, candidateSchema, changeSchema, executionSchema, operationSchema, receiptSchema, resourceSchema, type AttemptRecord, type CandidateRecord, type ChangeRecord, type ExecutionRecord, type OperationRecord, type ReceiptRecord, type ResourceRecord } from '../storages/models.ts'
+import { attemptPipe, attemptSchema, candidateSchema, changeSchema, executionSchema, failureEpisodeSchema, gateSchema, operationSchema, receiptSchema, resourceSchema, type AttemptRecord, type CandidateRecord, type ChangeRecord, type ExecutionRecord, type OperationRecord, type ReceiptRecord, type ResourceRecord } from '../storages/models.ts'
 import type { WorkflowStore } from '../storages/workflow-store.ts'
 import { createRepoGit, type GitOps, type SourceStateObservation, type SourceTransportExemption } from '../utils/git-ops.ts'
+import { withGitReadController } from '../utils/git-read-controller.ts'
 import { validateJson } from '../utils/parse-json.ts'
 
 export type OutputChannel = 'stdout' | 'stderr'
 export type OwnedTransportReceipt = { executionId: string; path: string; identity: { dev: number; ino: number }; initialSha256: string; finalSha256?: string }
-type ExecutionTransportValue = { schema: 'trowel.execution-output.v1'; executionId: string; operationId: string; revisionId: string; sourceId: string | null; baseId: string | null; verdict: string; notes?: string }
+type ExecutionTransportValue = { schema: 'trowel.execution-output.v1'; executionId: string; operationId: string; revisionId: string; sourceId: string | null; baseId: string | null; verdict: string; notes?: string; explanation?: string }
 type TransportReadResult = { status: 'ready'; output: ExecutionTransportValue; sha256: string } | { status: 'missing' | 'malformed' | 'stale'; reason: string }
 type OutputAppender = (stream: OutputChannel, sequence: string, text: string) => Promise<void>
 
@@ -31,6 +39,7 @@ export type ExecutionLaunchSelection = {
 	configIdentity: string
 	configuredInputSelection?: string[]
 	beforeLaunch?: () => Promise<void>
+	beforeRetainedLaunch?: (launch: AssessmentHostLaunch) => Promise<void>
 	launch: (args: { outputPath: string; writeOutput: (stream: OutputChannel, chunk: Buffer | string) => Promise<void> }) => Promise<HarnessSpawnHandle>
 }
 
@@ -160,6 +169,7 @@ function candidateTerminalBindingsMatch(args: {
 		&& currentClaim.phase === 'running')
 }
 
+export type RetainedCandidateEntry = { kind: 'retained-candidate'; candidateId: string; producerExecutionId: string; producerResourceId: string; producerTerminalReceiptId: string; candidateReceiptId: string; planId: string; assessmentId: string; assessmentReceiptId: string; findingId?: string }
 export type ExecutionContinuation = { kind: 'new' } | { kind: 'continue'; resourceId: string; executionId: string; checkpointId: string }
 
 export type OwnedExecutionArgs = {
@@ -168,6 +178,7 @@ export type OwnedExecutionArgs = {
 	operation: OperationRecord
 	attempt: AttemptRecord
 	continuation?: ExecutionContinuation
+	retainedCandidate?: RetainedCandidateEntry
 	workspacePath: string
 	inputApplicationReceiptId?: string
 	workspaceBinding?: ExecutionWorkspaceBinding
@@ -184,24 +195,42 @@ export type OwnedExecutionArgs = {
 
 export type OwnedExecutionResult = { execution: ExecutionRecord; resource: ResourceRecord; verdict: TurnOut | null; source: SourceComparison; stopRequested: boolean; transport: OwnedTransportReceipt; candidate: CandidateRecord | null }
 
-const executionOutputPipe = v.object({
-	schema: v.in(['trowel.execution-output.v1'] as const),
-	executionId: v.string(),
-	operationId: v.string(),
-	revisionId: v.string(),
-	sourceId: v.nullable(v.string()),
-	baseId: v.nullable(v.string()),
-	verdict: v.string(),
-	notes: v.optional(v.string()),
-})
+const executionOutputPipe = executionTransportOutputPipe
 
 export async function continueOwnedExecution(args: Omit<OwnedExecutionArgs, 'continuation'> & { resourceId: string; executionId: string; checkpointId: string }): Promise<OwnedExecutionResult> {
 	const { resourceId, executionId, checkpointId, ...executionArgs } = args
-	return withInvocationClaim(executionArgs.store, async (invocation) => executeWithinClaim({ ...executionArgs, continuation: { kind: 'continue', resourceId, executionId, checkpointId } }, invocation))
+	assertRequestedAttemptOwner(executionArgs)
+	// A refusing preflight must not commit even a read-only adapter session.
+	return withExecutionStopIntent((stopFlag) => withGitReadController(async () => {
+		const selected = await readContinuationAdmission({ ...executionArgs, continuation: { kind: 'continue', resourceId, executionId, checkpointId } })
+		return withInvocationClaim(executionArgs.store, async (invocation) => executeWithinClaim({ ...executionArgs, continuation: { kind: 'continue', resourceId, executionId, checkpointId } }, invocation, stopFlag, selected))
+	}))
 }
 
 export async function runOwnedExecution(args: OwnedExecutionArgs): Promise<OwnedExecutionResult> {
-	return withInvocationClaim(args.store, async (invocation) => executeWithinClaim(args, invocation))
+	assertRequestedAttemptOwner(args)
+	return withExecutionStopIntent((stopFlag) => withGitReadController(async () => {
+		if (args.retainedCandidate) await assertOwningExecutionConfig(args.store)
+		const selected = args.continuation?.kind === 'continue' ? await readContinuationAdmission(args) : undefined
+		return withInvocationClaim(args.store, async (invocation) => executeWithinClaim(args, invocation, stopFlag, selected))
+	}))
+}
+
+function assertRequestedAttemptOwner(args: OwnedExecutionArgs): void {
+	if (args.attempt.changeId !== args.operation.changeId || args.attempt.operationId !== args.operation.id)
+		throw new Error('Requested Attempt changeId/operationId differs literally from the admitted Operation; no reservation authorized.')
+}
+
+/** Physical owner + literal selected target only; never opens/discovers another store. */
+export async function assertOwningExecutionConfig(store: WorkflowStore, owningProjectRoot = store.identity.projectRoot) {
+	const projectRoot = await realpath(store.identity.projectRoot)
+	if (owningProjectRoot !== projectRoot) throw new Error('Supplied owning-project root differs from the selected Repo physical owner.')
+	const resolution = await loadConfig(projectRoot)
+	if (resolution.projectRoot !== projectRoot || resolution.loaded[0]?.path !== pathForProject(projectRoot)
+		|| resolveStoragePath(resolution.config, projectRoot) !== store.identity.filePath
+		|| await realpath(store.identity.filePath) !== store.identity.filePath)
+		throw new Error('Current owning-project config has a foreign or nonliteral selected store target.')
+	return resolution
 }
 
 /** Receipt actual creation-time copies under the same-store invocation lock. */
@@ -252,8 +281,219 @@ export async function prepareOwnedWorktree(args: {
 	})
 }
 
-async function executeWithinClaim(args: OwnedExecutionArgs, invocation: InvocationContext): Promise<OwnedExecutionResult> {
-	const continuation = args.continuation ?? { kind: 'new' as const }
+const retainedEntryPipe = v.object({
+	kind: v.in(['retained-candidate'] as const), candidateId: candidateSchema.fields.id.pipe,
+	producerExecutionId: executionSchema.fields.id.pipe, producerResourceId: resourceSchema.fields.id.pipe,
+	producerTerminalReceiptId: receiptSchema.fields.id.pipe, candidateReceiptId: receiptSchema.fields.id.pipe,
+	planId: receiptSchema.fields.id.pipe, assessmentId: receiptSchema.fields.id.pipe, assessmentReceiptId: receiptSchema.fields.id.pipe,
+	findingId: v.optional(receiptSchema.fields.id.pipe),
+})
+const retainedPlanPipe = v.object({
+	planId: receiptSchema.fields.id.pipe, attemptId: attemptSchema.fields.id.pipe, episodeId: failureEpisodeSchema.fields.id.pipe,
+	kind: v.in(['recovery', 'rework'] as const), changeId: operationSchema.fields.changeId.pipe, operationId: operationSchema.fields.id.pipe,
+	revisionId: operationSchema.fields.revisionId.pipe, expectedUsed: failureEpisodeSchema.fields.used.pipe,
+	ordinal: attemptSchema.fields.ordinal.pipe, budget: attemptSchema.fields.budget.pipe,
+	consumedAt: attemptSchema.fields.consumedAt.pipe, grantId: attemptSchema.fields.grantId.pipe,
+	failure: v.object({ kind: v.in(['gate', 'finding'] as const), id: receiptSchema.fields.id.pipe, candidateId: candidateSchema.fields.id.pipe,
+		revisionId: operationSchema.fields.revisionId.pipe, sourceSha: candidateSchema.fields.sourceSha.pipe }),
+})
+const retainedProducerClaimPipe = v.object({
+	resourceId: resourceSchema.fields.id.pipe, operationId: operationSchema.fields.id.pipe, executionId: executionSchema.fields.id.pipe,
+	attemptId: attemptSchema.fields.id.pipe, revisionId: operationSchema.fields.revisionId.pipe, invocationId: resourceSchema.fields.id.pipe,
+	workspacePath: resourceSchema.fields.path.pipe, destinationKey: v.string(), phase: v.in(['stopped'] as const),
+	originalExitObserved: v.is(true as const), stdoutClosed: v.is(true as const), stderrClosed: v.is(true as const), stopReceiptId: receiptSchema.fields.id.pipe,
+})
+type RetainedAdmission = { candidate: CandidateRecord; resource: ResourceRecord; snapshot: InputApplicationSnapshot; creationReceiptId: string | null; appliedReceiptId: string; sourceKey: string; transport: CanonicalProducerTransport; transports: CanonicalProducerTransport[]; plan: ReturnType<typeof parseRetainedPlan>; maxConcurrent: number }
+function parseRetainedPlan(value: unknown) { return validateJson(retainedPlanPipe, JSON.stringify(value), 'Retained recovery plan rejected') }
+
+/** Reconstruct actual host evidence before consumption, not a caller-selected HEAD override. */
+async function readRetainedAdmission(args: OwnedExecutionArgs, entry: RetainedCandidateEntry, binding: ExecutionWorkspaceBinding, consumed: boolean, hostLaunch?: AssessmentHostLaunch): Promise<RetainedAdmission> {
+	assertRequestedAttemptOwner(args)
+	await assertOwningExecutionConfig(args.store, binding.projectRoot)
+	return args.store.withSession(async () => {
+	const admissionHistory = await args.store.readHistory(receiptSchema)
+	await readRecoveryReservation({ store: args.store, changeId: args.operation.changeId, operationId: args.operation.id,
+		revisionId: args.operation.revisionId, planId: entry.planId, attempt: args.attempt, consumed })
+	const current = await observeCurrentAssessmentSource({ store: args.store, assessmentId: entry.assessmentId, git: args.git, hostLaunch })
+	const { operation, candidate, resource, execution, producerCandidateReceipt, producerTerminalReceipt } = current.bindings
+	const claim = validateJson(retainedProducerClaimPipe, JSON.stringify(resource.metadata.claim), 'Retained stopped producer claim rejected')
+	if (claim.resourceId !== resource.id || claim.operationId !== operation.id || claim.executionId !== execution.id
+		|| claim.attemptId !== current.bindings.producerAttemptId || claim.revisionId !== operation.revisionId
+		|| claim.invocationId !== execution.metadata.invocationId || claim.workspacePath !== binding.workspacePath
+		|| claim.destinationKey !== args.destinationKey || claim.stopReceiptId !== producerTerminalReceipt.id)
+		throw new Error('Retained stopped producer claim has foreign domain bindings.')
+	const receipts = await args.store.readHistory(receiptSchema)
+	const planReceipt = receipts.find((row) => row.id === entry.planId)
+	if (!planReceipt) throw new Error('Retained Candidate requires its exact durable recovery plan.')
+	const plan = parseRetainedPlan(planReceipt.payload)
+	const rework = plan.kind === 'rework'
+	const episode = await args.store.read(failureEpisodeSchema, plan.episodeId)
+	const gate = await args.store.read(gateSchema, plan.failure.id)
+	const assessmentReceipt = receipts.filter((row) => row.kind === 'assessment-admitted' && row.payload.assessmentId === entry.assessmentId)
+	const { context } = current
+	const report = parseWorkflowReport(rework ? 'audit' : 'classifier', JSON.stringify(current.assessment.report))
+	const gateExecutions = (await args.store.readHistory(executionSchema)).filter((row) => row.metadata.gateId === plan.failure.id)
+	const producerAttempt = await args.store.read(attemptSchema, current.bindings.producerAttemptId)
+	const expectedOrdinal = consumed ? operation.attemptCount : (BigInt(operation.attemptCount) + 1n).toString()
+	const { attemptCount: _actualCount, updatedAt: _actualUpdatedAt, ...actualStable } = operation
+	const { attemptCount: _expectedCount, updatedAt: _expectedUpdatedAt, ...expectedStable } = args.operation
+	if (JSON.stringify(actualStable) !== JSON.stringify(expectedStable)
+		|| (consumed ? operation.attemptCount !== args.attempt.ordinal : JSON.stringify(operation) !== JSON.stringify(args.operation)))
+		throw new Error('Retained Operation admission/control/version changed before dispatch.')
+	if (operation.id !== args.operation.id || operation.kind !== args.operation.kind || (operation.kind !== 'sliceImplement' && operation.kind !== 'changeImplement')
+		|| candidate.id !== entry.candidateId || resource.id !== entry.producerResourceId || execution.id !== entry.producerExecutionId
+		|| producerCandidateReceipt.id !== entry.candidateReceiptId || producerTerminalReceipt.id !== entry.producerTerminalReceiptId
+		|| producerTerminalReceipt.payload.workspacePath !== binding.workspacePath || producerTerminalReceipt.payload.invocationId !== execution.metadata.invocationId
+		|| !producerAttempt || producerAttempt.operationId !== operation.id || producerAttempt.changeId !== operation.changeId || producerAttempt.ordinal !== execution.attempt
+		|| !persistedWorkspaceBindingMatches(resource.metadata.workspaceBinding, binding) || resource.path !== binding.workspacePath || resource.branch !== binding.branch
+		|| resource.metadata.destinationKey !== args.destinationKey || producerCandidateReceipt.payload.destinationKey !== args.destinationKey
+		|| planReceipt.id !== plan.planId || planReceipt.kind !== 'failure-attempt-planned' || planReceipt.changeId !== operation.changeId || planReceipt.operationId !== operation.id
+		|| planReceipt.sourceId !== operation.expectedSource || planReceipt.baseId !== operation.expectedBase || plan.operationId !== operation.id || plan.changeId !== operation.changeId
+		|| plan.revisionId !== operation.revisionId || plan.attemptId !== args.attempt.id || plan.ordinal !== args.attempt.ordinal || plan.ordinal !== expectedOrdinal
+		|| plan.budget !== args.attempt.budget || plan.episodeId !== (rework ? args.attempt.reworkEpisodeId : args.attempt.recoveryEpisodeId)
+		|| (rework ? args.attempt.recoveryEpisodeId !== null : args.attempt.reworkEpisodeId !== null) || plan.grantId !== args.attempt.grantId
+		|| plan.failure.candidateId !== candidate.id || plan.failure.revisionId !== candidate.revisionId || plan.failure.sourceSha !== candidate.sourceSha
+		|| !episode || !episode.open || episode.kind !== plan.kind || episode.operationId !== operation.id || episode.changeId !== operation.changeId
+		|| episode.used !== (BigInt(plan.expectedUsed) + 1n).toString() || BigInt(episode.used) > BigInt(episode.limit)
+		|| assessmentReceipt.length !== 1 || assessmentReceipt[0]!.id !== entry.assessmentReceiptId)
+		throw new Error('Retained Candidate/producer/terminal/plan/Assessment/new Attempt binding differs; no replacement authorized.')
+	if (rework) {
+		const { listCurrentFindings } = await import('./findings.ts')
+		const finding = (await listCurrentFindings({ store: args.store, changeId: operation.changeId, operationId: operation.id })).find((item) => item.finding.id === entry.findingId)
+		const originals = receipts.filter((row) => row.kind === 'finding-recorded' && row.payload.findingId === entry.findingId)
+		if (plan.failure.kind !== 'finding' || entry.findingId !== plan.failure.id || current.assessment.role !== 'audit'
+			|| context.scope.kind !== 'candidate' || !('findings' in report) || !finding || finding.finding.disposition !== 'unresolved'
+			|| originals.length !== 1 || originals[0]!.payload.assessmentId !== current.assessment.id
+			|| originals[0]!.changeId !== operation.changeId || originals[0]!.operationId !== operation.id || finding.payload.candidateId !== candidate.id
+			|| finding.payload.sourceKey !== current.sourceKey || !report.findings.some((item) => item.title === finding.payload.title
+				&& item.detail === finding.payload.detail && JSON.stringify(item.paths) === JSON.stringify(finding.payload.paths)))
+			throw new Error('Retained rework lacks its exact unresolved Audit Finding authority.')
+	} else if (plan.failure.kind !== 'gate' || !gate || gate.status !== 'failed' || gate.candidateId !== candidate.id || gate.sourceKey !== current.sourceKey
+		|| current.assessment.role !== 'classifier' || context.scope.kind !== 'gate' || context.scope.gateId !== plan.failure.id || context.scope.gate.status !== 'failed'
+		|| !('cause' in report) || report.cause !== 'gate' || report.proposal !== 'repair'
+		|| report.evidence.length !== 2 || !report.evidence.includes(`gate:${gate.id}`)
+		|| gateExecutions.length !== 1 || !report.evidence.includes(`execution:${gateExecutions[0]!.id}`))
+		throw new Error('Retained recovery lacks its exact failed Gate/classifier authority.')
+	const failure = !rework ? await readHistoricalFailedGate({ store: args.store, gateId: plan.failure.id }) : null
+	if (failure) {
+		if (!isDeepStrictEqual(failure.candidate, candidate) || failure.operation.id !== operation.id
+			|| failure.attempt.id !== producerAttempt!.id || failure.execution.id !== gateExecutions[0]!.id)
+			throw new Error('Retained failure history no longer binds the exact Candidate/producer Attempt/classifier.')
+	}
+	if (consumed) {
+		const actual = await args.store.read(attemptSchema, args.attempt.id)
+		const consumption = receipts.filter((row) => row.kind === 'execution-attempt-consumed' && row.payload.attemptId === args.attempt.id)
+		if (!actual || actual.changeId !== operation.changeId || actual.operationId !== operation.id || actual.ordinal !== plan.ordinal
+			|| actual.budget !== plan.budget || actual.recoveryEpisodeId !== args.attempt.recoveryEpisodeId
+			|| actual.reworkEpisodeId !== args.attempt.reworkEpisodeId || actual.grantId !== plan.grantId
+			|| consumption.length !== 1 || consumption[0]!.payload.ordinal !== actual.ordinal
+			|| consumption[0]!.sourceId !== operation.expectedSource || consumption[0]!.baseId !== operation.expectedBase)
+			throw new Error('Retained launch does not join its actual consumed Attempt/CAS receipt.')
+	} else if (await args.store.read(attemptSchema, args.attempt.id)) throw new Error('Retained entry cannot reuse a consumed Attempt.')
+	const chain = current.bindings.chain ?? await readProducerTransportChain({ store: args.store, candidate, operation, workspaceBinding: binding, currentInputs: 'safe' })
+	const producer = chain.nodes[chain.nodes.length - 1]!
+	if (producer.resource.id !== resource.id || producer.execution.id !== execution.id || producer.candidateReceipt.id !== producerCandidateReceipt.id
+		|| producer.terminalReceipt.id !== producerTerminalReceipt.id) throw new Error('Retained canonical chain differs from the actual current producer.')
+	const snapshot = producer.inputs
+	const config = await loadConfig(binding.projectRoot)
+	if (config.projectRoot !== binding.projectRoot || resolveStoragePath(config.config, config.projectRoot) !== binding.storeFilePath
+		|| !rework && JSON.stringify(config.config.work.gate) !== JSON.stringify(gate!.policy)
+		|| JSON.stringify(config.config.turn.copyToWorktree) !== JSON.stringify(snapshot.configuredSelection))
+		throw new Error('Current owning config store/Gate/copied-input selection differs from retained dispatch binding.')
+	if (failure) {
+		// End the native callback with fresh complete failure authority after all
+		// ancestry/config/physical awaits. Nothing filters or awaits after admission.
+		const failureResource = await args.store.read(resourceSchema, failure.resource.id)
+		const failureOperation = await args.store.read(operationSchema, failure.operation.id)
+		if (!failureResource || !failureOperation || !isDeepStrictEqual(failureResource, failure.resource)
+			|| !isDeepStrictEqual(failureOperation, operation)) throw new Error('Final retained failure Resource/Operation authority changed.')
+		const failureClaim = readWriterClaim(failureResource)
+		if (!failureClaim) throw new Error('Final retained failure claim is unavailable.')
+		const finalFailureHistory = await args.store.readHistory(receiptSchema)
+		if (!isDeepStrictEqual(finalFailureHistory, admissionHistory))
+			throw new Error('Retained read-only admission history changed before its final decision; no corrective effect authorized.')
+		assertGateCommandHistory({ history: finalFailureHistory, resource: failureResource, claim: failureClaim,
+			operation: failureOperation, commands: failure.gate.commands })
+	}
+	return { candidate, resource, snapshot, creationReceiptId: producer.creationReceiptId, appliedReceiptId: producer.appliedReceipt.id, sourceKey: current.sourceKey,
+		transport: producer.transport, transports: chain.transports, plan, maxConcurrent: config.config.turn.maxConcurrent ?? Number.MAX_SAFE_INTEGER }
+	})
+}
+
+type ExecutionStopState = { stopping: boolean; interruptChild?: () => void }
+async function withExecutionStopIntent(fn: (stopFlag: ExecutionStopState) => Promise<OwnedExecutionResult>): Promise<OwnedExecutionResult> {
+	const stopFlag: ExecutionStopState = { stopping: false }
+	const onInterrupt = (): void => { stopFlag.stopping = true; stopFlag.interruptChild?.() }
+	process.once('SIGINT', onInterrupt)
+	try {
+		const result = await fn(stopFlag)
+		// Join the invocation latch after the real runner lock has unwound.
+		// Notification is transient; committed terminal facts remain immutable.
+		return stopFlag.stopping ? { ...result, stopRequested: true } : result
+	}
+	finally { process.removeListener('SIGINT', onInterrupt) }
+}
+
+type ContinuationAdmission = { resource: ResourceRecord; history: Awaited<ReturnType<typeof readStoppedAttemptContinuation>>; transports: CanonicalProducerTransport[]; cessation?: Awaited<ReturnType<typeof readNeverLaunchedCessation>> }
+async function readContinuationAdmission(args: OwnedExecutionArgs, selected?: ResourceRecord): Promise<ContinuationAdmission> {
+	return args.store.withSession(async () => {
+		if (args.continuation?.kind !== 'continue') throw new Error('Continuation admission requires an existing stopped target.')
+		const c = args.continuation, resource = await args.store.read(resourceSchema, c.resourceId), operation = await args.store.read(operationSchema, args.operation.id)
+		if (!resource || !operation || selected && JSON.stringify(resource) !== JSON.stringify(selected)
+			|| operation.changeId !== args.operation.changeId || operation.revisionId !== args.operation.revisionId
+			|| operation.expectedSource !== args.operation.expectedSource || operation.expectedBase !== args.operation.expectedBase)
+			throw new Error('historical-provenance-unavailable: selected Resource/Operation changed before continuation admission.')
+		const claim = readWriterClaim(resource), attempt = await args.store.read(attemptSchema, args.attempt.id)
+		if (claim && claim.phase !== 'stopped')
+			throw new Error('Continuation requires an acknowledged stopped writer; preserve the current checkpoint.')
+		if (!claim || claim.executionId !== c.executionId || claim.checkpointId !== c.checkpointId || resource.executionId !== c.executionId
+			|| resource.metadata.destinationKey !== args.destinationKey || !attempt || JSON.stringify(attempt) !== JSON.stringify(args.attempt))
+			throw new Error('historical-provenance-unavailable: exact stopped claim/consumed Attempt differs.')
+		const binding = await resolveActualExecutionWorkspaceBinding({ store: args.store, workspacePath: args.workspacePath, sourceRef: operation.sourceRef })
+		if (!persistedWorkspaceBindingMatches(resource.metadata.workspaceBinding, binding))
+			throw new Error('Continuation persisted Repo binding differs from the registered physical workspace.')
+		const noChild = resource.metadata.cessationEvidence === undefined ? undefined : await readNeverLaunchedCessationProof(args.store, resource)
+		const cessation = noChild?.cessation
+		const history = noChild?.history ?? await readStoppedAttemptContinuation({ store: args.store, operation, attempt, resource, binding })
+		const receipts = await args.store.readHistory(receiptSchema), applied = receipts.find((r) => r.id === resource.metadata.inputApplicationReceiptId)
+		const snapshot = applied ? parseInputApplicationSnapshot(applied.payload.snapshot) : null
+		if (!applied || applied.kind !== 'execution-inputs-applied' || applied.changeId !== operation.changeId || applied.operationId !== operation.id
+			|| applied.sourceId !== operation.expectedSource || applied.baseId !== operation.expectedBase || applied.payload.resourceId !== resource.id
+			|| applied.payload.executionId !== history.originExecutionId || resource.metadata.inputApplicationExecutionId !== history.originExecutionId
+			|| !snapshot || snapshot.snapshotKey !== resource.metadata.inputApplicationKey || snapshot.snapshotKey !== applied.payload.snapshotKey
+			|| snapshot.workspacePath !== binding.workspacePath || snapshot.branch !== binding.branch || snapshot.changeId !== operation.changeId
+			|| JSON.stringify(snapshot.configuredSelection) !== JSON.stringify(resource.inventory))
+			throw new Error('historical-provenance-unavailable: immutable original applied-input proof differs.')
+		const originEntry = receipts.find((r) => r.kind === 'execution-retained-candidate-bound' && r.payload.executionId === history.originExecutionId)
+		let transports = history.transports
+		if (originEntry) {
+			const candidate = await args.store.read(candidateSchema, String(originEntry.payload.candidateId))
+			if (!candidate) throw new Error('historical-provenance-unavailable: retained origin Candidate missing.')
+			const chain = noChild?.chain ?? await readProducerTransportChain({ store: args.store, operation, candidate, workspaceBinding: binding, currentInputs: 'safe' })
+			transports = [...chain.transports, ...transports]
+		} else if (applied.payload.creationReceiptId === null) {
+			if (snapshot.boundary !== 'explicit-empty-selection' || snapshot.entries.length !== 0 || resource.inventory.length !== 0)
+				throw new Error('historical-provenance-unavailable: fabricated empty input origin.')
+		} else {
+			const creation = receipts.find((r) => r.id === applied.payload.creationReceiptId)
+			if (!creation || creation.kind !== 'worktree-inputs-created' || creation.changeId !== operation.changeId || creation.operationId !== operation.id
+				|| creation.sourceId !== operation.expectedSource || creation.baseId !== operation.expectedBase
+				|| JSON.stringify(parseInputApplicationSnapshot(creation.payload.snapshot)) !== JSON.stringify(snapshot))
+				throw new Error('historical-provenance-unavailable: original copied-input creation missing.')
+		}
+		if ((await observeAppliedInputContents(snapshot)).some((entry) => entry.status !== 'present'))
+			throw new Error('historical-provenance-unavailable: current applied inputs missing/unsafe.')
+		return { resource, history, transports, ...(cessation ? { cessation } : {}) }
+	})
+}
+
+async function executeWithinClaim(args: OwnedExecutionArgs, invocation: InvocationContext, stopFlag?: ExecutionStopState, selectedContinuation?: ContinuationAdmission): Promise<OwnedExecutionResult> {
+	if (!stopFlag) return withExecutionStopIntent((intent) => executeWithinClaim(args, invocation, intent))
+	assertRequestedAttemptOwner(args)
+	if (args.retainedCandidate) validateJson(attemptPipe, JSON.stringify(args.attempt), 'Retained requested Attempt rejected')
+	if (args.retainedCandidate && args.continuation) throw new Error('Retained new Attempt and normal/continuation entry are mutually exclusive.')
+	const continuation = args.retainedCandidate ? validateJson(retainedEntryPipe, JSON.stringify(args.retainedCandidate), 'Retained entry rejected') : args.continuation ?? { kind: 'new' as const }
+	const newAttempt = continuation.kind !== 'continue'
 	const operation = await args.store.read(operationSchema, args.operation.id)
 	if (!operation) throw new Error(`Operation '${args.operation.id}' no longer exists.`)
 	if (operation.changeId !== args.operation.changeId || operation.revisionId !== args.operation.revisionId || operation.expectedSource !== args.operation.expectedSource || operation.expectedBase !== args.operation.expectedBase)
@@ -272,10 +512,14 @@ async function executeWithinClaim(args: OwnedExecutionArgs, invocation: Invocati
 		? continuationResources.find((candidate) => candidate.id === continuation.resourceId) ?? null
 		: null
 	const workspaceBinding = await resolveCurrentWorkspaceBinding()
-	let appliedSnapshot: InputApplicationSnapshot | null = null
+	let retained = continuation.kind === 'retained-candidate' ? await readRetainedAdmission(args, continuation, workspaceBinding, false) : null
+	if (retained && args.inputApplicationReceiptId !== undefined) throw new Error('Retained entry cannot replace original copied-input provenance.')
+	let appliedSnapshot: InputApplicationSnapshot | null = retained?.snapshot ?? null
 	if (continuation.kind === 'continue' && args.inputApplicationReceiptId !== undefined)
 		throw new Error('Continuation cannot replace original applied-input evidence.')
-	if (continuation.kind === 'continue' && priorResourceAtEntry) {
+	if (retained) {
+		// Original copied inputs are retained, never reapplied or relabeled empty.
+	} else if (continuation.kind === 'continue' && priorResourceAtEntry) {
 		const linkedReceiptId = priorResourceAtEntry.metadata.inputApplicationReceiptId
 		if (typeof linkedReceiptId !== 'string') throw new Error('Continuation has no Repo-owned creation-time applied-input receipt; preserving this historical workspace without inventing input evidence.')
 		const receipt = (await args.store.readHistory(receiptSchema)).find((row) => row.id === linkedReceiptId) ?? null
@@ -317,7 +561,7 @@ async function executeWithinClaim(args: OwnedExecutionArgs, invocation: Invocati
 	const existingAttempt = continuation.kind === 'continue' ? (await args.store.list(attemptSchema)).find((row) => row.id === args.attempt.id) ?? null : null
 	if (continuation.kind === 'continue' && (!existingAttempt || existingAttempt.operationId !== operation.id || existingAttempt.changeId !== operation.changeId || existingAttempt.ordinal !== args.attempt.ordinal || existingAttempt.consumedAt !== args.attempt.consumedAt || BigInt(operation.attemptCount) < BigInt(existingAttempt.ordinal)))
 		throw new Error('Continuation does not match the exact previously consumed Attempt record and operation counter.')
-	const attempt: AttemptRecord = continuation.kind === 'continue' && existingAttempt ? existingAttempt : { ...args.attempt, changeId: operation.changeId, operationId: operation.id, ordinal: args.attempt.ordinal, consumedAt: new Date().toISOString() }
+	const attempt: AttemptRecord = continuation.kind === 'continue' && existingAttempt ? existingAttempt : { ...args.attempt, consumedAt: new Date().toISOString() }
 	const attemptOrdinal = attempt.ordinal
 	const heldClaims = await holdUnacknowledgedClaims(args.store, invocation.invocationId)
 	const resources = await args.store.list(resourceSchema)
@@ -327,12 +571,16 @@ async function executeWithinClaim(args: OwnedExecutionArgs, invocation: Invocati
 	if (continuation.kind === 'continue') {
 		if (!priorResource || priorResource.state !== 'held' || !priorClaim || priorClaim.phase !== 'stopped' || priorClaim.executionId !== continuation.executionId || priorClaim.checkpointId !== continuation.checkpointId)
 			throw new Error('Continuation requires the exact held, acknowledged execution/resource/checkpoint binding.')
-		if (!((priorClaim.originalExitObserved && priorClaim.stdoutClosed && priorClaim.stderrClosed && priorClaim.stopReceiptId !== null)
+		const cessation = selectedContinuation?.cessation
+		if (!cessation && !((priorClaim.originalExitObserved && priorClaim.stdoutClosed && priorClaim.stderrClosed && priorClaim.stopReceiptId !== null)
 			|| (priorClaim.humanStoppedConfirmed === true && priorClaim.humanConfirmationReceiptId !== undefined)))
 			throw new Error('Continuation is blocked until original writer exit and stream closure or exact human stop confirmation is receipted.')
+		assertStopAcknowledged(priorClaim, cessation)
 		if (priorResource.operationId !== operation.id || priorResource.path !== workspaceBinding.workspacePath || priorResource.metadata.destinationKey !== args.destinationKey || priorClaim.attemptId !== attempt.id || priorClaim.revisionId !== operation.revisionId || priorResource.branch !== workspaceBinding.branch || !persistedWorkspaceBindingMatches(priorWorkspaceBinding, workspaceBinding))
 			throw new Error('Continuation operation, workspace, destination, revision, or attempt binding changed.')
-		if (!priorClaim.humanStoppedConfirmed) {
+		if (cessation) {
+			// Exact retained no-child proof is independent of process-exit booleans.
+		} else if (!priorClaim.humanStoppedConfirmed) {
 			const priorTerminal = (await args.store.readHistory(receiptSchema)).find((receipt) => receipt.id === continuation.checkpointId)
 			if (!priorTerminal || priorTerminal.kind !== 'execution-terminal' || priorTerminal.changeId !== operation.changeId || priorTerminal.operationId !== operation.id || priorTerminal.sourceId !== operation.expectedSource || priorTerminal.baseId !== operation.expectedBase || priorTerminal.payload.executionId !== continuation.executionId || priorTerminal.payload.resourceId !== priorResource.id || priorTerminal.payload.attemptId !== attempt.id || priorTerminal.payload.workspacePath !== args.workspacePath || priorTerminal.payload.destinationKey !== args.destinationKey || priorTerminal.payload.stdoutClosed !== true || priorTerminal.payload.stderrClosed !== true)
 				throw new Error('Continuation requires the exact persisted terminal stop receipt with closed streams and matching operation, source, base, workspace, destination, and attempt.')
@@ -349,11 +597,13 @@ async function executeWithinClaim(args: OwnedExecutionArgs, invocation: Invocati
 				throw new Error('Human stopped-writer confirmation does not match the exact continuation binding.')
 		}
 	}
-	if (continuation.kind === 'new' && resources.some((row) => row.state === 'held' && (row.path === args.workspacePath || row.metadata.destinationKey === args.destinationKey)))
+	if (newAttempt && resources.some((row) => row.state === 'held' && (row.path === args.workspacePath || row.metadata.destinationKey === args.destinationKey)))
 		throw new Error('An affected held writer resource remains; preserve and reconcile that exact workspace/destination before new work.')
-	if (continuation.kind === 'new' && BigInt(args.attempt.ordinal) !== BigInt(operation.attemptCount) + 1n)
+	if (newAttempt && BigInt(args.attempt.ordinal) !== BigInt(operation.attemptCount) + 1n)
 		throw new Error('Attempt count changed; continuation must preserve the existing consumed attempt.')
 
+	let admission = selectedContinuation
+	let priorTransportObservation: CanonicalProducerTransport | null = admission?.history.transports.find((item) => item.executionId === priorResource?.executionId) ?? null
 	const claim = continuation.kind === 'continue' && priorClaim
 		? { ...priorClaim, invocationId: invocation.invocationId, ownerPid: process.pid, ownerStartedAt: invocation.startedAt }
 		: newWriterClaim({ invocationId: invocation.invocationId, ownerPid: process.pid, ownerStartedAt: invocation.startedAt, executionId: null, revisionId: operation.revisionId, resourceId: randomUUID(), operationId: operation.id, attemptId: attempt.id, workspacePath: args.workspacePath, destinationKey: args.destinationKey })
@@ -370,13 +620,17 @@ async function executeWithinClaim(args: OwnedExecutionArgs, invocation: Invocati
 	const inputApplicationReceiptId = continuation.kind === 'continue' && priorResourceAtEntry ? String(priorResourceAtEntry.metadata.inputApplicationReceiptId) : randomUUID()
 	const inputApplicationExecutionId = continuation.kind === 'continue' && priorResourceAtEntry ? String(priorResourceAtEntry.metadata.inputApplicationExecutionId) : executionId
 	const attemptReceipt: ReceiptRecord = { id: randomUUID(), changeId: operation.changeId, operationId: operation.id, kind: continuation.kind === 'continue' ? 'execution-attempt-continued' : 'execution-attempt-consumed', sourceId: operation.expectedSource, baseId: operation.expectedBase, payload: { attemptId: attempt.id, ordinal: attemptOrdinal, priorExecutionId: continuation.kind === 'continue' ? continuation.executionId : null }, createdAt: new Date().toISOString() }
+	const resourceMetadata = { ...priorResource?.metadata }
+	delete resourceMetadata.cessationEvidence
 	const resource: ResourceRecord = continuation.kind === 'continue' && priorResource
-		? { ...priorResource, executionId: null, ownerInvocationId: invocation.invocationId, state: 'reserved', metadata: { ...priorResource.metadata, workspaceBinding, claim: { ...claim, executionId, phase: 'reserved', originalExitObserved: false, stdoutClosed: false, stderrClosed: false, stopReceiptId: null }, continuationExecutionId: executionId }, updatedAt: new Date().toISOString() }
+		? { ...priorResource, executionId: null, ownerInvocationId: invocation.invocationId, state: 'reserved', metadata: { ...resourceMetadata, workspaceBinding, claim: { ...claim, executionId, phase: 'reserved', originalExitObserved: false, stdoutClosed: false, stderrClosed: false, stopReceiptId: null }, continuationExecutionId: executionId }, updatedAt: new Date().toISOString() }
 		: { id: claim.resourceId, changeId: operation.changeId, operationId: operation.id, executionId: null, kind: 'worktree', path: workspaceBinding.workspacePath, branch: workspaceBinding.branch, ownerInvocationId: invocation.invocationId, state: 'reserved', inventory: [...appliedInventory], metadata: { claim: { ...claim, executionId }, destinationKey: args.destinationKey, workspaceBinding, inputApplicationKey: appliedSnapshot.snapshotKey, inputApplicationReceiptId, inputApplicationExecutionId }, updatedAt: new Date().toISOString() }
-	const inputApplicationReceipt: ReceiptRecord = { id: inputApplicationReceiptId, changeId: operation.changeId, operationId: operation.id, kind: 'execution-inputs-applied', sourceId: operation.expectedSource, baseId: operation.expectedBase, payload: { executionId: inputApplicationExecutionId, resourceId: resource.id, workspaceBinding, creationReceiptId: args.inputApplicationReceiptId ?? null, snapshot: appliedSnapshot, snapshotKey: appliedSnapshot.snapshotKey }, createdAt: invocation.startedAt }
+	const inputApplicationReceipt: ReceiptRecord = { id: inputApplicationReceiptId, changeId: operation.changeId, operationId: operation.id, kind: 'execution-inputs-applied', sourceId: operation.expectedSource, baseId: operation.expectedBase, payload: { executionId: inputApplicationExecutionId, resourceId: resource.id, workspaceBinding, creationReceiptId: retained?.creationReceiptId ?? args.inputApplicationReceiptId ?? null, ...(retained ? { retainedAppliedReceiptId: retained.appliedReceiptId, retainedCandidateId: retained.candidate.id, retainedInputObservationKey: inputObservationKey } : {}), snapshot: appliedSnapshot, snapshotKey: appliedSnapshot.snapshotKey }, createdAt: invocation.startedAt }
 
-	const stopFlag = { stopping: false }
-	const checkStop = async (): Promise<'running' | 'stopping' | 'stopped'> => {
+	const checkStop = async (external = true): Promise<'running' | 'stopping' | 'stopped'> => {
+		// External callbacks may persist control. Their writes must precede the
+		// last durable read, and must not be rolled back with reservation refusal.
+		const additional = external && args.checkControl ? await args.checkControl() : 'running'
 		const currentOperation = await args.store.read(operationSchema, operation.id)
 		const persisted = !currentOperation
 			|| currentOperation.changeId !== operation.changeId
@@ -387,14 +641,16 @@ async function executeWithinClaim(args: OwnedExecutionArgs, invocation: Invocati
 			|| currentOperation.expectedBase !== operation.expectedBase
 			|| currentOperation.desiredControl !== 'running'
 			|| currentOperation.status !== operation.status
-		const additional = args.checkControl ? await args.checkControl() : 'running'
 		if (persisted || additional !== 'running') stopFlag.stopping = true
 		return stopFlag.stopping ? 'stopping' : 'running'
 	}
 	const controlBeforeReservation = await checkStop()
 	if (controlBeforeReservation !== 'running') throw new Error('Execution stop/control flag is set before reservation; no writer was launched.')
 	await args.beforeDispatch?.()
-	await resolveCurrentWorkspaceBinding(workspaceBinding)
+	// Reservation rejoins the physical binding inside its atomic session below,
+	// after callbacks and config/control reads; no earlier duplicate Git fork.
+	if (retained) await assertOwningExecutionConfig(args.store, workspaceBinding.projectRoot)
+	if (await checkStop() !== 'running') throw new Error('Execution stop/control flag is set at reservation fence; no writer was launched.')
 	await args.store.withSession(async () => {
 		const currentOperation = await args.store.read(operationSchema, operation.id)
 		if (!currentOperation || currentOperation.changeId !== operation.changeId || currentOperation.revisionId !== operation.revisionId || currentOperation.expectedSource !== operation.expectedSource || currentOperation.expectedBase !== operation.expectedBase || currentOperation.expectedVersion !== operation.expectedVersion || currentOperation.sourceRef !== operation.sourceRef)
@@ -403,14 +659,25 @@ async function executeWithinClaim(args: OwnedExecutionArgs, invocation: Invocati
 		if (!executionWorkspaceBindingsEqual(reservationBinding, workspaceBinding)) throw new Error('Workspace/project/branch binding changed before reservation.')
 		const currentResources = await args.store.list(resourceSchema)
 		const currentReceipts = await args.store.readHistory(receiptSchema)
+		if (continuation.kind === 'retained-candidate') {
+			retained = await readRetainedAdmission(args, continuation, workspaceBinding, false)
+			if (JSON.stringify(await observeAppliedInputContents(appliedSnapshot)) !== JSON.stringify(currentAppliedInputObservations))
+				throw new Error('Retained inputs changed before reservation; no Attempt consumed.')
+		}
 		const occupying = currentResources.filter((row) => row.state === 'reserved' || row.state === 'active').length
-		if (occupying >= args.maxConcurrent) throw new Error(`Configured execution cap ${args.maxConcurrent} is occupied; ${heldClaims.length} unacknowledged resource(s) remain held.`)
+		const cap = retained?.maxConcurrent ?? args.maxConcurrent
+		if (occupying >= cap) throw new Error(`Configured execution cap ${cap} is occupied; ${heldClaims.length} unacknowledged resource(s) remain held.`)
 		if (continuation.kind === 'continue') {
+			admission = await readContinuationAdmission(args, admission?.resource)
+			if (!selectedContinuation || JSON.stringify(admission) !== JSON.stringify(selectedContinuation)) throw new Error('historical-provenance-unavailable: selected continuation proof changed before reservation.')
+			priorTransportObservation = admission.history.transports.find((item) => item.executionId === continuation.executionId) ?? null
 			const currentResource = currentResources.find((row) => row.id === continuation.resourceId)
 			const currentClaim = currentResource ? readWriterClaim(currentResource) : null
 			if (!currentResource || currentResource.state !== 'held' || !currentClaim || currentClaim.phase !== 'stopped' || currentClaim.executionId !== continuation.executionId || currentClaim.checkpointId !== continuation.checkpointId || currentClaim.attemptId !== attempt.id || currentClaim.revisionId !== operation.revisionId || currentClaim.resourceId !== currentResource.id || currentResource.operationId !== operation.id || currentResource.changeId !== operation.changeId || currentResource.path !== workspaceBinding.workspacePath || currentResource.branch !== workspaceBinding.branch || !persistedWorkspaceBindingMatches(currentResource.metadata['workspaceBinding'], workspaceBinding) || currentResource.metadata.destinationKey !== args.destinationKey)
 				throw new Error('Continuation resource/checkpoint/attempt binding changed before reservation.')
-			if (currentClaim.humanStoppedConfirmed === true) {
+			if (currentResource.metadata.cessationEvidence !== undefined) {
+				assertStopAcknowledged(currentClaim, admission.cessation)
+			} else if (currentClaim.humanStoppedConfirmed === true) {
 				const checkpointReceipt = currentReceipts.find((row) => row.id === continuation.checkpointId) ?? null
 				const execution = await args.store.read(executionSchema, continuation.executionId)
 				if (execution && (execution.changeId !== currentResource.changeId || execution.operationId !== operation.id || execution.revisionId !== currentClaim.revisionId || execution.metadata.resourceId !== currentResource.id || execution.metadata.invocationId !== currentClaim.invocationId || execution.metadata.attemptId !== currentClaim.attemptId))
@@ -429,38 +696,117 @@ async function executeWithinClaim(args: OwnedExecutionArgs, invocation: Invocati
 			const conflicts = currentResources.filter((row) => row.state !== 'released' && (row.path === args.workspacePath || row.metadata.destinationKey === args.destinationKey))
 			if (conflicts.length) throw new Error(`Execution resource conflicts with active/held claim(s): ${conflicts.map((row) => `${row.operationId}/${row.executionId ?? 'reserved'} at ${row.path}`).join(', ')}.`)
 		}
-		if (continuation.kind === 'new' && BigInt(attemptOrdinal) !== BigInt(currentOperation.attemptCount) + 1n) throw new Error('Attempt count changed; continuation must preserve the existing consumed attempt.')
+		if (newAttempt && BigInt(attemptOrdinal) !== BigInt(currentOperation.attemptCount) + 1n) throw new Error('Attempt count changed; continuation must preserve the existing consumed attempt.')
 		if (continuation.kind === 'continue' && BigInt(attemptOrdinal) > BigInt(currentOperation.attemptCount)) throw new Error('Continuation cannot advance or replenish the recorded attempt counter.')
-		const nextOperation = continuation.kind === 'continue' ? currentOperation : { ...currentOperation, attemptCount: attemptOrdinal, updatedAt: new Date().toISOString() }
-		if (continuation.kind === 'new') await args.store.insertImmutable(attemptSchema, attempt)
-		await args.store.appendReceiptAndTransition(operationSchema, operation.id, { attemptCount: currentOperation.attemptCount, expectedVersion: currentOperation.expectedVersion }, attemptReceipt, () => nextOperation)
-		const reserveReceipt: ReceiptRecord = { id: randomUUID(), changeId: operation.changeId, operationId: operation.id, kind: continuation.kind === 'continue' ? 'execution-resource-continuation-reserved' : 'execution-resource-reserved', sourceId: operation.expectedSource, baseId: operation.expectedBase, payload: { resourceId: resource.id, invocationId: invocation.invocationId, storeIdentity: invocation.storeIdentity, invocationStartedAt: invocation.startedAt, executionId, priorExecutionId: continuation.kind === 'continue' ? continuation.executionId : null, attemptId: claim.attemptId, workspacePath: args.workspacePath, destinationKey: args.destinationKey }, createdAt: new Date().toISOString() }
-		if (continuation.kind === 'continue' && priorResource) await args.store.appendReceiptAndTransition(resourceSchema, priorResource.id, { state: 'held', ownerInvocationId: priorResource.ownerInvocationId, metadata: priorResource.metadata }, reserveReceipt, () => resource)
+		if (await checkStop(false) !== 'running') throw new Error('Execution stop/control flag is set at reservation fence; no writer was launched.')
+		const freshOperation = await args.store.read(operationSchema, operation.id)
+		if (!freshOperation || JSON.stringify(freshOperation) !== JSON.stringify(currentOperation) || stopFlag.stopping)
+			throw new Error('Operation/control changed at final reservation admission; no writer was launched.')
+		if (newAttempt) await args.store.insertImmutable(attemptSchema, attempt)
+		if (stopFlag.stopping) throw new Error('Execution stop/control flag is set before Attempt transition; no writer was launched.')
+		await args.store.appendReceiptAndTransition(operationSchema, operation.id, freshOperation, attemptReceipt, (current) => {
+			if (stopFlag.stopping) throw new Error('Execution stop/control flag is set during Attempt transition; no writer was launched.')
+			return continuation.kind === 'continue' ? current : { ...current, attemptCount: attemptOrdinal, updatedAt: new Date().toISOString() }
+		})
+		const reserveReceipt: ReceiptRecord = { id: randomUUID(), changeId: operation.changeId, operationId: operation.id, kind: continuation.kind === 'continue' ? 'execution-resource-continuation-reserved' : 'execution-resource-reserved', sourceId: operation.expectedSource, baseId: operation.expectedBase, payload: { resourceId: resource.id, invocationId: invocation.invocationId, storeIdentity: invocation.storeIdentity, invocationStartedAt: invocation.startedAt, executionId, priorExecutionId: continuation.kind === 'continue' ? continuation.executionId : null, ...(continuation.kind === 'continue' && priorResource ? { priorCheckpointId: continuation.checkpointId, priorResourceSnapshot: priorResource, priorTransportObservation } : {}), attemptId: claim.attemptId, workspacePath: args.workspacePath, destinationKey: args.destinationKey }, createdAt: new Date().toISOString() }
+		if (continuation.kind === 'continue' && priorResource) await args.store.appendReceiptAndTransition(resourceSchema, priorResource.id, priorResource, reserveReceipt, () => resource)
 		else {
 			await args.store.insertImmutable(receiptSchema, inputApplicationReceipt)
 			await args.store.admitResource(resource, reserveReceipt)
+			if (retained && continuation.kind === 'retained-candidate') await args.store.insertImmutable(receiptSchema, {
+				id: randomUUID(), changeId: operation.changeId, operationId: operation.id, kind: 'execution-retained-candidate-bound',
+				sourceId: operation.expectedSource, baseId: operation.expectedBase, createdAt: new Date().toISOString(),
+				payload: { kind: continuation.kind, candidateId: continuation.candidateId, producerExecutionId: continuation.producerExecutionId,
+					producerResourceId: continuation.producerResourceId, producerTerminalReceiptId: continuation.producerTerminalReceiptId,
+					candidateReceiptId: continuation.candidateReceiptId, planId: continuation.planId, assessmentId: continuation.assessmentId,
+					assessmentReceiptId: continuation.assessmentReceiptId, ...(continuation.findingId === undefined ? {} : { findingId: continuation.findingId }),
+					attemptId: attempt.id, episodeId: retained.plan.episodeId, executionId, resourceId: resource.id,
+					invocationId: invocation.invocationId, retainedSourceSha: retained.candidate.sourceSha, retainedSourceKey: retained.sourceKey,
+					originalAppliedReceiptId: retained.appliedReceiptId, creationReceiptId: retained.creationReceiptId, currentAppliedInputObservations, inputObservationKey,
+					retainedTransports: retained.transports, maxConcurrent: retained.maxConcurrent },
+			})
 		}
 	})
+	let inheritedTransports: CanonicalProducerTransport[] = []
+	let selection: ExecutionLaunchSelection | undefined
+	let contextSnapshot: Record<string, unknown> = args.contextSnapshot
+	let configuredInputSelection: string[] = []
+	let transport: OwnedTransportReceipt | undefined
+	let sourceBefore: SourceStateObservation | undefined
+	let sourceExemptions: SourceTransportExemption[] = []
+	let activeResource = resource
+	let assertRetainedTransport: () => Promise<void> = async () => {}
+	let launchAttempted = false
+	let output: RepoOutputRouter
+	let handle: HarnessSpawnHandle
+	let stopRequested = false
+	let currentChild: HarnessSpawnHandle['child'] | null = null
+	let stopIntentSent = false
+	const requestOwnedChildStop = (child: HarnessSpawnHandle['child']): void => {
+		if (stopIntentSent || child.exitCode !== null || child.signalCode !== null) return
+		stopIntentSent = true
+		if (args.onStopIntent) args.onStopIntent(child)
+		else child.kill('SIGINT')
+	}
+	stopFlag.interruptChild = () => { stopRequested = true; if (currentChild) requestOwnedChildStop(currentChild) }
+	let stdoutClosed: Promise<void>
+	let stderrClosed: Promise<void>
+	let originalExitObserved = false, stdoutEndObserved = false, stderrEndObserved = false
+	let observedExitCode: number | null = null, observedSignal: string | null = null
+	try {
+	output = new RepoOutputRouter(async (stream, sequence, text) => {
+		await args.store.appendOutputChunk({ id: randomUUID(), changeId: operation.changeId, executionId, stream, sequence, payload: text, encodedBytes: Buffer.byteLength(text, 'utf8'), createdAt: new Date().toISOString() })
+	})
 	if (await checkStop() !== 'running') throw new Error('Execution stop/control flag is set before dispatch; no writer was launched.')
-	const selection = await args.resolveSelection()
+	if (admission) inheritedTransports = admission.transports
+	selection = await args.resolveSelection()
+	let selectedConfig: ReturnType<typeof parseConfigJson> | null = null
+	if (retained) {
+		selectedConfig = parseConfigJson(JSON.stringify(selection.contextSnapshot.effectiveConfig), 'Retained dispatch config snapshot rejected')
+		const currentConfig = await loadConfig(workspaceBinding.projectRoot)
+		if (selection.contextSnapshot.owningProjectRoot !== workspaceBinding.projectRoot
+			|| resolveStoragePath(selectedConfig, workspaceBinding.projectRoot) !== workspaceBinding.storeFilePath
+			|| JSON.stringify(selectedConfig) !== JSON.stringify(currentConfig.config))
+			throw new Error('Retained dispatch selection has stale or foreign owning config/store target.')
+		const cap = selectedConfig.turn.maxConcurrent ?? Number.MAX_SAFE_INTEGER
+		if ((await args.store.list(resourceSchema)).filter((row) => row.state === 'reserved' || row.state === 'active').length > cap)
+			throw new Error('Current retained dispatch concurrency cap is occupied; reserved intent remains held.')
+	}
 	if (selection.instructions !== args.instructions) throw new Error('Resolved execution instructions differ from the captured operation snapshot.')
-	const configuredInputSelection = selection.configuredInputSelection ?? []
-	if (continuation.kind === 'new' && JSON.stringify(configuredInputSelection) !== JSON.stringify(appliedInventory))
+	configuredInputSelection = selection.configuredInputSelection ?? []
+	if (newAttempt && JSON.stringify(configuredInputSelection) !== JSON.stringify(appliedInventory))
 		throw new Error('Configured inputs differ from creation-time application; preserving workspace and refusing launch.')
 	const appliedInputsSnapshot = { key: appliedSnapshot.snapshotKey, receiptId: inputApplicationReceiptId, originExecutionId: inputApplicationExecutionId, inventory: [...appliedInventory], entries: appliedSnapshot.entries.map(({ entry, status, sourceDigest, destinationDigest, reason }) => ({ entry, status, sourceDigest, destinationDigest, reason })) }
-	const contextSnapshot = { ...args.contextSnapshot, ...selection.contextSnapshot, workspaceBinding: { ...workspaceBinding, appliedInventory: [...appliedInventory], inputApplicationKey: appliedSnapshot.snapshotKey }, configuredInputSelection: [...configuredInputSelection], appliedInputs: appliedInputsSnapshot, currentAppliedInputObservations, inputObservationKey, invocationId: invocation.invocationId, executionId, operationId: operation.id, revisionId: operation.revisionId, sourceId: operation.expectedSource, baseId: operation.expectedBase }
-	const transport = await createExecutionTransport({ worktree: workspaceBinding.workspacePath, executionId, operationId: operation.id, revisionId: operation.revisionId, sourceId: operation.expectedSource, baseId: operation.expectedBase, instructions: selection.instructions, contextSnapshot, harness: selection.harness })
+	contextSnapshot = { ...args.contextSnapshot, ...selection.contextSnapshot, workspaceBinding: { ...workspaceBinding, appliedInventory: [...appliedInventory], inputApplicationKey: appliedSnapshot.snapshotKey }, configuredInputSelection: [...configuredInputSelection], appliedInputs: appliedInputsSnapshot, currentAppliedInputObservations, inputObservationKey, invocationId: invocation.invocationId, executionId, operationId: operation.id, revisionId: operation.revisionId, sourceId: operation.expectedSource, baseId: operation.expectedBase }
+	transport = await createExecutionTransport({ worktree: workspaceBinding.workspacePath, executionId, operationId: operation.id, revisionId: operation.revisionId, sourceId: operation.expectedSource, baseId: operation.expectedBase, instructions: selection.instructions, contextSnapshot, harness: selection.harness })
 	const exemption = transportExemption(transport)
 	if (!args.git.observeSourceState) throw new Error('GitOps source-observation foundation is unavailable; refusing to launch.')
-	const sourceBefore = await args.git.observeSourceState(workspaceBinding.workspacePath, [exemption])
+	sourceExemptions = [...(retained ? producerTransportExemptions(retained.transports) : producerTransportExemptions(inheritedTransports)), exemption]
+	assertRetainedTransport = async (): Promise<void> => {
+		if (continuation.kind === 'continue') for (const old of inheritedTransports) await readPhysicalTransport({ path: old.path, identity: old.identity, sha256: old.finalSha256, label: 'Continuation inherited transport' }, () => undefined)
+		if (!retained) return
+		for (const old of retained.transports) {
+			// Transport identity/output binds original immutable Operation S, not actual corrective start C.
+			const original = await args.store.read(executionSchema, old.executionId)
+			if (!original) throw new Error('Retained producer Execution disappeared before physical transport readback.')
+			const observed = await readProducerTransport({ value: old, execution: original, operation, workspacePath: workspaceBinding.workspacePath })
+			if (JSON.stringify(observed) !== JSON.stringify(old)) throw new Error('Retained canonical transport changed before launch/admission.')
+		}
+	}
+	await assertRetainedTransport()
+	sourceBefore = await args.git.observeSourceState(workspaceBinding.workspacePath, sourceExemptions)
+	if (retained && sourceBefore.head !== retained.candidate.sourceSha)
+		throw new Error('Actual retained starting source differs from the exact admitted Candidate; refusing launch.')
 	if (continuation.kind === 'new' && sourceBefore.head !== operation.expectedSource)
 		throw new Error('Actual starting source differs from the admitted operation source; preserving workspace and refusing launch.')
 	if ((await checkStop()) !== 'running') throw new Error('Execution stop/control flag is set before dispatch; no writer was launched.')
 	await resolveCurrentWorkspaceBinding(workspaceBinding)
-	const activeResource: ResourceRecord = { ...resource, path: workspaceBinding.workspacePath, executionId, state: 'active', branch: workspaceBinding.branch, inventory: [...appliedInventory], metadata: { ...resource.metadata, inputApplicationKey: appliedSnapshot.snapshotKey, inputApplicationReceiptId, inputApplicationExecutionId, workspaceBinding, claim: { ...claim, executionId, phase: 'running' }, transport: { path: transport.path, identity: transport.identity } }, updatedAt: new Date().toISOString() }
-	const launchReceipt: ReceiptRecord = { id: randomUUID(), changeId: operation.changeId, operationId: operation.id, kind: 'execution-launch-claimed', sourceId: operation.expectedSource, baseId: operation.expectedBase, payload: { invocationId: invocation.invocationId, executionId, attemptId: claim.attemptId, resourceId: resource.id, storeIdentity: invocation.storeIdentity, invocationStartedAt: invocation.startedAt, harness: selection.harness, instructions: selection.instructions, contextSnapshot, configIdentity: selection.configIdentity, workspaceBinding: { ...workspaceBinding, appliedInventory: [...appliedInventory], inputApplicationKey: appliedSnapshot.snapshotKey }, configuredInputSelection: [...configuredInputSelection], appliedInputs: appliedInputsSnapshot, currentAppliedInputObservations, inputObservationKey }, createdAt: new Date().toISOString() }
-	await args.store.appendReceiptAndTransition(resourceSchema, resource.id, { state: 'reserved', ownerInvocationId: invocation.invocationId, metadata: resource.metadata }, launchReceipt, () => activeResource)
+	const nextActiveResource: ResourceRecord = { ...resource, path: workspaceBinding.workspacePath, executionId, state: 'active', branch: workspaceBinding.branch, inventory: [...appliedInventory], metadata: { ...resource.metadata, inputApplicationKey: appliedSnapshot.snapshotKey, inputApplicationReceiptId, inputApplicationExecutionId, workspaceBinding, claim: { ...claim, executionId, phase: 'running' }, transport: { path: transport.path, identity: transport.identity, ...(retained ? { initialSha256: transport.initialSha256 } : {}) } }, updatedAt: new Date().toISOString() }
+	const launchReceipt: ReceiptRecord = { id: randomUUID(), changeId: operation.changeId, operationId: operation.id, kind: 'execution-launch-claimed', sourceId: operation.expectedSource, baseId: operation.expectedBase, payload: { invocationId: invocation.invocationId, executionId, attemptId: claim.attemptId, resourceId: resource.id, storeIdentity: invocation.storeIdentity, invocationStartedAt: invocation.startedAt, harness: selection.harness, instructions: selection.instructions, contextSnapshot, sourceBefore, configIdentity: selection.configIdentity, workspaceBinding: { ...workspaceBinding, appliedInventory: [...appliedInventory], inputApplicationKey: appliedSnapshot.snapshotKey }, configuredInputSelection: [...configuredInputSelection], appliedInputs: appliedInputsSnapshot, currentAppliedInputObservations, inputObservationKey }, createdAt: new Date().toISOString() }
+	await args.store.appendReceiptAndTransition(resourceSchema, resource.id, { state: 'reserved', ownerInvocationId: invocation.invocationId, metadata: resource.metadata }, launchReceipt, () => nextActiveResource)
+	activeResource = nextActiveResource
 	if ((await checkStop()) !== 'running') {
+		if (retained) throw new Error('Execution stop/control flag is set before launch; no writer was launched.')
 		const interruptedAt = new Date().toISOString()
 		const stopReceiptId = randomUUID()
 		const stoppedClaim: WriterClaim = { ...claim, executionId, phase: 'stopped', originalExitObserved: true, stdoutClosed: true, stderrClosed: true, stopReceiptId, checkpointId: stopReceiptId }
@@ -476,45 +822,58 @@ async function executeWithinClaim(args: OwnedExecutionArgs, invocation: Invocati
 		return { execution: interrupted, resource: held, verdict: null, source: compareSourceObservations(sourceBefore, sourceBefore, 'writer'), stopRequested: true, transport, candidate: null }
 	}
 
-	const output = new RepoOutputRouter(async (stream, sequence, text) => {
-		await args.store.appendOutputChunk({ id: randomUUID(), changeId: operation.changeId, executionId, stream, sequence, payload: text, encodedBytes: Buffer.byteLength(text, 'utf8'), createdAt: new Date().toISOString() })
-	})
-	let handle: HarnessSpawnHandle
-	let stopRequested = false
-	let currentChild: HarnessSpawnHandle['child'] | null = null
-	let stopIntentSent = false
-	const requestOwnedChildStop = (child: HarnessSpawnHandle['child']): void => {
-		if (stopIntentSent || child.exitCode !== null || child.signalCode !== null) return
-		stopIntentSent = true
-		if (args.onStopIntent) args.onStopIntent(child)
-		else child.kill('SIGINT')
-	}
-	const onInterrupt = (): void => {
-		stopRequested = true
-		stopFlag.stopping = true
-		if (currentChild) requestOwnedChildStop(currentChild)
-	}
-	process.once('SIGINT', onInterrupt)
-	let stdoutClosed: Promise<void>
-	let stderrClosed: Promise<void>
-	try {
+		const hostLaunch: AssessmentHostLaunch | undefined = continuation.kind === 'retained-candidate' ? { resourceId: resource.id, executionId, attemptId: attempt.id, planId: continuation.planId, transport } : undefined
 		await selection.beforeLaunch?.()
+		if (hostLaunch) await selection.beforeRetainedLaunch?.(hostLaunch)
+		if (continuation.kind === 'retained-candidate') {
+			await readRetainedAdmission(args, continuation, workspaceBinding, true, hostLaunch)
+			const currentConfig = await loadConfig(workspaceBinding.projectRoot)
+			if (JSON.stringify(currentConfig.config) !== JSON.stringify(selectedConfig))
+				throw new Error('Owning config changed after retained launch selection; refusing stale harness/cap dispatch.')
+			const cap = currentConfig.config.turn.maxConcurrent ?? Number.MAX_SAFE_INTEGER
+			if ((await args.store.list(resourceSchema)).filter((row) => row.state === 'reserved' || row.state === 'active').length > cap)
+				throw new Error('Current concurrency cap changed before retained launch.')
+		}
 		await resolveCurrentWorkspaceBinding(workspaceBinding)
 		if (JSON.stringify(await observeAppliedInputContents(appliedSnapshot)) !== JSON.stringify(currentAppliedInputObservations))
 			throw new Error('Applied inputs changed after launch observation; preserving workspace and refusing child launch.')
+		if (continuation.kind === 'continue') await assertRetainedTransport()
+		// Final intent follows callbacks and physical proof. Retained work then
+		// re-admits failure/context/control in its own fresh session before launch;
+		// no remembered plan or earlier proof substitutes for that decision.
+		if (await checkStop() !== 'running') throw new Error('Execution stop/control flag is set at final launch fence; no writer was launched.')
+		if (continuation.kind === 'retained-candidate') {
+			await readRetainedAdmission(args, continuation, workspaceBinding, true, hostLaunch)
+			if (stopFlag.stopping) throw new Error('Execution stopped during final retained failure admission; no writer was launched.')
+		}
+		launchAttempted = true
 		handle = await selection.launch({ outputPath: transport.path, writeOutput: (stream, chunk) => output.write(stream, chunk) })
+		handle.child.once('exit', (code, signal) => {
+			originalExitObserved = true
+			observedExitCode = code
+			observedSignal = signal
+		})
 		registerOutputFlusher(handle.child, () => output.close())
 		currentChild = handle.child
-		stdoutClosed = streamClosed(handle.child.stdout)
-		stderrClosed = streamClosed(handle.child.stderr)
-		if (stopRequested) {
+		stdoutClosed = streamClosed(handle.child.stdout).then(() => { stdoutEndObserved = true })
+		stderrClosed = streamClosed(handle.child.stderr).then(() => { stderrEndObserved = true })
+		if (stopRequested || stopFlag.stopping) {
+			stopRequested = true
 			requestOwnedChildStop(handle.child)
 		}
 	} catch (error) {
-		process.removeListener('SIGINT', onInterrupt)
-		await persistUnknownClaim(args.store, operation, resource, activeResource, { ...claim, executionId, phase: 'unknown' }, error)
+		if (retained && !launchAttempted) {
+			try { await persistNeverLaunched({ store: args.store, operation, attempt, resource: activeResource, executionId,
+				invocation, selection, contextSnapshot, transport, sourceBefore, cause: error }) }
+			catch (persistenceError) { throw new AggregateError([error, persistenceError], `Primary execution refusal: ${error instanceof Error ? error.message : String(error)}; exact never-launched persistence failed.`, { cause: error }) }
+		} else {
+			try { await (retained ? persistExactUnknownClaim : persistUnknownClaim)(args.store, operation, resource, activeResource, { ...claim, executionId, phase: 'unknown' }, error) }
+			catch (persistenceError) { throw new AggregateError([error, persistenceError], `Primary execution refusal: ${error instanceof Error ? error.message : String(error)}; unknown claim persistence failed.`, { cause: error }) }
+		}
 		throw error
 	}
+	if (!selection || !transport || !sourceBefore) throw new Error('Owned prelaunch preparation did not complete.')
+	try {
 	const child = handle.child
 	let exitCode = -1
 	let signal: string | null = null
@@ -555,19 +914,32 @@ async function executeWithinClaim(args: OwnedExecutionArgs, invocation: Invocati
 		const closed = await waitForChildClose(child)
 		exitCode = closed.code
 		signal = closed.signal
+		originalExitObserved = true
+		observedExitCode = exitCode
+		observedSignal = signal
 		await Promise.all([stdoutClosed, stderrClosed])
 		try { await output.close() } catch (error) { outputFailure = error }
 	} catch (error) {
 		await stopPoll.catch(() => undefined)
+		if (retained) throw error
 		const heldClaim: WriterClaim = { ...claim, executionId, phase: 'unknown', originalExitObserved: false, stdoutClosed: false, stderrClosed: false, stopReceiptId: null }
 		await persistUnknownClaim(args.store, operation, resource, activeResource, heldClaim, error)
 		throw new Error(`Execution remains held until original exit, stream close, and Repo flush are acknowledged: ${error instanceof Error ? error.message : String(error)}`)
-	} finally { process.removeListener('SIGINT', onInterrupt) }
+	} finally { stopFlag.interruptChild = undefined }
 
-	const sourceAfter = await args.git.observeSourceState(workspaceBinding.workspacePath, [exemption])
+	try { await assertRetainedTransport() } catch (error) {
+		if (retained) throw error
+		await persistUnknownClaim(args.store, operation, resource, activeResource, { ...claim, executionId, phase: 'unknown', originalExitObserved: true, stdoutClosed: true, stderrClosed: true }, error)
+		throw error
+	}
+	const sourceAfter = await args.git.observeSourceState(workspaceBinding.workspacePath, sourceExemptions)
 	const source = compareSourceObservations(sourceBefore, sourceAfter, 'writer')
 	const outputRead = await readExecutionTransport(transport, operation)
+	if (retained && (controlReadFailure || outputFailure || exitCode !== 0 || signal !== null || outputRead.status !== 'ready' || !source.writerCandidate))
+		throw controlReadFailure ?? outputFailure ?? new Error(`Retained attempted writer refused: exit=${exitCode}; signal=${signal ?? 'none'}; output=${outputRead.status}; sourceCommitted=${source.writerCandidate}`)
+	stopRequested ||= stopFlag.stopping
 	let verdict: TurnOut | null = null
+	let dispute: ImplementationReport | null = null
 	let outcome = controlReadFailure
 		? `control-read-failed: ${controlReadFailure instanceof Error ? controlReadFailure.message : String(controlReadFailure)}`
 		: outputFailure ? `output-flush-failed: ${outputFailure instanceof Error ? outputFailure.message : String(outputFailure)}`
@@ -576,15 +948,19 @@ async function executeWithinClaim(args: OwnedExecutionArgs, invocation: Invocati
 		try {
 			const object = outputRead.output
 			const commits = await args.commitCount(args.workspacePath)
+			stopRequested ||= stopFlag.stopping
 			const candidateSource = source.changedPaths.length > 0 || source.refOrIndexChanged
-			const parsedVerdict = parseVerdict(JSON.stringify({ verdict: object.verdict, ...(object.notes === undefined ? {} : { notes: object.notes }) }), 'implement', commits)
-			const documentedNoChange = parsedVerdict.verdict === 'ready' && Boolean(parsedVerdict.notes?.trim()) && !candidateSource
-			verdict = { ...parsedVerdict, commits }
-			outcome = parsedVerdict.verdict === 'partial' || parsedVerdict.verdict === 'no-work-needed'
-				? `partial:${verdict.verdict}`
-				: source.writerCandidate && (candidateSource || documentedNoChange) ? `completed:${verdict.verdict}` : 'source-uncommitted-hold'
-		} catch (error) { outcome = `invalid-output: ${error instanceof Error ? error.message : String(error)}` }
+			const report = parseExecutionReport(JSON.stringify(object), commits)
+			dispute = report.dispute
+			verdict = report.verdict
+			const documentedNoChange = verdict?.verdict === 'ready' && Boolean(verdict.notes?.trim()) && !candidateSource
+			outcome = dispute ? 'disputed'
+				: verdict?.verdict === 'partial' || verdict?.verdict === 'no-work-needed' ? `partial:${verdict.verdict}`
+					: verdict && source.writerCandidate && (candidateSource || documentedNoChange) ? `completed:${verdict.verdict}` : 'source-uncommitted-hold'
+		} catch (error) { if (retained) throw error; outcome = `invalid-output: ${error instanceof Error ? error.message : String(error)}` }
 	}
+	stopRequested ||= stopFlag.stopping
+	if (stopRequested) { verdict = null; if (!controlReadFailure) outcome = 'interrupted' }
 		const finalOperation = await args.store.read(operationSchema, operation.id).catch((error: unknown) => {
 			controlReadFailure = error
 			stopRequested = true
@@ -596,6 +972,8 @@ async function executeWithinClaim(args: OwnedExecutionArgs, invocation: Invocati
 		const currentResources = await args.store.list(resourceSchema)
 		const activeResourceAtAdmission = currentResources.find((row) => row.id === resource.id) ?? null
 		const currentClaim = activeResourceAtAdmission ? readWriterClaim(activeResourceAtAdmission) : null
+		if (retained && controlReadFailure) throw controlReadFailure
+		stopRequested ||= stopFlag.stopping
 		const initialCandidateBindingsMatch = !controlReadFailure && candidateTerminalBindingsMatch({
 			operation: finalOperation, change: currentChange, attempt: currentAttempt,
 			resource: activeResourceAtAdmission, claim: currentClaim,
@@ -619,16 +997,16 @@ async function executeWithinClaim(args: OwnedExecutionArgs, invocation: Invocati
 				try {
 				if (JSON.stringify(await observeAppliedInputContents(appliedSnapshot)) !== JSON.stringify(currentAppliedInputObservations))
 					throw new Error('Applied input contents changed during execution; fresh input observation is required before Candidate admission.')
-				const observation = await observeCandidateSourceFreshness({ git: args.git, workspacePath: workspaceBinding.workspacePath, observed: sourceAfter, transportPaths: [exemption] })
+				const observation = await observeCandidateSourceFreshness({ git: args.git, workspacePath: workspaceBinding.workspacePath, observed: sourceAfter, transportPaths: sourceExemptions })
 				sourceAfterFreshness = observation.current
 				if (!observation.freshness.fresh) candidateFreshnessReason = observation.freshness.reason
 				else {
 					const sourceSha = observation.current.head
 					const baseSha = operation.expectedBase
 					const treeSha = await args.git.resolveRef('HEAD^{tree}', workspaceBinding.workspacePath)
-					const verifiedHead = await args.git.resolveRef('HEAD', workspaceBinding.workspacePath)
-					const verifiedTree = await args.git.resolveRef(`${verifiedHead}^{tree}`, workspaceBinding.workspacePath)
-					const exactAfterRead = await observeCandidateSourceFreshness({ git: args.git, workspacePath: workspaceBinding.workspacePath, observed: observation.current, transportPaths: [exemption] })
+					const exactAfterRead = await observeCandidateSourceFreshness({ git: args.git, workspacePath: workspaceBinding.workspacePath, observed: observation.current, transportPaths: sourceExemptions })
+					const verifiedHead = exactAfterRead.current.head
+					const verifiedTree = exactAfterRead.current.treeSha ?? await args.git.resolveRef(`${verifiedHead}^{tree}`, workspaceBinding.workspacePath)
 					if (!exactAfterRead.freshness.fresh || verifiedHead !== sourceSha || verifiedTree !== treeSha || observation.current.headRef !== sourceAfter.headRef) {
 						candidateFreshnessReason = exactAfterRead.freshness.reason ?? 'Committed source HEAD/tree changed during Candidate observation.'
 						sourceAfterFreshness = exactAfterRead.current
@@ -642,12 +1020,14 @@ async function executeWithinClaim(args: OwnedExecutionArgs, invocation: Invocati
 								sourceAfterKey: source.afterKey, candidateSourceKey: observation.freshness.sourceKey,
 								workspacePath: workspaceBinding.workspacePath, branch: workspaceBinding.branch, destinationKey: args.destinationKey,
 								inputApplicationKey: appliedSnapshot.snapshotKey, inputApplicationReceiptId, inputObservationKey,
+								...(retained ? { retainedCandidateId: retained.candidate.id, retainedPlanId: retained.plan.planId, retainedTransports: retained.transports } : continuation.kind === 'continue' ? { retainedTransports: inheritedTransports } : {}),
 								freshEvidenceRequired: true, evidenceRefs: [] }, createdAt: new Date().toISOString(),
 						}
 					}
 				}
 			} catch (error) {
-				candidate = null
+				if (retained) throw error
+			candidate = null
 				candidateReceipt = null
 				candidateFreshnessReason = `Candidate source observation failed: ${error instanceof Error ? error.message : String(error)}`
 			}
@@ -663,22 +1043,30 @@ async function executeWithinClaim(args: OwnedExecutionArgs, invocation: Invocati
 			startedAt: invocation.startedAt, stoppedAt, outcome,
 			metadata: {
 				invocationId: invocation.invocationId, resourceId: resource.id, attemptId: attempt.id, exitCode, signal,
+				transport: { path: transport.path, identity: transport.identity, finalSha256: transport.finalSha256 ?? null },
+				...(retained ? { retainedCandidateId: retained.candidate.id, retainedPlanId: retained.plan.planId, retainedTransports: retained.transports } : continuation.kind === 'continue' ? { retainedTransports: inheritedTransports } : {}),
 				sourceBefore, sourceAfter: sourceAfterFreshness, sourceComparison: source, configIdentity: selection.configIdentity,
 				workspaceBinding: { ...workspaceBinding, appliedInventory: [...appliedInventory], inputApplicationKey: appliedSnapshot.snapshotKey },
 				appliedInventory: [...appliedInventory], inputApplicationKey: appliedSnapshot.snapshotKey, inputApplicationReceiptId, inputApplicationExecutionId,
 				configuredInputSelection: [...configuredInputSelection], currentAppliedInputObservations, inputObservationKey,
 				outputStatus: outputRead.status, outputReason: outputRead.status === 'ready' ? null : outputRead.reason,
+				...(dispute ? { implementationDispute: dispute } : {}),
 				outputFailure: outputFailure instanceof Error ? outputFailure.message : outputFailure === null ? null : String(outputFailure),
 				...(candidate ? { candidateId: candidate.id, candidateSourceKey: candidateReceipt?.payload.candidateSourceKey ?? null, freshEvidenceRequired: true } : candidateFreshnessReason ? { candidateAdmissionFailure: candidateFreshnessReason } : {}),
 			},
 		}
+		const admissionStopped = new Error('Invocation stopped during terminal admission; roll back Candidate and retain actual child facts.')
 		try {
-			return await args.store.withSession(async () => {
+			const persistTerminal = () => args.store.withSession(async () => {
 				const latestOperation = await args.store.read(operationSchema, operation.id)
 				const latestChange = await args.store.read(changeSchema, operation.changeId)
 				const latestAttempt = await args.store.read(attemptSchema, attempt.id)
 				const latestResource = await args.store.read(resourceSchema, resource.id)
 				const latestClaim = latestResource ? readWriterClaim(latestResource) : null
+				// Stopped/no-Candidate admission and rollback retries own the same
+				// exact active projection, not just its state/owner/metadata subset.
+				if (retained && (!latestResource || !isDeepStrictEqual(JSON.parse(JSON.stringify(latestResource)), JSON.parse(JSON.stringify(activeResource)))))
+					throw new Error('Retained terminal admission lost the exact active Resource projection; preserving last durable state.')
 				const terminalBindingsMatch = candidateTerminalBindingsMatch({
 					operation: latestOperation, change: latestChange, attempt: latestAttempt,
 					resource: latestResource, claim: latestClaim,
@@ -688,7 +1076,7 @@ async function executeWithinClaim(args: OwnedExecutionArgs, invocation: Invocati
 					expectedAttemptOrdinal: attemptOrdinal,
 					expectedDestinationKey: args.destinationKey, workspaceBinding, appliedInventory, inputApplicationKey: appliedSnapshot.snapshotKey,
 				})
-				const terminalStop = Boolean(latestOperation && (latestOperation.desiredControl !== 'running' || latestOperation.status !== operation.status))
+				const terminalStop = stopFlag.stopping || Boolean(latestOperation && (latestOperation.desiredControl !== 'running' || latestOperation.status !== operation.status))
 				const finalAdmissionHold = !terminalStop && !terminalBindingsMatch
 					? 'Execution binding changed before terminal receipt; preserve and inspect completed writer output.'
 					: null
@@ -698,8 +1086,10 @@ async function executeWithinClaim(args: OwnedExecutionArgs, invocation: Invocati
 					candidate = null
 					candidateReceipt = null
 					candidateFreshnessReason = null
-					outcome = 'interrupted'
+					if (!controlReadFailure) outcome = 'interrupted'
+					verdict = null
 				} else if (finalAdmissionHold) {
+					if (retained) throw new Error(finalAdmissionHold)
 					candidate = null
 					candidateReceipt = null
 					candidateFreshnessReason = null
@@ -726,6 +1116,7 @@ async function executeWithinClaim(args: OwnedExecutionArgs, invocation: Invocati
 					payload: { executionId, resourceId: resource.id, invocationId: invocation.invocationId, attemptId: attempt.id,
 						workspacePath: workspaceBinding.workspacePath, destinationKey: args.destinationKey, outcome: finalOutcome, stoppedAt,
 						stdoutClosed: true, stderrClosed: true, outputStatus: outputRead.status, candidateId: candidate?.id ?? null,
+						transport: { path: transport.path, identity: transport.identity, finalSha256: transport.finalSha256 ?? null },
 						inputApplicationKey: appliedSnapshot.snapshotKey, inputApplicationReceiptId, inputObservationKey,
 						candidateSourceKey: candidateReceipt?.payload.candidateSourceKey ?? null, freshEvidenceRequired: candidate !== null },
 					createdAt: stoppedAt,
@@ -736,36 +1127,72 @@ async function executeWithinClaim(args: OwnedExecutionArgs, invocation: Invocati
 					payload: { executionId, resourceId: resource.id, outcome: finalOutcome, sourceKey: source.afterKey,
 						stopReceiptId: terminalReceipt.id, candidateId: candidate?.id ?? null }, createdAt: stoppedAt,
 				}
+				const terminalResource = retained ? latestResource! : activeResource
 				const finalResource: ResourceRecord = {
-					...activeResource,
+					...terminalResource,
 					executionId,
 					state: candidate !== null ? 'released' : 'held',
-					metadata: { ...activeResource.metadata, claim: stoppedClaim, transport: { path: transport.path, identity: transport.identity, finalSha256: transport.finalSha256 ?? null } },
+					metadata: { ...terminalResource.metadata, claim: stoppedClaim, transport: { path: transport.path, identity: transport.identity, finalSha256: transport.finalSha256 ?? null } },
 					updatedAt: stoppedAt,
 				}
 				if (candidate) {
 					if (!terminalBindingsMatch) throw new Error('Candidate execution binding changed before atomic terminal admission.')
+					await assertRetainedTransport()
 					if (JSON.stringify(await observeAppliedInputContents(appliedSnapshot)) !== JSON.stringify(currentAppliedInputObservations))
 						throw new Error('Applied inputs changed before atomic Candidate admission.')
-					const finalSource = await observeCandidateSourceFreshness({ git: args.git, workspacePath: workspaceBinding.workspacePath, observed: sourceAfterFreshness, transportPaths: [exemption] })
-					const finalHead = await args.git.resolveRef('HEAD', workspaceBinding.workspacePath)
+					const finalSource = await observeCandidateSourceFreshness({ git: args.git, workspacePath: workspaceBinding.workspacePath, observed: sourceAfterFreshness, transportPaths: sourceExemptions })
+					const finalHead = finalSource.current.head
 					const finalTree = await args.git.resolveRef('HEAD^{tree}', workspaceBinding.workspacePath)
 					if (!finalSource.freshness.fresh || finalHead !== candidate.sourceSha || finalTree !== candidate.treeSha
 						|| candidate.changeId !== operation.changeId || candidate.revisionId !== operation.revisionId
 						|| candidate.sourceSha !== finalSource.current.head || candidate.baseSha !== operation.expectedBase)
 						throw new Error(finalSource.freshness.reason ?? 'Candidate source/base/revision changed before atomic terminal admission.')
+					if (stopFlag.stopping) throw admissionStopped
 					await args.store.insertImmutable(candidateSchema, candidate)
+					if (stopFlag.stopping) throw admissionStopped
 					await args.store.insertImmutable(receiptSchema, candidateReceipt!)
+					if (stopFlag.stopping) throw admissionStopped
 				}
 				await args.store.insertImmutable(executionSchema, finalExecution)
+				if (stopFlag.stopping && !terminalStop) throw admissionStopped
 				await args.store.insertImmutable(receiptSchema, terminalReceipt)
-				await args.store.appendReceiptAndTransition(resourceSchema, resource.id, { state: 'active', ownerInvocationId: invocation.invocationId, metadata: activeResource.metadata }, resourceReceipt, () => finalResource)
+				if (stopFlag.stopping && !terminalStop) throw admissionStopped
+				await args.store.appendReceiptAndTransition(resourceSchema, resource.id, retained ? terminalResource : { state: 'active', ownerInvocationId: invocation.invocationId, metadata: activeResource.metadata }, resourceReceipt, () => {
+					if (stopFlag.stopping && !terminalStop) throw admissionStopped
+					return finalResource
+				})
+				if (stopFlag.stopping && !terminalStop) throw admissionStopped
 				return { execution: finalExecution, resource: finalResource, verdict, source, stopRequested, transport, candidate }
 			})
+			try {
+				const committed = await persistTerminal()
+				// The real adapter commit is terminal admission. A signal while it
+				// commits cannot roll back an immutable Candidate; stop downstream.
+				return stopFlag.stopping ? { ...committed, stopRequested: true } : committed
+			}
+			catch (error) {
+				if (error !== admissionStopped) throw error
+				// Same actual execution/exit/pipe facts; no new writer or allowance.
+				const committed = await persistTerminal()
+				return stopFlag.stopping ? { ...committed, stopRequested: true } : committed
+			}
 		} catch (error) {
-			await persistUnknownClaim(args.store, operation, resource, activeResource, { ...claim, executionId, phase: 'unknown', originalExitObserved: true, stdoutClosed: true, stderrClosed: true, checkpointId: stopReceiptId }, error)
+			if (retained) throw error
+			await persistUnknownClaim(args.store, operation, resource, activeResource, { ...claim, executionId, phase: 'unknown', originalExitObserved: true, stdoutClosed: true, stderrClosed: true, checkpointId: stopReceiptId }, error, transport)
 			throw new Error(`Execution stopped but terminal/resource persistence failed; resource remains held: ${error instanceof Error ? error.message : String(error)}`)
 		}
+	} catch (error) {
+		if (!retained) throw error
+		try {
+			await persistExactUnknownClaim(args.store, operation, resource, activeResource,
+				{ ...claim, executionId, phase: 'unknown', originalExitObserved, stdoutClosed: stdoutEndObserved,
+					stderrClosed: stderrEndObserved, stopReceiptId: null }, error,
+				{ launchInvoked: true, childHandleObserved: true, exitCode: observedExitCode, signal: observedSignal })
+		} catch (persistenceError) {
+			throw new AggregateError([error, persistenceError], `Primary retained attempted-child refusal: ${error instanceof Error ? error.message : String(error)}; exact unknown checkpoint/held transition unproven.`, { cause: error })
+		}
+		throw error
+	}
 	}
 
 
@@ -779,10 +1206,94 @@ async function executeWithinClaim(args: OwnedExecutionArgs, invocation: Invocati
 	})
 }
 
-async function persistUnknownClaim(store: WorkflowStore, operation: OperationRecord, resource: ResourceRecord, active: ResourceRecord, claim: WriterClaim, cause: unknown): Promise<void> {
+/** Host proof is absence of a launch invocation, not an invented child exit. */
+async function persistNeverLaunched(args: {
+	store: WorkflowStore; operation: OperationRecord; attempt: AttemptRecord; resource: ResourceRecord;
+	executionId: string; invocation: InvocationContext; selection: ExecutionLaunchSelection | undefined;
+	contextSnapshot: Record<string, unknown>; transport: OwnedTransportReceipt | undefined;
+	sourceBefore: SourceStateObservation | undefined; cause: unknown
+}): Promise<void> {
+	const { store, operation, attempt, resource, executionId, invocation } = args
+	const stoppedAt = new Date().toISOString(), stopReceiptId = randomUUID()
+	const evidence = { kind: 'never-launched', launchInvoked: false, childHandleObserved: false, childExitObserved: false, streamsCreated: false }
+	await store.withSession(async () => {
+		const [current, currentOperation, currentAttempt] = await Promise.all([
+			store.read(resourceSchema, resource.id), store.read(operationSchema, operation.id), store.read(attemptSchema, attempt.id),
+		])
+		const claim = current ? readWriterClaim(current) : null
+		const { attemptCount: _beforeCount, updatedAt: _beforeTime, desiredControl: _beforeControl, ...beforeStable } = operation
+		const { attemptCount: _count, updatedAt: _time, desiredControl: _control, ...currentStable } = currentOperation ?? {}
+		if (!current || JSON.stringify(current) !== JSON.stringify(resource) || !currentOperation
+			|| JSON.stringify(beforeStable) !== JSON.stringify(currentStable) || currentOperation.attemptCount !== attempt.ordinal
+			|| JSON.stringify(currentAttempt) !== JSON.stringify(attempt) || !claim
+			|| current.ownerInvocationId !== invocation.invocationId || claim.invocationId !== invocation.invocationId
+			|| claim.ownerPid !== process.pid || claim.ownerStartedAt !== invocation.startedAt
+			|| claim.executionId !== executionId || claim.attemptId !== attempt.id || claim.revisionId !== operation.revisionId
+			|| claim.workspacePath !== current.path || claim.destinationKey !== current.metadata.destinationKey
+			|| (current.state !== 'reserved' && current.state !== 'active'))
+			throw new Error('Never-launched refusal no longer owns the exact current Resource/Attempt/Operation; preserving durable state.')
+		const stoppedClaim: WriterClaim = { ...claim, executionId, phase: 'stopped', originalExitObserved: false,
+			stdoutClosed: false, stderrClosed: false, stopReceiptId, checkpointId: stopReceiptId }
+		const reason = args.cause instanceof Error ? args.cause.message : String(args.cause)
+		const execution: ExecutionRecord = { id: executionId, changeId: operation.changeId, operationId: operation.id,
+			revisionId: operation.revisionId, attempt: attempt.ordinal, harness: args.selection?.harness ?? {},
+			instructions: args.selection?.instructions ?? '', contextSnapshot: args.contextSnapshot,
+			startedAt: invocation.startedAt, stoppedAt, outcome: 'never-launched',
+			metadata: { invocationId: invocation.invocationId, resourceId: current.id, attemptId: attempt.id,
+				cessationEvidence: evidence, ownerPid: claim.ownerPid, ownerStartedAt: claim.ownerStartedAt, refusalReason: reason, selectionResolved: args.selection !== undefined,
+				configIdentity: args.selection?.configIdentity ?? null, workspaceBinding: current.metadata.workspaceBinding,
+				inputApplicationReceiptId: current.metadata.inputApplicationReceiptId, inputApplicationKey: current.metadata.inputApplicationKey,
+				...(args.transport ? { transport: args.transport } : {}), ...(args.sourceBefore ? { sourceBefore: args.sourceBefore } : {}) } }
+		const terminal: ReceiptRecord = { id: stopReceiptId, changeId: operation.changeId, operationId: operation.id,
+			kind: 'execution-terminal', sourceId: operation.expectedSource, baseId: operation.expectedBase, createdAt: stoppedAt,
+			payload: { executionId, resourceId: current.id, invocationId: invocation.invocationId, attemptId: attempt.id,
+				revisionId: operation.revisionId, workspacePath: current.path, destinationKey: claim.destinationKey,
+				outcome: execution.outcome, stoppedAt, ownerPid: claim.ownerPid, ownerStartedAt: claim.ownerStartedAt, noChildLaunched: true, originalExitObserved: false,
+				stdoutClosed: false, stderrClosed: false, cessationEvidence: evidence, candidateId: null, refusalReason: reason } }
+		const stopped: ReceiptRecord = { id: randomUUID(), changeId: operation.changeId, operationId: operation.id,
+			kind: 'execution-resource-stopped', sourceId: operation.expectedSource, baseId: operation.expectedBase, createdAt: stoppedAt,
+			payload: { resourceId: current.id, executionId, stopReceiptId, cessationEvidence: evidence } }
+		const held: ResourceRecord = { ...current, executionId, state: 'held', updatedAt: stoppedAt,
+			metadata: { ...current.metadata, claim: stoppedClaim, cessationEvidence: evidence } }
+		await store.insertImmutable(executionSchema, execution)
+		await store.insertImmutable(receiptSchema, terminal)
+		await store.appendReceiptAndTransition(resourceSchema, current.id,
+			{ state: current.state, ownerInvocationId: current.ownerInvocationId, executionId: current.executionId, path: current.path, branch: current.branch, metadata: current.metadata }, stopped, () => held)
+		const saved = await Promise.all([store.read(executionSchema, executionId), store.read(receiptSchema, terminal.id),
+			store.read(receiptSchema, stopped.id), store.read(resourceSchema, current.id)])
+		// Repo returns JSON records with adapter-owned prototypes/field order.
+		// Compare every JSON value, not JS allocation identity/prototypes.
+		if (!isDeepStrictEqual(JSON.parse(JSON.stringify(saved)), JSON.parse(JSON.stringify([execution, terminal, stopped, held]))))
+			throw new Error('Never-launched immutable terminal/held transition failed exact readback.')
+	})
+}
+
+async function persistExactUnknownClaim(store: WorkflowStore, operation: OperationRecord, resource: ResourceRecord, active: ResourceRecord, claim: WriterClaim, cause: unknown, childFacts?: Record<string, unknown>): Promise<void> {
 	const checkpointId = claim.checkpointId ?? randomUUID()
 	const unknownClaim: WriterClaim = { ...claim, phase: 'unknown', checkpointId }
-	const receipt: ReceiptRecord = { id: checkpointId, changeId: operation.changeId, operationId: operation.id, kind: 'execution-writer-unknown', sourceId: operation.expectedSource, baseId: operation.expectedBase, payload: { resourceId: resource.id, executionId: unknownClaim.executionId, invocationId: unknownClaim.invocationId, revisionId: unknownClaim.revisionId, attemptId: unknownClaim.attemptId, workspacePath: unknownClaim.workspacePath, destinationKey: unknownClaim.destinationKey, claim: unknownClaim, reason: cause instanceof Error ? cause.message : String(cause) }, createdAt: new Date().toISOString() }
+	const receipt: ReceiptRecord = { id: checkpointId, changeId: operation.changeId, operationId: operation.id, kind: 'execution-writer-unknown', sourceId: operation.expectedSource, baseId: operation.expectedBase, payload: { resourceId: resource.id, executionId: unknownClaim.executionId, invocationId: unknownClaim.invocationId, revisionId: unknownClaim.revisionId, attemptId: unknownClaim.attemptId, workspacePath: unknownClaim.workspacePath, destinationKey: unknownClaim.destinationKey, claim: unknownClaim, ...(childFacts ? { childFacts } : {}), reason: cause instanceof Error ? cause.message : String(cause) }, createdAt: new Date().toISOString() }
+	await store.withSession(async () => {
+		const current = await store.read(resourceSchema, resource.id)
+		const owned = current ? readWriterClaim(current) : null
+		if (!current || JSON.stringify(current) !== JSON.stringify(active) || !owned
+			|| current.ownerInvocationId !== claim.invocationId || owned.invocationId !== claim.invocationId
+			|| owned.ownerPid !== claim.ownerPid || owned.ownerStartedAt !== claim.ownerStartedAt
+			|| owned.executionId !== claim.executionId || owned.attemptId !== claim.attemptId || owned.revisionId !== claim.revisionId
+			|| owned.workspacePath !== claim.workspacePath || owned.destinationKey !== claim.destinationKey)
+			throw new Error('Unknown-writer persistence lost the exact current owner/Resource claim; preserving last durable state.')
+		const held: ResourceRecord = { ...current, state: 'held', metadata: { ...current.metadata, claim: unknownClaim }, updatedAt: receipt.createdAt }
+		await store.appendReceiptAndTransition(resourceSchema, resource.id,
+			{ state: current.state, ownerInvocationId: current.ownerInvocationId, executionId: current.executionId, path: current.path, branch: current.branch, metadata: current.metadata }, receipt, () => held)
+		if (JSON.stringify(await store.read(resourceSchema, resource.id)) !== JSON.stringify(held)
+			|| JSON.stringify(await store.read(receiptSchema, receipt.id)) !== JSON.stringify(receipt))
+			throw new Error('Unknown-writer held transition failed exact readback.')
+	})
+}
+
+async function persistUnknownClaim(store: WorkflowStore, operation: OperationRecord, resource: ResourceRecord, active: ResourceRecord, claim: WriterClaim, cause: unknown, transport?: OwnedTransportReceipt): Promise<void> {
+	const checkpointId = claim.checkpointId ?? randomUUID()
+	const unknownClaim: WriterClaim = { ...claim, phase: 'unknown', checkpointId }
+	const receipt: ReceiptRecord = { id: checkpointId, changeId: operation.changeId, operationId: operation.id, kind: 'execution-writer-unknown', sourceId: operation.expectedSource, baseId: operation.expectedBase, payload: { resourceId: resource.id, executionId: unknownClaim.executionId, invocationId: unknownClaim.invocationId, revisionId: unknownClaim.revisionId, attemptId: unknownClaim.attemptId, workspacePath: unknownClaim.workspacePath, destinationKey: unknownClaim.destinationKey, claim: unknownClaim, ...(transport?.finalSha256 ? { transport } : {}), reason: cause instanceof Error ? cause.message : String(cause) }, createdAt: new Date().toISOString() }
 	const state = active.state as 'reserved' | 'active' | 'held' | 'released'
 	try {
 		await store.appendReceiptAndTransition(resourceSchema, resource.id, { state, ownerInvocationId: active.ownerInvocationId }, receipt, (current) => ({ ...current, state: 'held' as const, metadata: { ...current.metadata, claim: unknownClaim }, updatedAt: new Date().toISOString() }))
@@ -821,6 +1332,13 @@ async function readExecutionTransport(receipt: OwnedTransportReceipt, operation:
 		return { status: 'malformed', reason: error instanceof Error ? error.message : String(error) }
 	}
 	if (current.dev !== receipt.identity.dev || current.ino !== receipt.identity.ino) return { status: 'stale', reason: `Execution output file identity changed: ${receipt.path}` }
+	// A malformed result is not success, but its stopped physical bytes still
+	// need immutable provenance before a later mechanical continuation.
+	const finalDigest = digest(bytes)
+	try {
+		await readPhysicalTransport({ path: receipt.path, identity: receipt.identity, sha256: finalDigest, label: 'Stopped execution transport' }, () => undefined)
+		receipt.finalSha256 = finalDigest
+	} catch (error) { return { status: 'stale', reason: error instanceof Error ? error.message : String(error) } }
 	let object: ExecutionTransportValue
 	try { object = validateJson(executionOutputPipe, bytes.toString('utf8'), 'Execution output rejected') }
 	catch (error) { return { status: 'malformed', reason: error instanceof Error ? error.message : String(error) } }
@@ -852,7 +1370,9 @@ export class BoundedOutputChannel {
 	#failed: unknown = null
 	#decoder = new StringDecoder('utf8')
 
-	constructor(readonly stream: OutputChannel, private readonly append: OutputAppender) {}
+	readonly stream: OutputChannel
+	private readonly append: OutputAppender
+	constructor(stream: OutputChannel, append: OutputAppender) { this.stream = stream; this.append = append }
 
 	async write(chunk: Buffer | string): Promise<void> {
 		if (this.#failed) throw this.#failed
@@ -1110,6 +1630,12 @@ if (import.meta.vitest) {
 		}
 	}
 
+	// Keep each complete behavior inside its original 5s test budget. Generators
+	// are drained in the test, never advanced by setup hooks to evade deadlines.
+	function stagedExecutionTest(name: string, _stages: string[], body: () => AsyncGenerator<string, void, unknown>) {
+		test(name, async () => { for await (const _stage of body()) { /* await complete scenario */ } })
+	}
+
 	describe('owned execution primitives', () => {
 		test('Repo-owned creation proof survives reopen and rejects foreign receipt IDs', async () => {
 			const fixture = await runnerFixture()
@@ -1159,10 +1685,11 @@ if (import.meta.vitest) {
 				const prepared = await prepareOwnedWorktree({ store: fixture.store, operation, copyToWorktree: selection })
 				fixture.setWorkspace(fixture.args.operation.id, prepared.worktreePath)
 				const originalSelection = fixture.args.resolveSelection
-				return { check: async () => {
+				return { check: async function* () {
 				const pendingRun = runOwnedExecution({ ...fixture.args, operation, attempt: { ...fixture.args.attempt, id: randomUUID(), operationId: operation.id }, workspacePath: prepared.worktreePath, inputApplicationReceiptId: prepared.inputApplicationReceiptId, resolveSelection: async () => ({ ...await originalSelection(), configuredInputSelection: selection }) })
 				fixture.trackRun(pendingRun)
 				const result = await pendingRun
+			yield 'execution-stopped'
 				expect(result.candidate).toMatchObject({ evidenceRefs: [] })
 				expect(result.resource.inventory).toEqual(selection)
 				const history = await fixture.store.readHistory(receiptSchema)
@@ -1176,10 +1703,14 @@ if (import.meta.vitest) {
 			}
 			let preparation: ReturnType<typeof prepare> | undefined
 			let context: Awaited<ReturnType<typeof prepare>> | undefined
-			let pending: Promise<void> | undefined
+			let check: ReturnType<Awaited<ReturnType<typeof prepare>>['check']> | undefined
+			let pending: ReturnType<NonNullable<typeof check>['next']> | undefined
 			beforeAll(async () => { preparation = prepare(); context = await preparation })
-			afterAll(async () => { await preparation?.catch(() => undefined); await pending?.catch(() => undefined); await context?.close() })
-			test('Candidate admission binds actual copied inputs to their immutable Repo creation receipt', async () => { pending = context!.check(); await pending })
+			afterAll(async () => { await preparation?.catch(() => undefined); await pending?.catch(() => undefined); await check?.return(); await context?.close() })
+			test('Candidate admission binds actual copied inputs to their immutable Repo creation receipt', async () => {
+				check = context!.check()
+				for (;;) { pending = check.next(); if ((await pending).done) break }
+			})
 		})
 
 		test('creation failures are receipted without launch or guessed provenance, and preserve partial copies', async () => {
@@ -1202,9 +1733,10 @@ if (import.meta.vitest) {
 			} finally { await fixture.close() }
 		})
 
-		test('changed copied inputs invalidate Candidate admission without resetting committed writer output', async () => {
+		stagedExecutionTest('changed copied inputs invalidate Candidate admission without resetting committed writer output', ["runner-created", "inputs-prepared", "execution-stopped"], async function* () {
 			const fixture = await runnerFixture()
 			try {
+				yield 'runner-created'
 				const branch = 'input-drift-candidate'
 				await exec('git', ['-C', fixture.repo.root, 'branch', branch, fixture.args.operation.expectedSource!])
 				const operation: OperationRecord = { ...fixture.args.operation, id: randomUUID(), sourceRef: `refs/heads/${branch}` }
@@ -1215,7 +1747,9 @@ if (import.meta.vitest) {
 				const prepared = await prepareOwnedWorktree({ store: fixture.store, operation, copyToWorktree: ['input-fixture.env'] })
 				fixture.setWorkspace(fixture.args.operation.id, prepared.worktreePath)
 				const originalSelection = fixture.args.resolveSelection
+				yield 'inputs-prepared'
 				const result = await runOwnedExecution({ ...fixture.args, operation, attempt: { ...fixture.args.attempt, operationId: operation.id }, workspacePath: prepared.worktreePath, inputApplicationReceiptId: prepared.inputApplicationReceiptId, resolveSelection: async () => ({ ...await originalSelection(), configuredInputSelection: ['input-fixture.env'] }), commitCount: async () => { await writeFile(path.join(prepared.worktreePath, 'input-fixture.env'), 'after\n'); return 1 } })
+				yield 'execution-stopped'
 				expect(result.candidate).toBeNull()
 				expect(result.resource.state).toBe('held')
 				expect(result.execution.outcome).toMatch(/candidate-admission-hold.*input contents changed/)
@@ -1248,7 +1782,7 @@ if (import.meta.vitest) {
 				await store.close()
 			`
 
-			const owner = spawnHarness(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', ownerScript,				JSON.stringify({ storePath: fixture.store.identity.filePath, projectRoot: fixture.store.identity.projectRoot, operationId: fixture.args.operation.id })], { cwd: process.cwd(), stdio: ['pipe', 'pipe', 'pipe'] })
+			const owner = spawnHarness(process.execPath, ['--input-type=module', '-e', ownerScript,				JSON.stringify({ storePath: fixture.store.identity.filePath, projectRoot: fixture.store.identity.projectRoot, operationId: fixture.args.operation.id })], { cwd: process.cwd(), stdio: ['pipe', 'pipe', 'pipe'] })
 			let stdout = ''
 			let stderr = ''
 			let lockOwnerLaunched = false
@@ -1398,9 +1932,10 @@ if (import.meta.vitest) {
 				await preparation
 			})
 			afterAll(async () => { await preparation?.catch(() => undefined); await pendingCheck?.catch(() => undefined); await fixture?.close() })
+			let gate: ReturnType<typeof gateChildLaunches>
 			test('distinct operations racing leave the loser without attempt, resource, or reservation receipt', async () => {
 				pendingCheck = (async () => {
-			const gate = gateChildLaunches(fixture.store, [argsA, argsB])
+			gate = gateChildLaunches(fixture.store, [argsA, argsB])
 			let executionRuns: Promise<OwnedExecutionResult>[] = []
 			try {
 				await withInvocationClaim(fixture.store, async (invocation) => {
@@ -1441,6 +1976,14 @@ if (import.meta.vitest) {
 						await Promise.allSettled(executionRuns)
 					}
 				})
+
+			} finally {
+				gate.release()
+				await Promise.allSettled(executionRuns)
+			}
+				})()
+				await pendingCheck
+				pendingCheck = (async () => {
 				const reopened = await fixture.reopen()
 				try {
 					const attempts = await reopened.list(attemptSchema)
@@ -1456,13 +1999,9 @@ if (import.meta.vitest) {
 					expect(executions.filter((execution) => execution.operationId === winnerId)).toMatchObject([{ outcome: 'completed:ready' }])
 					expect(receipts.filter((receipt) => receipt.operationId === loserId).map((receipt) => receipt.kind)).not.toEqual(expect.arrayContaining(['execution-attempt-consumed', 'execution-resource-reserved']))
 				} finally { await reopened.close() }
-			} finally {
-				gate.release()
-				await Promise.allSettled(executionRuns)
-			}
 				})()
 				await pendingCheck
-		})
+			})
 		})
 
 		describe.each([[1, 1], [2, 2]] as const)('cap %i contract', (cap, expectedLaunches) => {
@@ -2085,7 +2624,7 @@ if (import.meta.vitest) {
 					await store.close()
 					process.stdout.write('CONTROLLER_RESULT:' + JSON.stringify({ execution: { id: result.execution.id, outcome: result.execution.outcome }, resource: { id: result.resource.id, state: result.resource.state, metadata: { claim: result.resource.metadata.claim } }, transport: result.transport }))
 				`
-				controller = spawnHarness(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', controllerScript, JSON.stringify({ storePath: fixture.store.identity.filePath, projectRoot: fixture.store.identity.projectRoot, repoRoot: fixture.repo.root, operation: fixture.args.operation, attempt: fixture.args.attempt })], { cwd: process.cwd(), stdio: ['pipe', 'pipe', 'pipe'] })
+				controller = spawnHarness(process.execPath, ['--input-type=module', '-e', controllerScript, JSON.stringify({ storePath: fixture.store.identity.filePath, projectRoot: fixture.store.identity.projectRoot, repoRoot: fixture.repo.root, operation: fixture.args.operation, attempt: fixture.args.attempt })], { cwd: process.cwd(), stdio: ['pipe', 'pipe', 'pipe'] })
 				controllerExit = waitForChildExit(controller)
 				controllerClose = waitForChildClose(controller)
 				controllerStdoutEnded = new Promise<void>((resolve, reject) => {
@@ -2236,11 +2775,12 @@ if (import.meta.vitest) {
 
 			// Each scenario owns its setup promise, real Repo and child handles.
 			// Teardown waits for setup and the test body before closing their resources.
-			function scenario(name: string, check: (context: DirtyContinuation) => Promise<void>) {
+			function scenario(name: string, check: (context: DirtyContinuation) => Promise<void> | AsyncGenerator<string, void, unknown>, stages: string[] = []) {
 				describe(name, () => {
 					let preparation: Promise<DirtyContinuation> | undefined
 					let context: DirtyContinuation | undefined
-					let pendingCheck: Promise<void> | undefined
+					let verification: AsyncGenerator<string, void, unknown> | undefined
+					let pendingCheck: Promise<unknown> | undefined
 					beforeAll(async () => {
 						preparation = prepareDirtyContinuation()
 						context = await preparation
@@ -2248,11 +2788,14 @@ if (import.meta.vitest) {
 					afterAll(async () => {
 						await preparation?.catch(() => undefined)
 						await pendingCheck?.catch(() => undefined)
+						await verification?.return()
 						await context?.close()
 					})
 					test(name, async () => {
-						pendingCheck = check(context!)
-						await pendingCheck
+						if (stages.length) {
+							verification = check(context!) as AsyncGenerator<string, void, unknown>
+							for (;;) { pendingCheck = verification.next(); if ((await pendingCheck as IteratorResult<string, void>).done) break }
+						} else { pendingCheck = check(context!) as Promise<void>; await pendingCheck }
 					})
 				})
 			}
@@ -2318,10 +2861,11 @@ if (import.meta.vitest) {
 				expect(await persistedState(context.store)).toEqual(before)
 			})
 
-			scenario('human-confirmed continuation resets acknowledgments and proves its own terminal close', async (context) => {
+			scenario('human-confirmed continuation resets acknowledgments and proves its own terminal close', async function* (context) {
 				const { fixture, store, original, attempt, terminal } = context
 				const checkpointId = await loseController(context)
 				await confirmStopped(context, checkpointId)
+				yield 'stop-confirmed'
 				let launchResource: ResourceRecord | null = null
 				fixture.setMode('preserve-check')
 				const resolve = fixture.args.resolveSelection
@@ -2335,6 +2879,7 @@ if (import.meta.vitest) {
 				const pending = continueOwnedExecution(context.args(checkpointId))
 				fixture.trackRun(pending)
 				const continued = await pending
+				yield 'execution-stopped'
 				const finalResource = await store.read(resourceSchema, original.resource.id)
 				const receipts = await store.readHistory(receiptSchema)
 				const terminal2 = receipts.find((receipt) => receipt.kind === 'execution-terminal' && receipt.payload.executionId === continued.execution.id)
@@ -2357,16 +2902,18 @@ if (import.meta.vitest) {
 				expect(closedClaim.stopReceiptId).not.toBe(terminal.id)
 				expect(() => assertStopAcknowledged(closedClaim)).not.toThrow()
 				expect(terminal2).toMatchObject({ payload: { executionId: continued.execution.id, resourceId: original.resource.id, attemptId: attempt.id, stdoutClosed: true, stderrClosed: true } })
-			})
+			}, ['stop-confirmed', 'execution-stopped'])
 
-			scenario('human-confirmed continuation preserves dirty bytes, evidence and the consumed Attempt', async (context) => {
+			scenario('human-confirmed continuation preserves dirty bytes, evidence and the consumed Attempt', async function* (context) {
 				const { fixture, store, original, attempt } = context
 				const checkpointId = await loseController(context)
 				await confirmStopped(context, checkpointId)
+				yield 'stop-confirmed'
 				fixture.setMode('preserve-check')
 				const pending = continueOwnedExecution(context.args(checkpointId))
 				fixture.trackRun(pending)
 				const continued = await pending
+				yield 'execution-stopped'
 				const receipts = await store.readHistory(receiptSchema)
 				expect(continued.resource.id).toBe(original.resource.id)
 				expect(continued.execution.id).not.toBe(original.execution.id)
@@ -2381,7 +2928,7 @@ if (import.meta.vitest) {
 				expect(await readFile(original.transport.path)).toEqual(context.transportBytes)
 				expect(await readFile(path.join(fixture.repo.root, 'README.md'))).toEqual(context.trackedBytes)
 				expect(await readFile(path.join(fixture.repo.root, 'manual.sentinel'))).toEqual(context.sentinelBytes)
-			})
+			}, ['stop-confirmed', 'execution-stopped'])
 		})
 
 		describe('terminal-acknowledged continuation after reopen (integration)', () => {
@@ -2431,7 +2978,7 @@ if (import.meta.vitest) {
 
 			type TerminalContinuation = Awaited<ReturnType<typeof prepareTerminalContinuation>>
 
-			async function checkTerminalLifecycle(context: TerminalContinuation) {
+			async function* checkTerminalLifecycle(context: TerminalContinuation) {
 				const { fixture, store, original, attempt, terminal } = context
 				const priorClaim = readWriterClaim((await store.read(resourceSchema, original.resource.id))!)!
 				expect(() => assertStopAcknowledged(priorClaim)).not.toThrow()
@@ -2450,6 +2997,7 @@ if (import.meta.vitest) {
 				const pending = continueOwnedExecution(context.args())
 				fixture.trackRun(pending)
 				const result = await pending
+				yield 'execution-stopped'
 				const receipts = await store.readHistory(receiptSchema)
 				const current = await store.read(resourceSchema, original.resource.id)
 				const newTerminal = receipts.find((row) => row.kind === 'execution-terminal' && row.payload.executionId === result.execution.id)
@@ -2475,12 +3023,13 @@ if (import.meta.vitest) {
 				expect(receipts.some((row) => row.kind === 'human-stopped-writer-confirmed')).toBe(false)
 			}
 
-			async function checkTerminalPreservation(context: TerminalContinuation) {
+			async function* checkTerminalPreservation(context: TerminalContinuation) {
 				const { fixture, store, original, attempt } = context
 				fixture.setMode('preserve-check')
 				const pending = continueOwnedExecution(context.args())
 				fixture.trackRun(pending)
 				const result = await pending
+				yield 'execution-stopped'
 				const receipts = await store.readHistory(receiptSchema)
 				expect(result.resource.id).toBe(original.resource.id)
 				expect(result.execution.id).not.toBe(original.execution.id)
@@ -2506,7 +3055,8 @@ if (import.meta.vitest) {
 				describe(name, () => {
 					let preparation: Promise<TerminalContinuation> | undefined
 					let context: TerminalContinuation | undefined
-					let pendingCheck: Promise<void> | undefined
+					let verification: ReturnType<typeof check> | undefined
+					let pendingCheck: ReturnType<NonNullable<typeof verification>['next']> | undefined
 					beforeAll(async () => {
 						preparation = prepareTerminalContinuation()
 						context = await preparation
@@ -2514,20 +3064,22 @@ if (import.meta.vitest) {
 					afterAll(async () => {
 						await preparation?.catch(() => undefined)
 						await pendingCheck?.catch(() => undefined)
+						await verification?.return()
 						await context?.close()
 					})
 					test(name, async () => {
-						pendingCheck = check(context!)
-						await pendingCheck
+						verification = check(context!)
+						for (;;) { pendingCheck = verification.next(); if ((await pendingCheck).done) break }
 					})
 				})
 			}
 		})
 
-		test('new committed Candidate preserves historical evidence without inheriting it after reopen', async () => {
+		stagedExecutionTest('new committed Candidate preserves historical evidence without inheriting it after reopen', ["runner-created", "inputs-prepared", "execution-stopped", "source-checked", "reopened"], async function* () {
 			const fixture = await runnerFixture()
 			let reopened: WorkflowStore | null = null
 			try {
+				yield 'runner-created'
 				fixture.setMode('candidate')
 				const beforeHead = fixture.args.operation.expectedSource!
 				const beforeTree = await fixture.args.git.resolveRef('HEAD^{tree}', fixture.repo.root)
@@ -2536,9 +3088,11 @@ if (import.meta.vitest) {
 				await fixture.store.insertImmutable(candidateSchema, oldCandidate)
 				await fixture.store.insertImmutable(gateSchema, oldEvidence)
 
+				yield 'inputs-prepared'
 				const pending = runOwnedExecution(fixture.args)
 				fixture.trackRun(pending)
 				const candidate = (await pending).candidate
+				yield 'execution-stopped'
 				expect(candidate).toBeDefined()
 				expect(candidate?.id).not.toBe(oldCandidate.id)
 				expect(candidate).toMatchObject({ sourceSha: await fixture.args.git.resolveRef('HEAD', fixture.repo.root), baseSha: fixture.args.operation.expectedBase, treeSha: await fixture.args.git.resolveRef('HEAD^{tree}', fixture.repo.root), assembledTreeSha: null, evidenceRefs: [] })
@@ -2548,7 +3102,9 @@ if (import.meta.vitest) {
 				expect(await fixture.store.read(gateSchema, oldEvidence.id)).toEqual(oldEvidence)
 				expect((await fixture.store.list(gateSchema)).filter((row) => row.candidateId === candidate?.id)).toEqual([])
 
+				yield 'source-checked'
 				reopened = await fixture.reopen()
+				yield 'reopened'
 				expect(await reopened.read(candidateSchema, candidate!.id)).toEqual(candidate)
 				expect(await reopened.read(candidateSchema, oldCandidate.id)).toEqual(oldCandidate)
 				expect(await reopened.read(gateSchema, oldEvidence.id)).toEqual(oldEvidence)
@@ -2556,12 +3112,15 @@ if (import.meta.vitest) {
 			} finally { if (reopened) await reopened.close(); await fixture.close() }
 		})
 
-		test('exported runner admits a real child candidate and durably binds its terminal result', async () => {
+		stagedExecutionTest('exported runner admits a real child candidate and durably binds its terminal result', ["runner-created", "inputs-prepared", "execution-stopped", "source-checked", "reopened"], async function* () {
 			const fixture = await runnerFixture()
 			try {
+				yield 'runner-created'
+				yield 'inputs-prepared'
 				const pending = runOwnedExecution(fixture.args)
 				fixture.trackRun(pending)
 				const result = await pending
+				yield 'execution-stopped'
 				expect(result.execution.outcome).toBe('completed:ready')
 				expect(result.verdict).toMatchObject({ verdict: 'ready', commits: 1, notes: 'Committed a candidate source change.' })
 				expect(result.source.changedPaths).toContain('README.md')
@@ -2570,7 +3129,9 @@ if (import.meta.vitest) {
 				const receipts = await fixture.store.readHistory(receiptSchema)
 				const admission = receipts.find((receipt) => receipt.kind === 'candidate-admitted' && receipt.payload.candidateId === result.candidate?.id)
 				const terminal = receipts.find((receipt) => receipt.kind === 'execution-terminal' && receipt.payload.executionId === result.execution.id)
+				yield 'source-checked'
 				const reopened = await fixture.reopen()
+				yield 'reopened'
 				try {
 					expect(await reopened.read(operationSchema, fixture.args.operation.id)).toMatchObject({ attemptCount: '1' })
 					expect(await reopened.read(executionSchema, result.execution.id)).toMatchObject({ outcome: 'completed:ready', operationId: fixture.args.operation.id })
@@ -2589,7 +3150,7 @@ if (import.meta.vitest) {
 			} finally { await fixture.close() }
 		})
 
-		test('late durable control change blocks Candidate admission and preserves committed writer output', async () => {
+		stagedExecutionTest('late durable control change blocks Candidate admission and preserves committed writer output', ["runner-created", "inputs-prepared", "execution-stopped", "source-checked", "reopened"], async function* () {
 			const fixture = await runnerFixture()
 			const originalObserve = fixture.args.git.observeSourceState!
 			const originalCommitCount = fixture.args.commitCount
@@ -2598,6 +3159,7 @@ if (import.meta.vitest) {
 			let committedHead: string | null = null
 			let stopReceiptId: string | null = null
 			try {
+				yield 'runner-created'
 				fixture.setMode('candidate')
 				fixture.args.commitCount = async (workspacePath) => {
 					const count = await originalCommitCount(workspacePath)
@@ -2627,9 +3189,11 @@ if (import.meta.vitest) {
 					}
 					return observation
 				}
+				yield 'inputs-prepared'
 				const pending = runOwnedExecution(fixture.args)
 				fixture.trackRun(pending)
 				const result = await pending
+				yield 'execution-stopped'
 				expect(verdictCommitCountObserved).toBe(true)
 				expect(stopReceiptId).not.toBeNull()
 				expect(committedHead).not.toBeNull()
@@ -2639,7 +3203,9 @@ if (import.meta.vitest) {
 				expect(result.execution.outcome).toBe('interrupted')
 				expect(result.resource).toMatchObject({ state: 'held', metadata: { claim: { phase: 'stopped', originalExitObserved: true, stdoutClosed: true, stderrClosed: true } } })
 
+				yield 'source-checked'
 				reopened = await fixture.reopen()
+				yield 'reopened'
 				expect(await reopened.read(operationSchema, fixture.args.operation.id)).toMatchObject({ desiredControl: 'stopping' })
 				expect(await reopened.read(executionSchema, result.execution.id)).toMatchObject({ operationId: fixture.args.operation.id, outcome: 'interrupted' })
 				expect((await reopened.list(candidateSchema)).filter((row) => row.operationId === fixture.args.operation.id)).toEqual([])
@@ -2735,7 +3301,7 @@ if (import.meta.vitest) {
 			}
 		}, 30_000)
 
-		test('writer source advancement after its output snapshot blocks stale Candidate admission', async () => {
+		stagedExecutionTest('writer source advancement after its output snapshot blocks stale Candidate admission', ["runner-created", "inputs-prepared", "execution-stopped"], async function* () {
 			const fixture = await runnerFixture()
 			fixture.setMode('candidate')
 			const originalObserve = fixture.args.git.observeSourceState
@@ -2750,7 +3316,10 @@ if (import.meta.vitest) {
 				return originalObserve!(workspacePath, exemptions)
 			}
 			try {
+				yield 'runner-created'
+				yield 'inputs-prepared'
 				const result = await runOwnedExecution(fixture.args)
+				yield 'execution-stopped'
 				expect(observations).toBeGreaterThanOrEqual(3)
 				expect(result.candidate).toBeNull()
 				expect(result.execution.outcome).toMatch(/^candidate-admission-hold:/)
@@ -2764,7 +3333,7 @@ if (import.meta.vitest) {
 			}
 		})
 
-		test('candidate insertion failure rolls back terminal admission and preserves committed work', async () => {
+		stagedExecutionTest('candidate insertion failure rolls back terminal admission and preserves committed work', ["runner-created", "inputs-prepared", "execution-stopped"], async function* () {
 			const fixture = await runnerFixture()
 			fixture.setMode('candidate')
 			const reopened = await fixture.reopen()
@@ -2774,7 +3343,10 @@ if (import.meta.vitest) {
 				return originalInsert(schema, record)
 			}
 			try {
+				yield 'runner-created'
+				yield 'inputs-prepared'
 				await expect(runOwnedExecution({ ...fixture.args, store: reopened })).rejects.toThrow(/terminal\/resource persistence failed/)
+				yield 'execution-stopped'
 				const history = await reopened.readHistory(receiptSchema)
 				expect((await reopened.list(candidateSchema)).filter((row) => row.operationId === fixture.args.operation.id)).toEqual([])
 				expect((await reopened.list(executionSchema)).filter((row) => row.operationId === fixture.args.operation.id)).toEqual([])
@@ -2787,16 +3359,19 @@ if (import.meta.vitest) {
 			} finally { await reopened.close(); await fixture.close() }
 		})
 
-		test('exported runner admits documented unchanged ready outcome without a fabricated commit', async () => {
+		stagedExecutionTest('exported runner admits documented unchanged ready outcome without a fabricated commit', ["runner-created", "inputs-prepared", "execution-stopped", "source-checked", "reopened"], async function* () {
 			const fixture = await runnerFixture()
 			let reopened: WorkflowStore | null = null
 			try {
+				yield 'runner-created'
 				fixture.setMode('no-change')
 				const beforeHead = await fixture.args.git.resolveRef('HEAD', fixture.repo.root)
 				const beforeTree = await fixture.args.git.resolveRef('HEAD^{tree}', fixture.repo.root)
+				yield 'inputs-prepared'
 				const pending = runOwnedExecution(fixture.args)
 				fixture.trackRun(pending)
 				const result = await pending
+				yield 'execution-stopped'
 				expect(result.execution.outcome).toBe('completed:ready')
 				expect(result.verdict).toMatchObject({ verdict: 'ready', commits: 0, notes: 'No source change was warranted.' })
 				expect(result.source.changedPaths).toEqual([])
@@ -2807,7 +3382,9 @@ if (import.meta.vitest) {
 				const consumedAttempt = await fixture.store.read(attemptSchema, fixture.args.attempt.id)
 				expect(consumedAttempt).toEqual({ ...fixture.args.attempt, consumedAt: expect.any(String) })
 
+				yield 'source-checked'
 				reopened = await fixture.reopen()
+				yield 'reopened'
 				expect(await reopened.read(candidateSchema, result.candidate!.id)).toEqual(result.candidate)
 				expect(await reopened.read(executionSchema, result.execution.id)).toMatchObject({ operationId: fixture.args.operation.id, outcome: 'completed:ready', metadata: { candidateId: result.candidate!.id, freshEvidenceRequired: true } })
 				expect(await reopened.read(resourceSchema, result.resource.id)).toMatchObject({ state: 'released', executionId: result.execution.id, operationId: fixture.args.operation.id })
@@ -2821,14 +3398,17 @@ if (import.meta.vitest) {
 			} finally { if (reopened) await reopened.close(); await fixture.close() }
 		})
 
-		test('missing child result preserves held execution and output after reopen', async () => {
+		stagedExecutionTest('missing child result preserves held execution and output after reopen', ["runner-created", "inputs-prepared", "execution-stopped", "source-checked", "reopened"], async function* () {
 			const fixture = await runnerFixture()
 			let reopened: WorkflowStore | null = null
 			try {
+				yield 'runner-created'
 				fixture.setMode('missing')
+				yield 'inputs-prepared'
 				const pending = runOwnedExecution(fixture.args)
 				fixture.trackRun(pending)
 				const result = await pending
+				yield 'execution-stopped'
 				expect(result.execution.outcome).not.toMatch(/^completed:/)
 				expect(result.execution.outcome).toMatch(/^failed: exit=0; signal=none; output=missing$/)
 				expect(result.verdict).toBeNull()
@@ -2839,7 +3419,9 @@ if (import.meta.vitest) {
 
 				const consumedAttempt = await fixture.store.read(attemptSchema, fixture.args.attempt.id)
 				expect(consumedAttempt).toEqual({ ...fixture.args.attempt, consumedAt: expect.any(String) })
+				yield 'source-checked'
 				reopened = await fixture.reopen()
+				yield 'reopened'
 				expect(await reopened.list(attemptSchema)).toEqual([consumedAttempt])
 				expect(await reopened.read(operationSchema, fixture.args.operation.id)).toMatchObject({ changeId: fixture.args.operation.changeId, attemptCount: '1' })
 				expect(await reopened.read(executionSchema, result.execution.id)).toMatchObject({ changeId: fixture.args.operation.changeId, operationId: fixture.args.operation.id, revisionId: fixture.args.operation.revisionId, attempt: '1', outcome: result.execution.outcome, metadata: { attemptId: fixture.args.attempt.id, resourceId: result.resource.id, outputStatus: 'missing', outputReason: expect.any(String), candidateId: null, freshEvidenceRequired: false } })
@@ -2856,14 +3438,17 @@ if (import.meta.vitest) {
 			} finally { if (reopened) await reopened.close(); await fixture.close() }
 		})
 
-		test('malformed child result preserves invalid bytes, held execution and output after reopen', async () => {
+		stagedExecutionTest('malformed child result preserves invalid bytes, held execution and output after reopen', ["runner-created", "inputs-prepared", "execution-stopped", "source-checked", "reopened"], async function* () {
 			const fixture = await runnerFixture()
 			let reopened: WorkflowStore | null = null
 			try {
+				yield 'runner-created'
 				fixture.setMode('malformed')
+				yield 'inputs-prepared'
 				const pending = runOwnedExecution(fixture.args)
 				fixture.trackRun(pending)
 				const result = await pending
+				yield 'execution-stopped'
 				expect(result.execution.outcome).not.toMatch(/^completed:/)
 				expect(result.execution.outcome).toMatch(/^failed: exit=0; signal=none; output=malformed$/)
 				expect(result.verdict).toBeNull()
@@ -2874,7 +3459,9 @@ if (import.meta.vitest) {
 
 				const consumedAttempt = await fixture.store.read(attemptSchema, fixture.args.attempt.id)
 				expect(consumedAttempt).toEqual({ ...fixture.args.attempt, consumedAt: expect.any(String) })
+				yield 'source-checked'
 				reopened = await fixture.reopen()
+				yield 'reopened'
 				expect(await reopened.list(attemptSchema)).toEqual([consumedAttempt])
 				expect(await reopened.read(operationSchema, fixture.args.operation.id)).toMatchObject({ changeId: fixture.args.operation.changeId, attemptCount: '1' })
 				expect(await reopened.read(executionSchema, result.execution.id)).toMatchObject({ changeId: fixture.args.operation.changeId, operationId: fixture.args.operation.id, revisionId: fixture.args.operation.revisionId, attempt: '1', outcome: result.execution.outcome, metadata: { attemptId: fixture.args.attempt.id, resourceId: result.resource.id, outputStatus: 'malformed', outputReason: expect.any(String), candidateId: null, freshEvidenceRequired: false } })
@@ -2891,14 +3478,16 @@ if (import.meta.vitest) {
 			} finally { if (reopened) await reopened.close(); await fixture.close() }
 		})
 
-		test.each([
+		for (const [mode, expectedStatus] of [
 			['wrong-binding', 'stale'], ['wrong-source', 'stale'], ['wrong-verdict-type', 'malformed'],
 			['wrong-operation', 'stale'], ['wrong-revision', 'stale'], ['wrong-base', 'stale'], ['nonzero', 'ready'], ['dirty', 'ready'], ['stale', 'stale'],
-		] as const)('exported runner holds resource after %s result/source admission failure', async (mode, expectedStatus) => {
+		] as const) stagedExecutionTest(`exported runner holds resource after ${mode} result/source admission failure`, ['runner-created', 'execution-stopped'], async function* () {
 			const fixture = await runnerFixture()
 			fixture.setMode(mode)
 			try {
+				yield 'runner-created'
 				const result = await runOwnedExecution(fixture.args)
+				yield 'execution-stopped'
 				expect(result.execution.outcome).not.toMatch(/^completed:/)
 				expect(result.resource.state).toBe('held')
 				expect(result.verdict === null).toBe(mode !== 'dirty')
@@ -3051,7 +3640,7 @@ if (import.meta.vitest) {
 			} finally { if (reopened) await reopened.close(); await fixture.close() }
 		}, 30_000)
 
-	test('exported runner keeps held resource and durable output-failure evidence when Repo append rejects', async () => {
+	stagedExecutionTest('exported runner keeps held resource and durable output-failure evidence when Repo append rejects', ["runner-created", "inputs-prepared", "execution-stopped"], async function* () {
 			const fixture = await runnerFixture()
 			let writes = 0
 			fixture.args.store.appendOutputChunk = async () => {
@@ -3059,7 +3648,10 @@ if (import.meta.vitest) {
 				throw new Error('Repo append unavailable')
 			}
 			try {
+				yield 'runner-created'
+				yield 'inputs-prepared'
 				const result = await runOwnedExecution(fixture.args)
+				yield 'execution-stopped'
 				expect(result.execution.outcome).toMatch(/^output-flush-failed: Repo append unavailable/)
 				expect(result.execution.metadata.outputFailure).toMatch(/Repo append unavailable/)
 				expect(result.resource.state).toBe('held')

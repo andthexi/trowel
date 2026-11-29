@@ -181,7 +181,7 @@ async function buildAbortRuntime(): Promise<{ base: CommandBase; rt: AbortRuntim
 			storage,
 			git: base.git,
 			gh: base.gh,
-			pr: base.config.ship.pr,
+			pr: base.config.ship.pr.change,
 			deleteBranchPolicy: base.config.abort.deleteBranch,
 			abortComment: base.config.abort.comment,
 			needsRevisionLabel: base.config.labels.needsRevision,

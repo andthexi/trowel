@@ -3,12 +3,14 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 export type Role = 'implement' | 'audit' | 'review'
-export type PromptName = Role | 'start-change' | 'lane'
+export type WorkflowPromptRole = Role | 'classifier' | 'failure-classify' | 'revision-plan' | 'conflict-resolve' | 'environment-repair'
+export type PromptName = WorkflowPromptRole | 'start-change' | 'lane'
 
 const PROMPTS_DIR = path.dirname(fileURLToPath(import.meta.url))
 
 export async function loadPrompt(name: PromptName): Promise<string> {
-	const filePath = path.join(PROMPTS_DIR, `${name}.md`)
+	const fileName = name === 'classifier' ? 'failure-classify' : name
+	const filePath = path.join(PROMPTS_DIR, `${fileName}.md`)
 	try {
 		return await readFile(filePath, 'utf8')
 	} catch (error) {
@@ -20,9 +22,17 @@ if (import.meta.vitest) {
 	const { describe, test, expect } = import.meta.vitest
 
 	describe('loadPrompt', () => {
+		test('loads distinct role report prompts with no host-binding or lifecycle authority', async () => {
+			for (const role of ['failure-classify', 'revision-plan', 'conflict-resolve', 'environment-repair'] as const) {
+				const prompt = await loadPrompt(role)
+				expect(prompt).toContain('report.json')
+				expect(prompt).toContain('Do not choose or change')
+				expect(prompt).not.toMatch(/\{\{.+?\}\}/)
+			}
+		})
 		test('returns the implement prompt verbatim', async () => {
 			const out = await loadPrompt('implement')
-			expect(out).toContain('You are running inside a trowel sandbox as the **Implementer**')
+			expect(out).toContain('You are running in the Trowel-owned workspace as the **Implementer**')
 			expect(out).not.toMatch(/\{\{.+?\}\}/)
 		})
 

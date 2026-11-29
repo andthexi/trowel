@@ -1,16 +1,5 @@
 import { Command } from 'commander'
 
-import { abortChange } from './commands/abort/index.ts'
-import { changeCreate } from './commands/change-create'
-import { changeStart } from './commands/change-start.ts'
-import { showConfig } from './commands/config.ts'
-import { doctor } from './commands/doctor.ts'
-import { init } from './commands/init.ts'
-import { laneClose, laneContinue, laneList, laneStart } from './commands/lane/index.ts'
-import { list } from './commands/list/index.ts'
-import { shipChange } from './commands/ship/index.ts'
-import { statusChange } from './commands/status/index.ts'
-import { changeWork } from './commands/work/index.ts'
 
 async function initialRequest(requestWords: string[]): Promise<string | undefined> {
 	return chooseInitialRequest(requestWords.join(' ').trim(), await pipedStdin())
@@ -51,6 +40,7 @@ export function run(): void {
 		.description('Understand a user request by grilling, plan repository work, and create a Change when needed')
 		.argument('[request...]', 'Initial request words')
 		.action(async (requestWords: string[]) => {
+			const { changeStart } = await import('./commands/change-start.ts')
 			await changeStart({ request: await initialRequest(requestWords) })
 		})
 
@@ -59,13 +49,16 @@ export function run(): void {
 		.description('Create a Change from caller-supplied JSON without a Grill')
 		.argument('[json]', 'Raw create-change JSON (or supply it via stdin)')
 		.action(async (json: string | undefined) => {
-			await changeCreate(createInput(json, await pipedStdin()))
+			const raw = createInput(json, await pipedStdin())
+			const { changeCreate } = await import('./commands/change-create')
+			await changeCreate(raw)
 		})
 
 	changeCmd
 		.command('list')
 		.description('List all Changes in this project, newest first')
 		.action(async () => {
+			const { list } = await import('./commands/list/index.ts')
 			await list()
 		})
 
@@ -74,6 +67,7 @@ export function run(): void {
 		.description("Show a Change's current state and Slice states")
 		.argument('<change-id>')
 		.action(async (changeId: string) => {
+			const { statusChange } = await import('./commands/status/index.ts')
 			await statusChange(changeId)
 		})
 
@@ -83,6 +77,7 @@ export function run(): void {
 		.argument('[change-id]')
 		.option('--loop', 'Keep polling for newly actionable work')
 		.action(async (changeId: string | undefined, opts: { loop?: boolean }) => {
+			const { changeWork } = await import('./commands/work/index.ts')
 			await changeWork(changeId, opts)
 		})
 
@@ -91,6 +86,7 @@ export function run(): void {
 		.description('Ship a finished Change')
 		.argument('<change-id>')
 		.action(async (changeId: string) => {
+			const { shipChange } = await import('./commands/ship/index.ts')
 			await shipChange(changeId)
 		})
 
@@ -99,6 +95,7 @@ export function run(): void {
 		.description('Abort a Change and tidy branches/orphans')
 		.argument('<change-id>')
 		.action(async (changeId: string) => {
+			const { abortChange } = await import('./commands/abort/index.ts')
 			await abortChange(changeId)
 		})
 
@@ -109,6 +106,7 @@ export function run(): void {
 		.description('Start a foreground human-in-the-loop implementation Lane in a managed worktree')
 		.argument('<title...>', 'Lane title/request words')
 		.action(async (titleWords: string[]) => {
+			const { laneStart } = await import('./commands/lane/index.ts')
 			await laneStart(titleWords.join(' '))
 		})
 
@@ -117,6 +115,7 @@ export function run(): void {
 		.description('Open an interactive agent session in an existing Lane worktree')
 		.argument('<lane-id>')
 		.action(async (laneId: string) => {
+			const { laneContinue } = await import('./commands/lane/index.ts')
 			await laneContinue(laneId)
 		})
 
@@ -125,6 +124,7 @@ export function run(): void {
 		.description('Confirm, merge a Lane into its captured Target branch, and clean up')
 		.argument('<lane-id>')
 		.action(async (laneId: string) => {
+			const { laneClose } = await import('./commands/lane/index.ts')
 			await laneClose(laneId)
 		})
 
@@ -132,21 +132,23 @@ export function run(): void {
 		.command('list')
 		.description('List all Lanes newest first')
 		.action(async () => {
+			const { laneList } = await import('./commands/lane/index.ts')
 			await laneList()
 		})
 
 	program
 		.command('init')
-		.description("Initialise a config file. Layer arg defaults to 'project'.")
-		.argument('[layer]', "Which layer to write: global | project", 'project')
-		.action(async (layer: string) => {
-			await init(layer)
+		.description('Initialise project config and schema')
+		.action(async () => {
+			const { init } = await import('./commands/init.ts')
+			await init()
 		})
 
 	program
 		.command('doctor')
 		.description("Verify trowel's environment (node, gh, git, project root)")
 		.action(async () => {
+			const { doctor } = await import('./commands/doctor.ts')
 			await doctor()
 		})
 
@@ -154,6 +156,7 @@ export function run(): void {
 		.command('config')
 		.description('Print the resolved effective config and loaded layers')
 		.action(async () => {
+			const { showConfig } = await import('./commands/config.ts')
 			await showConfig()
 		})
 

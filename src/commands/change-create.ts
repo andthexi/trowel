@@ -1,9 +1,28 @@
 import { changeCreationState, materialiseChange, stashIfDirty, type ChangeCreationRuntime, type CreatedChange } from './change-creation'
-import { buildStorage, exitOnCommandError, loadCommandBase } from './runtime'
 import { parseCreateChangeInput } from '../work/start-change-out'
 
 export async function runChangeCreate(rt: ChangeCreationRuntime, raw: string): Promise<void> {
-	const spec = parseCreateChangeInput(raw)
+	await createChangeFromSpec(rt, parseCreateChangeInput(raw))
+}
+
+export async function changeCreate(raw: string): Promise<void> {
+	try {
+		const spec = parseCreateChangeInput(raw)
+		const { buildStorage, loadCommandBase } = await import('./runtime')
+		const base = await loadCommandBase('change create')
+		await createChangeFromSpec({
+			projectRoot: base.projectRoot,
+			git: base.git,
+			storage: buildStorage(base),
+			stdout: (s) => process.stdout.write(s),
+		}, spec)
+	} catch (error) {
+		process.stderr.write(`trowel change create: ${(error as Error).message}\n`)
+		process.exit(1)
+	}
+}
+
+async function createChangeFromSpec(rt: ChangeCreationRuntime, spec: ReturnType<typeof parseCreateChangeInput>): Promise<void> {
 	const targetBranch = await rt.git.currentBranch()
 	const result = changeCreationState(rt.git, targetBranch, await stashIfDirty(rt.git))
 	try {
@@ -12,18 +31,6 @@ export async function runChangeCreate(rt: ChangeCreationRuntime, raw: string): P
 		await result.recover()
 		throw e
 	}
-}
-
-export async function changeCreate(raw: string): Promise<void> {
-	await exitOnCommandError('change create', async () => {
-		const base = await loadCommandBase('change create')
-		await runChangeCreate({
-			projectRoot: base.projectRoot,
-			git: base.git,
-			storage: buildStorage(base),
-			stdout: (s) => process.stdout.write(s),
-		}, raw)
-	})
 }
 
 function printCreatedChange(rt: ChangeCreationRuntime, created: CreatedChange): void {

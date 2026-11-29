@@ -343,7 +343,7 @@ async function squashProducedNoNetDiff(worktreePath: string, rt: LaneRuntime): P
 
 async function commitLaneSquash(lane: Lane, worktreePath: string, commitSubjects: string[], rt: LaneRuntime): Promise<void> {
 	const templatePath = await writeLaneSquashCommitTemplate(lane, commitSubjects, rt)
-	await rt.repoGit.commitWithTemplateIn(worktreePath, templatePath, { noVerify: rt.config.work.mergeNoVerify })
+	await rt.repoGit.commitWithTemplateIn(worktreePath, templatePath, { noVerify: false })
 	await rm(templatePath, { force: true }).catch(() => undefined)
 }
 
@@ -485,7 +485,8 @@ if (import.meta.vitest) {
 	const { describe, test, expect, beforeEach, afterEach } = import.meta.vitest
 	const { mkdtemp } = await import('node:fs/promises')
 	const { tmpdir } = await import('node:os')
-	const { defaultConfig } = await import('../../config')
+	const { parseConfigJson } = await import('../../config')
+	const defaultConfig = parseConfigJson(JSON.stringify({ storage: { type: 'json', path: '.trowel/workflow.json' }, harness: { type: 'claude' } }), 'Lane fixture config')
 	const { noopGitOps } = await import('../../test-utils/git-ops-fixtures.ts')
 
 	function makeRt(overrides: Partial<LaneRuntime> = {}): { rt: LaneRuntime; out: string[]; interactiveCalls: Array<{ cwd: string; initialPrompt?: string }> } {
@@ -676,14 +677,14 @@ if (import.meta.vitest) {
 		test('closes a clean lane by squash committing into a checked-out target worktree and marking metadata closed', async () => {
 			const lane = await writeTestLane()
 			const calls: string[] = []
-			const config = { ...defaultConfig, ship: { ...defaultConfig.ship, deleteBranch: 'always' as const }, work: { ...defaultConfig.work, mergeNoVerify: true } }
+			const config = { ...defaultConfig, ship: { ...defaultConfig.ship, deleteBranch: 'always' as const } }
 			const { rt } = makeRt({ projectRoot: root, invocationCwd: root, repoGit: laneCloseGit(lane, calls, { squashProducesDiff: true }), config })
 
 			await runLaneClose('1', rt)
 
 			expect(calls).toEqual([
 				`mergeSquashIn(${root},${lane.branch})`,
-				`commitWithTemplateIn(${root},lane-1-squash-commit-message.txt,noVerify=true)`,
+				`commitWithTemplateIn(${root},lane-1-squash-commit-message.txt,noVerify=false)`,
 				`worktreeRemove(${lane.worktreePath})`,
 				`deleteBranch(${lane.branch})`,
 			])

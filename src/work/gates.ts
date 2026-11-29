@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { lstat, readFile, realpath } from 'node:fs/promises'
+import { lstat, realpath } from 'node:fs/promises'
 import path from 'node:path'
 import type { Readable } from 'node:stream'
 import { StringDecoder } from 'node:string_decoder'
@@ -8,7 +8,10 @@ import { StringDecoder } from 'node:string_decoder'
 import { PipeError, v } from 'valleyed'
 
 import { compareSourceObservations, sourceStateKey } from './candidate-source.ts'
-import { resolveActualExecutionWorkspaceBinding, type ExecutionWorkspaceBinding } from './execution.ts'
+import { appliedInputObservationsPipe, producerTransportExemptions, readProducerTransport, readProducerTransportChain, type ProducerTransportChain } from './execution-transports.ts'
+import { assertOwningExecutionConfig, resolveActualExecutionWorkspaceBinding, type ExecutionWorkspaceBinding } from './execution.ts'
+import { acknowledgedGateCommands, assertGateCommandHistory } from './gate-command-history.ts'
+import { gatePhases, type GatePhase } from './gate-phase.ts'
 import {
 	assertNoConflictingClaims,
 	isExactHumanConfirmationReceipt,
@@ -16,11 +19,12 @@ import {
 	newWriterClaim,
 	readWriterClaim,
 	withInvocationClaim,
+	gateProducerProjection,
 	type InvocationContext,
 	type WriterClaim,
 } from './ownership.ts'
 import { observeAppliedInputContents, parseInputApplicationSnapshot, type AppliedInputObservation, type InputApplicationSnapshot } from './worktrees.ts'
-import { loadConfig, pathForProject } from '../config/config.ts'
+import { loadConfig, pathForProject, resolveStoragePath } from '../config/config.ts'
 import {
 	attemptSchema,
 	candidateSchema,
@@ -32,7 +36,9 @@ import {
 	operationSchema,
 	receiptSchema,
 	resourceSchema,
+	resourcePipe,
 	revisionSchema,
+	validateStoredRecord,
 	type AttemptRecord,
 	type CandidateRecord,
 	type ChangeRecord,
@@ -49,9 +55,10 @@ import {
 import { WorkflowStore } from '../storages/workflow-store.ts'
 import type { SourceTransportExemption } from '../utils/git-ops.ts'
 import { createRepoGit, observeGitSourceState } from '../utils/git-ops.ts'
+import { withGitReadController } from '../utils/git-read-controller.ts'
+import { validateJson } from '../utils/parse-json.ts'
 
-export const gatePhases = ['implement', 'repair', 'resolve-conflict', 'change-assess', 'slice-merge', 'change-merge', 'post-merge'] as const
-export type GatePhase = (typeof gatePhases)[number]
+export { gatePhases, type GatePhase } from './gate-phase.ts'
 
 const admissionPipe = v.object({
 	admissible: v.boolean(),
@@ -129,6 +136,8 @@ export type GateRunResult = {
 	reused: boolean
 	reuseMissReason: string | null
 	failureEvidence: GateFailureEvidence | null
+	/** Invocation stop intent is not a rewrite of a committed immutable Gate. */
+	stopRequested?: boolean
 }
 
 type GateContext = {
@@ -193,10 +202,39 @@ class TerminalInsertInterrupted extends Error {
 }
 
 class TerminalPolicyChanged extends Error {}
+const terminalFenceTestSeam: { beforeAdmission: (() => Promise<void>) | null } = { beforeAdmission: null }
 
-async function checkCurrentGatePolicy(projectRoot: string, configPath: string, policy: readonly string[]): Promise<Admission> {
+const predecessorClaimFields = {
+	invocationId: resourceSchema.fields.id.pipe, ownerPid: v.number().pipe(v.int()).pipe(v.gte(1)), ownerStartedAt: executionSchema.fields.startedAt.pipe,
+	executionId: executionSchema.fields.id.pipe, revisionId: revisionSchema.fields.id.pipe, resourceId: resourceSchema.fields.id.pipe,
+	operationId: operationSchema.fields.id.pipe, attemptId: attemptSchema.fields.id.pipe, workspacePath: v.string(), destinationKey: v.string(),
+	humanStoppedConfirmed: v.optional(v.is(false as const)), checkpointId: v.optional(receiptSchema.fields.id.pipe), humanConfirmationReceiptId: v.optional(receiptSchema.fields.id.pipe),
+}
+const predecessorClaimPipe = v.discriminate((claim) => claim.phase, {
+	reserved: v.object({ ...predecessorClaimFields, phase: v.is('reserved' as const), originalExitObserved: v.is(false as const), stdoutClosed: v.is(false as const), stderrClosed: v.is(false as const), stopReceiptId: v.is(null) }),
+	stopped: v.object({ ...predecessorClaimFields, phase: v.is('stopped' as const), originalExitObserved: v.is(true as const), stdoutClosed: v.is(true as const), stderrClosed: v.is(true as const), stopReceiptId: receiptSchema.fields.id.pipe }),
+})
+
+const predecessorStreamPipe = v.object({
+	chunkCount: v.number().pipe(v.int()).pipe(v.gte(0)), firstSequence: v.nullable(v.string()), lastSequence: v.nullable(v.string()),
+	totalBytes: v.number().pipe(v.int()).pipe(v.gte(0)), retainedBytes: v.number().pipe(v.int()).pipe(v.gte(0)), complete: v.is(true as const),
+})
+const predecessorAckPipe = v.object({
+	resourceId: resourceSchema.fields.id.pipe, gateId: gateSchema.fields.id.pipe, executionId: executionSchema.fields.id.pipe,
+	attemptId: attemptSchema.fields.id.pipe, invocationId: resourceSchema.fields.id.pipe, workspacePath: v.string(), destinationKey: v.string(),
+	commandIndex: v.number().pipe(v.int()).pipe(v.gte(0)), exitCode: v.nullable(v.number().pipe(v.int())), signal: v.nullable(v.string()),
+	stdoutClosed: v.is(true as const), stderrClosed: v.is(true as const), outputPersistenceComplete: v.is(true as const), originalExitObserved: v.is(true as const),
+	stdout: predecessorStreamPipe, stderr: predecessorStreamPipe, candidateId: candidateSchema.fields.id.pipe,
+})
+const predecessorLaunchPipe = v.object({
+	resourceId: resourceSchema.fields.id.pipe, gateId: gateSchema.fields.id.pipe, executionId: executionSchema.fields.id.pipe,
+	attemptId: attemptSchema.fields.id.pipe, invocationId: resourceSchema.fields.id.pipe, workspacePath: v.string(), destinationKey: v.string(),
+	commandIndex: v.number().pipe(v.int()).pipe(v.gte(0)), priorResourceSnapshot: resourcePipe,
+})
+
+async function checkCurrentGatePolicy(store: WorkflowStore, projectRoot: string, configPath: string, policy: readonly string[]): Promise<Admission> {
 	try {
-		const current = await loadConfig(projectRoot)
+		const current = await assertOwningExecutionConfig(store, projectRoot)
 		if (path.resolve(current.projectRoot) !== projectRoot || current.loaded[0]?.path !== configPath
 			|| JSON.stringify(current.config.work.gate) !== JSON.stringify(policy))
 			return { admissible: false, reason: 'Owning project Gate policy changed during verification.' }
@@ -220,6 +258,7 @@ type ProducerAdmission = {
 	inputObservationKey: string
 	workspaceBinding: ExecutionWorkspaceBinding
 	transport: SourceTransportExemption | null
+	chain?: ProducerTransportChain
 	startedSourceSha: string
 	candidateReceiptId: string | null
 	terminalReceiptId: string | null
@@ -238,62 +277,23 @@ type PersistArgs = {
 /** Run the owning project's ordered verification policy against one admitted candidate. */
 export async function runCandidateGates(request: GateRunRequest): Promise<GateRunResult> {
 	if (request.signal?.aborted) throw new Error('Gate request was already interrupted before candidate admission.')
-	return withInvocationClaim(request.store, async (invocation) => {
-		const controller = new AbortController()
-		const abortInvocation = (): void => controller.abort()
-		request.signal?.addEventListener('abort', abortInvocation, { once: true })
-		process.on('SIGINT', abortInvocation)
-		if (request.signal?.aborted) abortInvocation()
-		try {
-			return await runCandidateGatesWithinClaim({ ...request, signal: controller.signal }, invocation)
-		} finally {
-			request.signal?.removeEventListener('abort', abortInvocation)
-			process.removeListener('SIGINT', abortInvocation)
-		}
-	})
+	const controller = new AbortController()
+	const abortInvocation = (): void => controller.abort()
+	request.signal?.addEventListener('abort', abortInvocation, { once: true })
+	process.on('SIGINT', abortInvocation)
+	if (request.signal?.aborted) abortInvocation()
+	try {
+		const committed = await withGitReadController(() => withInvocationClaim(request.store,
+			(invocation) => runCandidateGatesWithinClaim({ ...request, signal: controller.signal }, invocation)))
+		return controller.signal.aborted ? { ...committed, stopRequested: true } : committed
+	} finally {
+		request.signal?.removeEventListener('abort', abortInvocation)
+		process.removeListener('SIGINT', abortInvocation)
+	}
 }
 
-async function runCandidateGatesWithinClaim(request: GateRunRequest, invocation: InvocationContext): Promise<GateRunResult> {
-	const phaseResult = validateGatePhase(request.step)
-	if (phaseResult instanceof PipeError) throw new Error(`Invalid host-selected gate phase '${String(request.step)}'.`)
-	if (request.signal?.aborted) throw new Error('Gate request was already interrupted before candidate admission.')
-
-	const projectRoot = await realpath(request.projectRoot)
-	const requestedWorkspace = await realpath(request.workspace)
-	if (path.resolve(request.workspace) !== requestedWorkspace) throw new Error(`Gate workspace '${request.workspace}' is not its canonical physical path.`)
-	if (path.resolve(request.store.identity.projectRoot) !== projectRoot)
-		throw new Error('Gate workflow store does not belong to the explicitly selected owning project.')
-
-	const binding = await readGateBinding(request.store, request.candidateId, request.attemptId, requestedWorkspace)
+function gateReuseIdentity(binding: ProducerAdmission, request: GateRunRequest, projectRoot: string, configPath: string, policySha256: string) {
 	const { candidate, operation, attempt } = binding
-	const workspace = binding.workspaceBinding.workspacePath
-	const gateDestinationKey = typeof binding.resource?.metadata.destinationKey === 'string'
-		? binding.resource.metadata.destinationKey
-		: operation.destinationRef ?? operation.sourceRef ?? workspace
-	const incompleteGateClaims = await reconcileGateResourceClaims(request.store, workspace, gateDestinationKey)
-	const git = createRepoGit(workspace)
-	const head = await git.resolveRef('HEAD')
-	const tree = await git.resolveRef('HEAD^{tree}')
-	if (head !== candidate.sourceSha || tree !== candidate.treeSha)
-		throw new Error(`Gate candidate '${candidate.id}' is not the committed HEAD/tree recorded by the workflow store.`)
-	if (candidate.baseSha !== null && await git.resolveRef(candidate.baseSha) !== candidate.baseSha)
-		throw new Error(`Gate candidate '${candidate.id}' base is not an exact commit in its workspace.`)
-
-	const sourceBefore = await observeGitSourceState(workspace, binding.transport ? [binding.transport] : [])
-	if (sourceBefore.head !== candidate.sourceSha || sourceBefore.dirtyPaths.length > 0 || sourceBefore.untracked.length > 0)
-		throw new Error(`Gate candidate '${candidate.id}' is not a clean committed source snapshot; no gate command was launched.`)
-
-	// Load the one explicit owner config immediately before snapshotting/executing its ordered policy.
-	const resolution = await loadConfig(projectRoot)
-	if (path.resolve(resolution.projectRoot) !== projectRoot || resolution.loaded[0]?.path !== pathForProject(projectRoot))
-		throw new Error('Gate configuration did not resolve to the explicit owning project root.')
-	const configPath = resolution.loaded[0].path
-	const policy = [...resolution.config.work.gate]
-	const policySha256 = sha256(JSON.stringify(policy))
-	const initialAdmission = await checkCurrentBinding(request.store, binding)
-	if (!initialAdmission.admissible || request.signal?.aborted)
-		throw new Error(`Gate candidate '${candidate.id}' binding/control became stale before launch; no gate command was launched.${initialAdmission.reason ? ` ${initialAdmission.reason}` : ''}`)
-
 	const context: GateContext = {
 		TROWEL_GATE_STEP: request.step,
 		TROWEL_CHANGE_ID: candidate.changeId,
@@ -303,7 +303,6 @@ async function runCandidateGatesWithinClaim(request: GateRunRequest, invocation:
 		TROWEL_REVISION_ID: candidate.revisionId,
 		...(candidate.baseSha === null ? {} : { TROWEL_BASE_SHA: candidate.baseSha }),
 	}
-	const sourceKey = sourceStateKey(sourceBefore)
 	const frozenInputs = {
 		candidateId: candidate.id,
 		candidateSha: candidate.sourceSha,
@@ -322,6 +321,7 @@ async function runCandidateGatesWithinClaim(request: GateRunRequest, invocation:
 		producerCandidateReceiptId: binding.candidateReceiptId,
 		producerTerminalReceiptId: binding.terminalReceiptId,
 		transport: binding.transport,
+		...(binding.chain ? { transportChainKey: binding.chain.key, transports: binding.chain.transports } : {}),
 	}
 	const inputKey = sha256(JSON.stringify({
 		candidate: { id: candidate.id, changeId: candidate.changeId, operationId: candidate.operationId, revisionId: candidate.revisionId, sourceSha: candidate.sourceSha, baseSha: candidate.baseSha, treeSha: candidate.treeSha },
@@ -333,6 +333,85 @@ async function runCandidateGatesWithinClaim(request: GateRunRequest, invocation:
 		policySha256,
 		context,
 	}))
+	return { context, frozenInputs, inputKey }
+}
+
+/** Verification-only current applicability check. No claim, launch, retry or write. */
+export async function assertCurrentCandidateGate(request: GateRunRequest & { gateId: string }): Promise<GateRecord> {
+	const projectRoot = await realpath(request.projectRoot), workspace = await realpath(request.workspace)
+	if (path.resolve(request.workspace) !== workspace || projectRoot !== request.store.identity.projectRoot) throw new Error('Current Gate owner/workspace differs.')
+	const binding = await readGateBinding(request.store, request.candidateId, request.attemptId, workspace)
+	const resolution = await loadConfig(projectRoot), configPath = pathForProject(projectRoot)
+	if (resolution.projectRoot !== projectRoot || resolution.loaded[0]?.path !== configPath
+		|| resolveStoragePath(resolution.config, projectRoot) !== request.store.identity.filePath) throw new Error('Current Gate configuration owner/store differs.')
+	const policy = [...resolution.config.work.gate], policySha256 = sha256(JSON.stringify(policy))
+	const source = await observeGitSourceState(workspace, gateTransportExemptions(binding)), sourceKey = sourceStateKey(source)
+	const identity = gateReuseIdentity(binding, request, projectRoot, configPath, policySha256)
+	const evidence = await tryReuseGate({ store: request.store, requestedGateId: request.gateId, request, binding, workspace, projectRoot,
+		configPath, policy, policySha256, sourceKey, currentAcceptance: true, ...identity })
+	const resources = await request.store.list(resourceSchema)
+	const resource = evidence ? resources.find((row) => row.kind === 'verification-gate' && row.metadata.gateId === evidence.gate.id) : null
+	const claim = resource ? readWriterClaim(resource) : null
+	if (!evidence || !resource || resource.state !== 'released' || !claim || !await gateResourceStopProof(request.store, resource, claim))
+		throw new Error('Current Gate source/input/policy/phase/Attempt or stopped evidence advanced; historical Gate cannot authorize acceptance.')
+	const currentConfig = await loadConfig(projectRoot)
+	if (currentConfig.projectRoot !== projectRoot || currentConfig.loaded[0]?.path !== configPath
+		|| resolveStoragePath(currentConfig.config, projectRoot) !== request.store.identity.filePath
+		|| JSON.stringify(currentConfig.config.work.gate) !== JSON.stringify(policy)) throw new Error('Current Gate policy/owner/store advanced before acceptance.')
+	return request.store.withSession(async () => {
+		const admission = await readCurrentBindingInSession(request.store, binding)
+		if (!admission.admissible || request.signal?.aborted) throw new Error('Current Gate durable admission stopped or changed before acceptance.')
+		const currentResource = await request.store.read(resourceSchema, resource.id), currentClaim = currentResource ? readWriterClaim(currentResource) : null
+		if (!currentResource || currentResource.state !== 'released' || !currentClaim
+			|| !await gateResourceStopProofInSession(request.store, currentResource, currentClaim)) throw new Error('Current Gate cessation authority changed before acceptance.')
+		return evidence.gate
+	})
+}
+
+async function runCandidateGatesWithinClaim(request: GateRunRequest, invocation: InvocationContext): Promise<GateRunResult> {
+	const phaseResult = validateGatePhase(request.step)
+	if (phaseResult instanceof PipeError) throw new Error(`Invalid host-selected gate phase '${String(request.step)}'.`)
+	if (request.signal?.aborted) throw new Error('Gate request was already interrupted before candidate admission.')
+
+	await assertOwningExecutionConfig(request.store, request.projectRoot)
+	const projectRoot = await realpath(request.projectRoot)
+	const requestedWorkspace = await realpath(request.workspace)
+	if (path.resolve(request.workspace) !== requestedWorkspace) throw new Error(`Gate workspace '${request.workspace}' is not its canonical physical path.`)
+	if (path.resolve(request.store.identity.projectRoot) !== projectRoot)
+		throw new Error('Gate workflow store does not belong to the explicitly selected owning project.')
+
+	const binding = await readGateBinding(request.store, request.candidateId, request.attemptId, requestedWorkspace)
+	const { candidate, operation, attempt } = binding
+	const workspace = binding.workspaceBinding.workspacePath
+	const gateDestinationKey = typeof binding.resource?.metadata.destinationKey === 'string'
+		? binding.resource.metadata.destinationKey
+		: operation.destinationRef ?? operation.sourceRef ?? workspace
+	const incompleteGateClaims = await reconcileGateResourceClaims(request.store, workspace, gateDestinationKey)
+	const git = createRepoGit(workspace)
+	const sourceBefore = await observeGitSourceState(workspace, gateTransportExemptions(binding))
+	if (sourceBefore.head !== candidate.sourceSha || sourceBefore.treeSha !== candidate.treeSha)
+		throw new Error(`Gate candidate '${candidate.id}' is not the committed HEAD/tree recorded by the workflow store.`)
+	if (candidate.baseSha !== null && await git.resolveRef(candidate.baseSha) !== candidate.baseSha)
+		throw new Error(`Gate candidate '${candidate.id}' base is not an exact commit in its workspace.`)
+
+	if (sourceBefore.head !== candidate.sourceSha || sourceBefore.dirtyPaths.length > 0 || sourceBefore.untracked.length > 0)
+		throw new Error(`Gate candidate '${candidate.id}' is not a clean committed source snapshot; no gate command was launched.`)
+
+	// Load the one explicit owner config immediately before snapshotting/executing its ordered policy.
+	const resolution = await assertOwningExecutionConfig(request.store, projectRoot)
+	if (path.resolve(resolution.projectRoot) !== projectRoot || resolution.loaded[0]?.path !== pathForProject(projectRoot))
+		throw new Error('Gate configuration did not resolve to the explicit owning project root.')
+	const configPath = resolution.loaded[0].path
+	const policy = [...resolution.config.work.gate]
+	const policySha256 = sha256(JSON.stringify(policy))
+	const initialAdmission = await checkCurrentBinding(request.store, binding)
+	if (!initialAdmission.admissible || request.signal?.aborted)
+		throw new Error(`Gate candidate '${candidate.id}' binding/control became stale before launch; no gate command was launched.${initialAdmission.reason ? ` ${initialAdmission.reason}` : ''}`)
+
+	const sourceKey = sourceStateKey(sourceBefore)
+	if (binding.chain && sourceKey !== binding.chain.nodes[binding.chain.nodes.length - 1]!.candidateReceipt.payload.candidateSourceKey)
+		throw new Error('Gate source differs from independently joined canonical producer transport/source history.')
+	const { context, frozenInputs, inputKey } = gateReuseIdentity(binding, request, projectRoot, configPath, policySha256)
 	const reuse = !request.retry && request.reuseGateId
 		? await tryReuseGate({ store: request.store, requestedGateId: request.reuseGateId, request, binding, workspace, projectRoot, configPath, policy, policySha256, context, frozenInputs, sourceKey, inputKey })
 		: null
@@ -348,6 +427,9 @@ async function runCandidateGatesWithinClaim(request: GateRunRequest, invocation:
 		return request.store.withSession(async () => {
 			const finalAdmission = await readCurrentBindingInSession(request.store, binding)
 			if (!finalAdmission.admissible || request.signal?.aborted) throw new Error('Gate reuse was blocked at the final durable decision.')
+			const currentResource = await request.store.read(resourceSchema, gateResource.id), currentClaim = currentResource ? readWriterClaim(currentResource) : null
+			if (!currentResource || currentResource.state !== 'released' || !currentClaim
+				|| !await gateResourceStopProofInSession(request.store, currentResource, currentClaim)) throw new Error('Gate reuse cessation authority changed before acceptance.')
 			return { gate: reuse.gate, executionId: reuse.executionId, outputAppendFailures: [], reused: true, reuseMissReason: null, failureEvidence: null }
 		})
 	}
@@ -360,7 +442,7 @@ async function runCandidateGatesWithinClaim(request: GateRunRequest, invocation:
 	const gateId = randomUUID()
 	const executionId = randomUUID()
 	const startedAt = new Date().toISOString()
-	const gateResourceInfo = await reserveGateResource({ store: request.store, invocation, binding, gateId, executionId, workspace, destinationKey: gateDestinationKey })
+	const gateResourceInfo = await reserveGateResource({ store: request.store, invocation, binding, gateId, executionId, workspace, destinationKey: gateDestinationKey, signal: request.signal })
 	const gateResource = gateResourceInfo.resource
 	const gateClaim = gateResourceInfo.claim
 	const shellEnv = { ...process.env }
@@ -381,7 +463,7 @@ async function runCandidateGatesWithinClaim(request: GateRunRequest, invocation:
 			break
 		}
 		const preCommandAdmission = await checkCurrentBinding(request.store, binding)
-		const currentSource = await observeGitSourceState(workspace, binding.transport ? [binding.transport] : [])
+		const currentSource = await observeGitSourceState(workspace, gateTransportExemptions(binding))
 		const currentSourceFresh = sourceStateKey(currentSource) === sourceKey && currentSource.head === candidate.sourceSha
 		if (!preCommandAdmission.admissible || !currentSourceFresh) {
 			finalAdmission = preCommandAdmission.admissible
@@ -394,13 +476,29 @@ async function runCandidateGatesWithinClaim(request: GateRunRequest, invocation:
 			status = 'interrupted'
 			break
 		}
-		const launchPolicy = await checkCurrentGatePolicy(projectRoot, configPath, policy)
+		const launchPolicy = await checkCurrentGatePolicy(request.store, projectRoot, configPath, policy)
 		if (!launchPolicy.admissible) {
 			status = 'failed'
 			finalAdmission = launchPolicy
 			break
 		}
-		const launchClaim = await claimGateLaunch(request.store, gateResource, gateClaim, operation, commandIndex)
+		let launchClaim: Awaited<ReturnType<typeof claimGateLaunch>>
+		try { launchClaim = await claimGateLaunch(request.store, gateResource, gateClaim, operation, commandIndex, policy) }
+		catch (error) {
+			if (!(error instanceof GateLaunchAdmissionChanged)) throw error
+			status = 'failed'
+			finalAdmission = { admissible: false, reason: error.message }
+			break
+		}
+		// Claim persistence can await adapter/lock drainage. Re-observe selected
+		// owner/store/policy afterward; no await remains between this check and spawn.
+		const finalLaunchPolicy = await checkCurrentGatePolicy(request.store, projectRoot, configPath, policy)
+		if (!finalLaunchPolicy.admissible || request.signal?.aborted) {
+			await refuseUnlaunchedGateClaim(request.store, launchClaim.resource, launchClaim.claim, operation, commandIndex, finalLaunchPolicy, commandEvidence)
+			status = request.signal?.aborted ? 'interrupted' : 'failed'
+			finalAdmission = finalLaunchPolicy.admissible ? { admissible: false, reason: 'Gate request stopped before actual shell spawn.' } : finalLaunchPolicy
+			break
+		}
 		const commandStartedAt = new Date().toISOString()
 		const shell = await runShellCommand({
 			command,
@@ -413,7 +511,7 @@ async function runCandidateGatesWithinClaim(request: GateRunRequest, invocation:
 			executionId,
 			sequences,
 		})
-		const acknowledged = await acknowledgeGateCommand(request.store, launchClaim.resource, launchClaim.claim, operation, commandIndex, shell)
+		const acknowledged = await acknowledgeGateCommand(request.store, launchClaim.resource, launchClaim.claim, operation, commandIndex, shell, commandEvidence)
 		outputAppendFailures.push(...shell.output.appendFailures)
 		if (!acknowledged) {
 			status = 'failed'
@@ -421,7 +519,7 @@ async function runCandidateGatesWithinClaim(request: GateRunRequest, invocation:
 		}
 		let sourceAfter: Awaited<ReturnType<typeof observeGitSourceState>> | null = null
 		let sourceError: string | null = null
-		try { sourceAfter = await observeGitSourceState(workspace, binding.transport ? [binding.transport] : []) }
+		try { sourceAfter = await observeGitSourceState(workspace, gateTransportExemptions(binding)) }
 		catch (error) { sourceError = errorText(error) }
 		const sourceDelta = sourceAfter ? compareSourceObservations(sourceBefore, sourceAfter, 'readonly') : null
 		const commandAdmission = await checkCurrentBinding(request.store, binding)
@@ -477,7 +575,7 @@ async function runCandidateGatesWithinClaim(request: GateRunRequest, invocation:
 			status = 'failed'
 			break
 		}
-		const currentPolicy = await checkCurrentGatePolicy(projectRoot, configPath, policy)
+		const currentPolicy = await checkCurrentGatePolicy(request.store, projectRoot, configPath, policy)
 		if (!currentPolicy.admissible) {
 			status = 'failed'
 			finalAdmission = currentPolicy
@@ -486,7 +584,7 @@ async function runCandidateGatesWithinClaim(request: GateRunRequest, invocation:
 	}
 
 	if (status === 'empty') {
-		try { lastObservation = await observeGitSourceState(workspace, binding.transport ? [binding.transport] : []) }
+		try { lastObservation = await observeGitSourceState(workspace, gateTransportExemptions(binding)) }
 		catch (error) {
 			status = 'failed'
 			finalAdmission = { admissible: false, reason: `Final candidate source observation failed: ${errorText(error)}` }
@@ -500,7 +598,7 @@ async function runCandidateGatesWithinClaim(request: GateRunRequest, invocation:
 		finalAdmission = { admissible: false, reason: 'Candidate source, Git refs/index, or observed artifacts changed during read-only gate execution.' }
 	}
 	if (status !== 'interrupted' && finalAdmission.admissible) {
-		const finalSource = await observeGitSourceState(workspace, binding.transport ? [binding.transport] : [])
+		const finalSource = await observeGitSourceState(workspace, gateTransportExemptions(binding))
 		if (sourceStateKey(finalSource) !== sourceKey || finalSource.head !== candidate.sourceSha) {
 			status = 'failed'
 			finalAdmission = { admissible: false, reason: 'Candidate source, copied inputs, or owned transport changed during gate execution.' }
@@ -557,7 +655,7 @@ async function runCandidateGatesWithinClaim(request: GateRunRequest, invocation:
 	}
 	const writeTerminalEvidence = async (): Promise<void> => {
 		if (status === 'passed' || status === 'empty') {
-			const currentPolicy = await checkCurrentGatePolicy(projectRoot, configPath, policy)
+			const currentPolicy = await checkCurrentGatePolicy(request.store, projectRoot, configPath, policy)
 			if (!currentPolicy.admissible) {
 				status = 'failed'
 				finalAdmission = currentPolicy
@@ -577,13 +675,14 @@ async function runCandidateGatesWithinClaim(request: GateRunRequest, invocation:
 		terminalInterrupted()
 		if (request.signal?.aborted && status === 'interrupted') throw new TerminalInsertInterrupted()
 		if (status === 'passed' || status === 'empty') {
-			const currentPolicy = await checkCurrentGatePolicy(projectRoot, configPath, policy)
+			const currentPolicy = await checkCurrentGatePolicy(request.store, projectRoot, configPath, policy)
 			terminalInterrupted()
 			if (request.signal?.aborted) throw new TerminalInsertInterrupted()
 			if (!currentPolicy.admissible) throw new TerminalPolicyChanged()
 		}
 	}
 	try {
+		await terminalFenceTestSeam.beforeAdmission?.()
 		await request.store.withSession(async () => {
 			const current = await readCurrentBindingInSession(request.store, binding)
 			if (!current.admissible) {
@@ -599,7 +698,7 @@ async function runCandidateGatesWithinClaim(request: GateRunRequest, invocation:
 				status = 'interrupted'
 				if (current.admissible) finalAdmission = { admissible: false, reason: 'Gate request was interrupted before terminal evidence was written.' }
 			} else if (status !== 'interrupted' && finalAdmission.admissible) {
-				const finalSource = await observeGitSourceState(workspace, binding.transport ? [binding.transport] : [])
+				const finalSource = await observeGitSourceState(workspace, gateTransportExemptions(binding))
 				if (sourceStateKey(finalSource) !== sourceKey || finalSource.head !== candidate.sourceSha) {
 					status = 'failed'
 					finalAdmission = { admissible: false, reason: 'Candidate source, copied inputs, or owned transport changed before final admission.' }
@@ -620,12 +719,12 @@ async function runCandidateGatesWithinClaim(request: GateRunRequest, invocation:
 				status = isRequestedStopAdmission(current) ? 'interrupted' : 'failed'
 				finalAdmission = current
 			} else {
-				const finalSource = await observeGitSourceState(workspace, binding.transport ? [binding.transport] : [])
+				const finalSource = await observeGitSourceState(workspace, gateTransportExemptions(binding))
 				if (sourceStateKey(finalSource) !== sourceKey || finalSource.head !== candidate.sourceSha) {
 					status = 'failed'
 					finalAdmission = { admissible: false, reason: 'Candidate source, copied inputs, or owned transport changed before interrupted terminal evidence was written.' }
 				} else {
-					const currentPolicy = await checkCurrentGatePolicy(projectRoot, configPath, policy)
+					const currentPolicy = await checkCurrentGatePolicy(request.store, projectRoot, configPath, policy)
 					if (error instanceof TerminalPolicyChanged && !request.signal?.aborted) {
 						status = 'failed'
 						finalAdmission = currentPolicy.admissible
@@ -693,10 +792,27 @@ async function readS3ProducerAdmission(args: {
 }): Promise<ProducerAdmission> {
 	const { store, candidate, operation, change, revision, attempt, workspace } = args
 	const receipts = (await store.readHistory(receiptSchema)).filter((row) => row.operationId === operation.id && row.changeId === change.id)
-	const candidateReceipt = receipts.find((row) => row.kind === 'candidate-admitted' && row.payload.candidateId === candidate.id)
+	const candidateReceipts = receipts.filter((row) => row.kind === 'candidate-admitted' && row.payload.candidateId === candidate.id)
+	if (candidateReceipts.length !== 1) throw new Error('S3 Candidate lacks its exact immutable S3 candidate-admitted receipt: missing or duplicate admission receipt edges.')
+	const candidateReceipt = candidateReceipts[0]
 	if (!candidateReceipt || candidateReceipt.sourceId !== operation.expectedSource || candidateReceipt.baseId !== operation.expectedBase)
 		throw new Error(`Candidate '${candidate.id}' has no exact immutable S3 candidate-admitted receipt.`)
 	const payload = candidateReceipt.payload
+	const retainedEntries = receipts.filter((row) => row.kind === 'execution-retained-candidate-bound' && row.payload.executionId === payload.executionId)
+	const declaredExecution = typeof payload.executionId === 'string' ? await store.read(executionSchema, payload.executionId) : null
+	if (payload.retainedCandidateId !== undefined || payload.retainedPlanId !== undefined || payload.retainedTransports !== undefined
+		|| declaredExecution?.metadata.retainedCandidateId !== undefined || declaredExecution?.metadata.retainedPlanId !== undefined
+		|| declaredExecution?.metadata.retainedTransports !== undefined || retainedEntries.length > 0) {
+		const workspaceBinding = await resolveActualExecutionWorkspaceBinding({ store, workspacePath: workspace, sourceRef: operation.sourceRef })
+		const chain = await readProducerTransportChain({ store, candidate, operation, workspaceBinding, currentInputs: 'exact' })
+		const producer = chain.nodes[chain.nodes.length - 1]!
+		if (producer.attempt.id !== attempt.id || producer.attempt.ordinal !== attempt.ordinal)
+			throw new Error('Retained Gate request does not select its exact consumed producer Attempt.')
+		return { kind: 's3-producer', candidate, operation, change, revision, attempt, resource: producer.resource, execution: producer.execution,
+			inputs: producer.inputs, inputObservations: producer.inputObservations, inputObservationKey: producer.inputObservationKey,
+			workspaceBinding, transport: producerTransportExemptions([producer.transport])[0]!, chain, startedSourceSha: producer.startedSourceSha,
+			candidateReceiptId: producer.candidateReceipt.id, terminalReceiptId: producer.terminalReceipt.id }
+	}
 	if (typeof operation.expectedSource !== 'string' || payload.executionId === undefined || payload.resourceId === undefined
 		|| payload.attemptId !== attempt.id || payload.revisionId !== revision.id
 		|| payload.candidateId !== candidate.id || payload.workspacePath !== workspace)
@@ -760,9 +876,8 @@ async function readS3ProducerAdmission(args: {
 	const currentInputObservations = await observeAppliedInputContents(inputs)
 	if (currentInputObservations.some((item) => item.status !== 'present'))
 		throw new Error('S3 copied input is missing or unsafe in the current worktree observation.')
-	const recordedInputObservations = execution.metadata.currentAppliedInputObservations
-	if (!Array.isArray(recordedInputObservations) || recordedInputObservations.some((item) => !isRecord(item))
-		|| (recordedInputObservations as AppliedInputObservation[]).some((item) => item.status !== 'present'))
+	const recordedInputObservations = validateJson(appliedInputObservationsPipe, JSON.stringify(execution.metadata.currentAppliedInputObservations), 'Producer copied-input observations rejected')
+	if (recordedInputObservations.some((item) => item.status !== 'present'))
 		throw new Error('S3 producer execution is missing its current applied-input observations.')
 	const inputObservationKey = sha256(JSON.stringify(recordedInputObservations))
 	if (sha256(JSON.stringify(currentInputObservations)) !== inputObservationKey
@@ -795,39 +910,13 @@ async function readS3ProducerAdmission(args: {
 		|| stoppedResourceReceipt.payload.candidateId !== candidate.id)
 		throw new Error('S3 Candidate resource has no matching immutable resource-stopped transition receipt.')
 
-	const transportMetadata = resource.metadata.transport
-	if (!isRecord(transportMetadata) || typeof transportMetadata.path !== 'string' || !isRecord(transportMetadata.identity)
-		|| typeof transportMetadata.identity.dev !== 'number' || typeof transportMetadata.identity.ino !== 'number'
-		|| typeof transportMetadata.finalSha256 !== 'string')
-		throw new Error('S3 Candidate resource has no exact owned execution-transport receipt.')
-	const transportPath = transportMetadata.path
-	const expectedTransportDir = path.join(workspace, '.trowel', 'executions', execution.id)
-	if (path.dirname(transportPath) !== expectedTransportDir || path.resolve(transportPath) !== transportPath)
-		throw new Error('S3 Candidate transport path is outside its exact execution-owned transport directory.')
-	const transportPathReal = await realpath(transportPath)
-	const transportInfo = await lstat(transportPath)
-	if (transportPathReal !== transportPath || !transportInfo.isFile() || transportInfo.isSymbolicLink()
-		|| transportInfo.dev !== transportMetadata.identity.dev || transportInfo.ino !== transportMetadata.identity.ino)
-		throw new Error('S3 owned execution transport physical path/file identity differs from its persisted receipt.')
-	const transportBytes = await readFile(transportPath)
-	const transportSha256 = createHash('sha256').update(transportBytes).digest('hex')
-	if (transportSha256 !== transportMetadata.finalSha256) throw new Error('S3 execution transport bytes differ from the exact persisted final readback digest.')
-	let transportValue: unknown
-	try { transportValue = JSON.parse(transportBytes.toString('utf8')) } catch { throw new Error('S3 execution transport readback is not valid JSON.') }
-	if (!isRecord(transportValue) || transportValue.schema !== 'trowel.execution-output.v1'
-		|| transportValue.executionId !== execution.id || transportValue.operationId !== operation.id
-		|| transportValue.revisionId !== revision.id || transportValue.sourceId !== operation.expectedSource
-		|| transportValue.baseId !== operation.expectedBase || transportValue.verdict !== 'ready')
-		throw new Error('S3 exact owned execution transport contents do not match its start source/base, execution, operation and Candidate verdict.')
-	const transport: SourceTransportExemption = {
-		path: transportPath, executionId: execution.id,
-		identity: { dev: transportMetadata.identity.dev, ino: transportMetadata.identity.ino },
-	}
+	const ownedTransport = await readProducerTransport({ value: resource.metadata.transport, execution, operation, workspacePath: workspace })
+	const transport = producerTransportExemptions([ownedTransport])[0]!
 	if (candidateReceipt.payload.destinationKey !== resource.metadata.destinationKey)
 		throw new Error('S3 Candidate receipt destination does not match its owning Resource.')
 	return {
 		kind: 's3-producer', candidate, operation, change, revision, attempt, resource, execution, inputs,
-		inputObservations: recordedInputObservations as AppliedInputObservation[], inputObservationKey, workspaceBinding, transport,
+		inputObservations: recordedInputObservations, inputObservationKey, workspaceBinding, transport,
 		startedSourceSha: operation.expectedSource, candidateReceiptId: candidateReceipt.id, terminalReceiptId,
 	}
 }
@@ -841,13 +930,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+function gateTransportExemptions(binding: ProducerAdmission): SourceTransportExemption[] {
+	return binding.chain ? producerTransportExemptions(binding.chain.transports) : binding.transport ? [binding.transport] : []
+}
+
 function producerAdmissionKey(binding: ProducerAdmission): string {
-	return sha256(JSON.stringify({ kind: binding.kind, candidate: binding.candidate, operation: binding.operation,
-		change: binding.change, revision: binding.revision, attempt: binding.attempt, resource: binding.resource,
-		execution: binding.execution, inputs: binding.inputs, inputObservations: binding.inputObservations,
-		inputObservationKey: binding.inputObservationKey, workspaceBinding: binding.workspaceBinding,
-		transport: binding.transport, startedSourceSha: binding.startedSourceSha,
-		candidateReceiptId: binding.candidateReceiptId, terminalReceiptId: binding.terminalReceiptId }))
+	return sha256(JSON.stringify(gateProducerProjection(binding)))
 }
 
 async function reconcileGateResourceClaims(store: WorkflowStore, workspace: string, destinationKey: string): Promise<ResourceRecord[]> {
@@ -888,10 +976,10 @@ async function reconcileGateResourceClaims(store: WorkflowStore, workspace: stri
 }
 
 async function gateResourceStopProof(store: WorkflowStore, resource: ResourceRecord, claim: WriterClaim): Promise<boolean> {
-	return store.withSession(() => gateResourceStopProofInSession(store, resource, claim))
+	return store.withSession(() => gateResourceStopProofInSession(store, resource, claim)).catch(() => false)
 }
 
-async function gateResourceStopProofInSession(store: WorkflowStore, resource: ResourceRecord, claim: WriterClaim): Promise<boolean> {
+async function gateResourceStopProofInSession(store: WorkflowStore, resource: ResourceRecord, claim: WriterClaim, pendingRefusal = false): Promise<boolean> {
 	const operation = await store.read(operationSchema, resource.operationId)
 	if (!operation || operation.changeId !== resource.changeId || claim.resourceId !== resource.id || claim.operationId !== operation.id
 		|| resource.path !== claim.workspacePath || resource.metadata.destinationKey !== claim.destinationKey
@@ -919,6 +1007,8 @@ async function gateResourceStopProofInSession(store: WorkflowStore, resource: Re
 		|| stop.payload.destinationKey !== claim.destinationKey || stop.payload.stdoutClosed !== true || stop.payload.stderrClosed !== true
 		|| stop.payload.outputPersistenceComplete !== true) return false
 	if (stop.kind === 'verification-gate-command-acknowledged') {
+		assertGateCommandHistory({ history, resource, claim, operation, commands: acknowledgedGateCommands(history, resource),
+			...(pendingRefusal ? { pending: 'refusal' as const } : {}) })
 		return claim.originalExitObserved && stop.payload.originalExitObserved === true
 			&& stop.payload.candidateId === resource.metadata.candidateId
 			&& stop.payload.commandIndex === resource.metadata.lastAcknowledgedCommand
@@ -927,6 +1017,7 @@ async function gateResourceStopProofInSession(store: WorkflowStore, resource: Re
 	}
 	if (stop.kind !== 'verification-gate-terminal' || stop.payload.candidateId !== resource.metadata.candidateId) return false
 	const [gate, execution] = await Promise.all([store.read(gateSchema, String(resource.metadata.gateId)), store.read(executionSchema, claim.executionId)])
+	if (gate) assertGateCommandHistory({ history, resource, claim, operation, commands: gate.commands })
 	const commandsClosed = gate !== null && gate.commands.every((command, index) => command.command === gate.policy[index]
 		&& isValidStreamEvidence(command.stdout) && command.stdout.complete === true
 		&& isValidStreamEvidence(command.stderr) && command.stderr.complete === true
@@ -960,7 +1051,7 @@ async function holdGateResourceUnknown(store: WorkflowStore, resource: ResourceR
 		(current) => ({ ...current, state: 'held' as const, metadata: { ...current.metadata, claim: unknown }, updatedAt: new Date().toISOString() }))
 }
 
-async function reserveGateResource(args: { store: WorkflowStore; invocation: InvocationContext; binding: ProducerAdmission; gateId: string; executionId: string; workspace: string; destinationKey: string }): Promise<{ resource: ResourceRecord; claim: WriterClaim }> {
+async function reserveGateResource(args: { store: WorkflowStore; invocation: InvocationContext; binding: ProducerAdmission; gateId: string; executionId: string; workspace: string; destinationKey: string; signal?: AbortSignal }): Promise<{ resource: ResourceRecord; claim: WriterClaim }> {
 	const { store, invocation, binding, gateId, executionId, workspace, destinationKey } = args
 	const resourceId = randomUUID()
 	const claim = newWriterClaim({ invocationId: invocation.invocationId, ownerPid: process.pid, ownerStartedAt: invocation.startedAt, executionId,
@@ -981,12 +1072,105 @@ async function reserveGateResource(args: { store: WorkflowStore; invocation: Inv
 		sourceId: binding.operation.expectedSource, baseId: binding.operation.expectedBase,
 		payload: { resourceId, gateId, executionId, candidateId: binding.candidate.id, attemptId: binding.attempt.id, revisionId: binding.revision.id,
 			invocationId: invocation.invocationId, storeIdentity: invocation.storeIdentity, workspacePath: workspace, destinationKey,
-			producerResourceId: binding.resource?.id ?? null, producerAdmissionKey: producerAdmissionKey(binding) }, createdAt: new Date().toISOString() }
-	await store.admitResource(resource, receipt)
+			producerResourceId: binding.resource?.id ?? null, producerAdmissionKey: producerAdmissionKey(binding),
+			producerAdmissionSnapshot: { schema: 'trowel.gate-producer-snapshot.v1', projection: structuredClone(gateProducerProjection(binding)) } }, createdAt: new Date().toISOString() }
+	await store.withSession(async () => {
+		const admission = await readCurrentBindingInSession(store, binding)
+		if (!admission.admissible || args.signal?.aborted) throw new Error('Gate producer changed before immutable reservation snapshot admission.')
+		await assertOwningExecutionConfig(store, binding.workspaceBinding.projectRoot)
+		await store.admitResource(resource, receipt)
+		await assertOwningExecutionConfig(store, binding.workspaceBinding.projectRoot)
+		if (args.signal?.aborted) throw new Error('Gate request interrupted before reservation commit.')
+	})
 	return { resource, claim }
 }
 
-async function claimGateLaunch(store: WorkflowStore, resource: ResourceRecord, original: WriterClaim, operation: OperationRecord, commandIndex: number): Promise<{ resource: ResourceRecord; claim: WriterClaim }> {
+async function refuseUnlaunchedGateClaim(store: WorkflowStore, resource: ResourceRecord, claim: WriterClaim, operation: OperationRecord, commandIndex: number, admission: Admission, completedCommands: Record<string, unknown>[]): Promise<void> {
+	await store.withSession(async () => {
+	const current = await store.read(resourceSchema, resource.id)
+	if (!current || JSON.stringify(current) !== JSON.stringify(resource)) throw new Error('Unlaunched Gate refusal current Resource/owner/workspace changed; preserve without restoration.')
+	const history = await store.readHistory(receiptSchema)
+	assertGateCommandHistory({ history, resource, claim, operation, commands: completedCommands, pending: 'refusal' })
+	const allLaunches = history.filter((row) => row.kind === 'verification-gate-launch-claimed'
+		&& (row.payload.resourceId === resource.id || row.payload.executionId === claim.executionId))
+	const admittedLaunches = allLaunches.map((row) => ({ row,
+		proof: validateJson(predecessorLaunchPipe, JSON.stringify(row.payload), 'Unlaunched Gate launch history rejected') }))
+	if (admittedLaunches.length !== completedCommands.length + 1) throw new Error('Unlaunched Gate has missing or competing launch history.')
+	for (const { row, proof } of admittedLaunches) {
+		if (row.changeId !== operation.changeId || row.operationId !== operation.id || row.sourceId !== operation.expectedSource || row.baseId !== operation.expectedBase
+			|| proof.resourceId !== resource.id || proof.executionId !== claim.executionId || proof.gateId !== resource.metadata.gateId
+			|| proof.attemptId !== claim.attemptId || proof.invocationId !== claim.invocationId
+			|| proof.workspacePath !== resource.path || proof.destinationKey !== claim.destinationKey)
+			throw new Error('Unlaunched Gate launch history has foreign source/owner identity.')
+	}
+	const launches = admittedLaunches.filter(({ proof }) => proof.commandIndex === commandIndex).map(({ row }) => row)
+	if (launches.length !== 1) throw new Error('Unlaunched Gate refusal lacks its exact unique launch intent.')
+	const launch = launches[0]!, prior = validateStoredRecord(resourceSchema, launch.payload.priorResourceSnapshot)
+	const priorClaim = validateJson(predecessorClaimPipe, JSON.stringify(prior.metadata.claim), 'Unlaunched Gate predecessor claim rejected')
+	const actualOperation = await store.read(operationSchema, operation.id), attempt = await store.read(attemptSchema, claim.attemptId)
+	const acknowledgments = history.filter((row) => row.kind === 'verification-gate-command-acknowledged'
+		&& (row.id === priorClaim.stopReceiptId || (row.payload.resourceId === resource.id || row.payload.executionId === claim.executionId) && row.payload.commandIndex === commandIndex - 1))
+	if (!actualOperation || JSON.stringify(actualOperation) !== JSON.stringify(operation) || !attempt || attempt.changeId !== operation.changeId
+		|| attempt.operationId !== operation.id || attempt.ordinal !== operation.attemptCount || priorClaim.revisionId !== operation.revisionId
+		|| priorClaim.resourceId !== resource.id || priorClaim.operationId !== operation.id || prior.ownerInvocationId !== priorClaim.invocationId
+		|| priorClaim.workspacePath !== prior.path || priorClaim.destinationKey !== prior.metadata.destinationKey
+		|| prior.branch !== operation.sourceRef?.replace(/^refs\/heads\//, '')
+		|| (commandIndex === 0 ? acknowledgments.length !== 0 : acknowledgments.length !== 1 || acknowledgments[0]!.id !== priorClaim.stopReceiptId))
+		throw new Error('Unlaunched Gate predecessor owner/Attempt or cessation claims are foreign, stale or competing.')
+	if (completedCommands.length !== commandIndex) throw new Error('Unlaunched Gate predecessor differs from actual completed command count.')
+	const allAcknowledgments = history.filter((row) => row.kind === 'verification-gate-command-acknowledged'
+		&& (row.payload.resourceId === resource.id || row.payload.executionId === claim.executionId))
+	if (allAcknowledgments.length !== commandIndex) throw new Error('Unlaunched Gate has missing or competing completed-command ACK history.')
+	for (const [index, completed] of completedCommands.entries()) {
+		const matches = allAcknowledgments.filter((row) => row.payload.commandIndex === index)
+		if (matches.length !== 1) throw new Error('Unlaunched Gate completed command has ambiguous ACK authority.')
+		const acknowledgment = matches[0]!, proof = validateJson(predecessorAckPipe, JSON.stringify(acknowledgment.payload), 'Unlaunched Gate predecessor ACK rejected')
+		const priorLaunches = admittedLaunches.filter(({ proof }) => proof.commandIndex === index).map(({ row }) => row)
+		if (acknowledgment.changeId !== operation.changeId || acknowledgment.operationId !== operation.id
+			|| acknowledgment.sourceId !== operation.expectedSource || acknowledgment.baseId !== operation.expectedBase
+			|| proof.resourceId !== resource.id || proof.gateId !== resource.metadata.gateId || proof.executionId !== claim.executionId
+			|| proof.attemptId !== claim.attemptId || proof.invocationId !== claim.invocationId || proof.workspacePath !== resource.path
+			|| proof.destinationKey !== claim.destinationKey || proof.candidateId !== resource.metadata.candidateId
+			|| proof.exitCode !== completed.exitCode || proof.signal !== completed.signal || JSON.stringify(proof.stdout) !== JSON.stringify(completed.stdout)
+			|| JSON.stringify(proof.stderr) !== JSON.stringify(completed.stderr) || priorLaunches.length !== 1
+			|| history.indexOf(priorLaunches[0]!) >= history.indexOf(acknowledgment) || history.indexOf(acknowledgment) >= history.indexOf(launch))
+			throw new Error('Unlaunched Gate predecessor ACK differs from actual child/pipe evidence or publication order.')
+		const priorLaunch = priorLaunches[0]!
+		if (priorLaunch.changeId !== operation.changeId || priorLaunch.operationId !== operation.id || priorLaunch.sourceId !== operation.expectedSource || priorLaunch.baseId !== operation.expectedBase
+			|| priorLaunch.payload.resourceId !== resource.id || priorLaunch.payload.executionId !== claim.executionId || priorLaunch.payload.gateId !== resource.metadata.gateId
+			|| priorLaunch.payload.invocationId !== claim.invocationId || priorLaunch.payload.attemptId !== claim.attemptId
+			|| priorLaunch.payload.workspacePath !== resource.path || priorLaunch.payload.destinationKey !== claim.destinationKey)
+			throw new Error('Unlaunched Gate predecessor launch has foreign source/owner identity.')
+	}
+	const expectedClaim = priorClaim ? { ...priorClaim, phase: 'running', originalExitObserved: false, stdoutClosed: false, stderrClosed: false, stopReceiptId: null } : null
+	if (expectedClaim) delete expectedClaim.checkpointId
+	if (launch.changeId !== operation.changeId || launch.operationId !== operation.id || launch.sourceId !== operation.expectedSource || launch.baseId !== operation.expectedBase
+		|| launch.payload.resourceId !== resource.id || launch.payload.executionId !== claim.executionId
+		|| launch.payload.gateId !== resource.metadata.gateId || launch.payload.attemptId !== claim.attemptId || launch.payload.invocationId !== claim.invocationId
+		|| launch.payload.workspacePath !== claim.workspacePath || launch.payload.destinationKey !== claim.destinationKey
+		|| prior.id !== resource.id || prior.changeId !== resource.changeId || prior.operationId !== operation.id || prior.path !== resource.path
+		|| prior.metadata.gateId !== resource.metadata.gateId || !priorClaim || priorClaim.invocationId !== claim.invocationId || priorClaim.executionId !== claim.executionId
+		|| JSON.stringify(expectedClaim) !== JSON.stringify(claim)
+		|| JSON.stringify({ ...prior, state: 'active', metadata: { ...prior.metadata, claim }, updatedAt: resource.updatedAt }) !== JSON.stringify(resource)
+		|| (commandIndex === 0 ? prior.state !== 'reserved' || priorClaim.phase !== 'reserved'
+			: prior.state !== 'held' || prior.metadata.lastAcknowledgedCommand !== commandIndex - 1 || !await gateResourceStopProofInSession(store, prior, priorClaim, true)))
+		throw new Error('Unlaunched Gate refusal cannot restore foreign or unacknowledged predecessor.')
+	await store.appendReceiptAndTransition(resourceSchema, current.id, current, {
+		id: randomUUID(), changeId: operation.changeId, operationId: operation.id, kind: 'verification-gate-launch-refused', sourceId: operation.expectedSource, baseId: operation.expectedBase,
+		payload: { resourceId: resource.id, executionId: claim.executionId, invocationId: claim.invocationId, commandIndex,
+			launchReceiptId: launch.id, priorStopReceiptId: priorClaim.stopReceiptId, noChildLaunched: true, admission }, createdAt: new Date().toISOString(),
+	}, () => ({ ...prior, updatedAt: new Date().toISOString() }))
+	})
+}
+
+class GateLaunchAdmissionChanged extends Error {}
+async function claimGateLaunch(store: WorkflowStore, resource: ResourceRecord, original: WriterClaim, operation: OperationRecord, commandIndex: number, policy: readonly string[]): Promise<{ resource: ResourceRecord; claim: WriterClaim }> {
+	return store.withSession(async () => {
+	const assertPolicy = async () => {
+		const admission = await checkCurrentGatePolicy(store, store.identity.projectRoot, pathForProject(store.identity.projectRoot), policy)
+		if (!admission.admissible) throw new GateLaunchAdmissionChanged(admission.reason ?? 'Gate launch owner/store/policy changed.')
+	}
+	await assertPolicy()
 	const current = await store.read(resourceSchema, resource.id)
 	if (!current || current.state !== 'reserved' && current.state !== 'held') throw new Error('Gate Resource is not launchable.')
 	const prior = readWriterClaim(current)
@@ -997,17 +1181,26 @@ async function claimGateLaunch(store: WorkflowStore, resource: ResourceRecord, o
 	const receipt: ReceiptRecord = { id: randomUUID(), changeId: current.changeId, operationId: operation.id, kind: 'verification-gate-launch-claimed',
 		sourceId: operation.expectedSource, baseId: operation.expectedBase,
 		payload: { resourceId: current.id, gateId: current.metadata.gateId, executionId: claim.executionId, attemptId: claim.attemptId,
-			invocationId: claim.invocationId, commandIndex, workspacePath: claim.workspacePath, destinationKey: claim.destinationKey }, createdAt: new Date().toISOString() }
-	return { resource: await store.appendReceiptAndTransition(resourceSchema, current.id, { state: current.state, ownerInvocationId: current.ownerInvocationId, metadata: current.metadata }, receipt, () => active), claim }
+			invocationId: claim.invocationId, commandIndex, workspacePath: claim.workspacePath, destinationKey: claim.destinationKey,
+			priorResourceSnapshot: structuredClone(current) }, createdAt: new Date().toISOString() }
+	const admitted = await store.appendReceiptAndTransition(resourceSchema, current.id, { state: current.state, ownerInvocationId: current.ownerInvocationId, metadata: current.metadata }, receipt, () => active)
+	await assertPolicy()
+	return { resource: admitted, claim }
+	})
 }
 
-async function acknowledgeGateCommand(store: WorkflowStore, resource: ResourceRecord, claim: WriterClaim, operation: OperationRecord, commandIndex: number, shell: ShellResult): Promise<boolean> {
+async function acknowledgeGateCommand(store: WorkflowStore, resource: ResourceRecord, claim: WriterClaim, operation: OperationRecord, commandIndex: number, shell: ShellResult, completedCommands: Record<string, unknown>[]): Promise<boolean> {
+	return store.withSession(async () => {
 	const current = await store.read(resourceSchema, resource.id)
 	const latest = current ? readWriterClaim(current) : null
 	if (!current || current.state !== 'active' || !latest || latest.invocationId !== claim.invocationId || latest.executionId !== claim.executionId)
 		throw new Error('Gate Resource/WriterClaim changed before original shell close/drain acknowledgment.')
 	const complete = shell.output.appendFailures.length === 0 && shell.output.stdout.complete && shell.output.stderr.complete
 	if (!complete) { await holdGateResourceUnknown(store, current, 'Gate child closed but output persistence is incomplete.'); return false }
+	if (JSON.stringify(current) !== JSON.stringify(resource) || completedCommands.length !== commandIndex)
+		throw new Error('Gate current Resource or actual command prefix changed before acknowledgment.')
+	assertGateCommandHistory({ history: await store.readHistory(receiptSchema), resource: current, claim, operation,
+		commands: [...completedCommands, { exitCode: shell.exitCode, signal: shell.signal, stdout: shell.output.stdout, stderr: shell.output.stderr }], pending: 'ack' })
 	const receiptId = randomUUID()
 	const receipt: ReceiptRecord = { id: receiptId, changeId: current.changeId, operationId: operation.id, kind: 'verification-gate-command-acknowledged',
 		sourceId: operation.expectedSource, baseId: operation.expectedBase,
@@ -1016,9 +1209,10 @@ async function acknowledgeGateCommand(store: WorkflowStore, resource: ResourceRe
 			commandIndex, exitCode: shell.exitCode, signal: shell.signal, stdoutClosed: true, stderrClosed: true,
 			outputPersistenceComplete: true, originalExitObserved: true, stdout: shell.output.stdout, stderr: shell.output.stderr, candidateId: current.metadata.candidateId }, createdAt: new Date().toISOString() }
 	const stopped: WriterClaim = { ...latest, phase: 'stopped', originalExitObserved: true, stdoutClosed: true, stderrClosed: true, stopReceiptId: receiptId }
-	await store.appendReceiptAndTransition(resourceSchema, current.id, { state: 'active', ownerInvocationId: current.ownerInvocationId, metadata: current.metadata }, receipt,
+	await store.appendReceiptAndTransition(resourceSchema, current.id, current, receipt,
 		(row) => ({ ...row, state: 'held' as const, metadata: { ...row.metadata, claim: stopped, lastAcknowledgedCommand: commandIndex }, updatedAt: new Date().toISOString() }))
 	return true
+	})
 }
 
 async function releaseGateResource(store: WorkflowStore, resource: ResourceRecord, operation: OperationRecord, gate: GateRecord, execution: ExecutionRecord, failures: OutputAppendFailure[]): Promise<void> {
@@ -1027,6 +1221,7 @@ async function releaseGateResource(store: WorkflowStore, resource: ResourceRecor
 	const claim = readWriterClaim(current)
 	if (!claim || failures.length > 0) return
 	const noChildLaunched = current.state === 'reserved' && claim.phase === 'reserved' && gate.commands.length === 0
+	assertGateCommandHistory({ history: await store.readHistory(receiptSchema), resource: current, claim, operation, commands: gate.commands })
 	if (!noChildLaunched && (current.state !== 'held' || !await gateResourceStopProof(store, current, claim))) return
 	const id = randomUUID()
 	const receipt: ReceiptRecord = {
@@ -1052,6 +1247,7 @@ async function releaseGateResource(store: WorkflowStore, resource: ResourceRecor
 }
 
 type GateReuseArgs = {
+	currentAcceptance?: boolean
 	store: WorkflowStore
 	requestedGateId: string
 	request: GateRunRequest
@@ -1073,7 +1269,7 @@ const reuseFenceTestSeam: { holdAfterFinalObservations: (() => Promise<void>) | 
 /** Reuse only a host-selected, fully complete terminal Gate under an exact live binding. */
 async function tryReuseGate(args: GateReuseArgs): Promise<{ gate: GateRecord; executionId: string } | null> {
 	const { request, store, binding } = args
-	if (request.signal?.aborted || ['slice-merge', 'change-merge', 'post-merge'].includes(request.step)) return null
+	if (request.signal?.aborted || !args.currentAcceptance && ['slice-merge', 'change-merge', 'post-merge'].includes(request.step)) return null
 	const [gates, executions] = await Promise.all([store.readHistory(gateSchema), store.readHistory(executionSchema)])
 	const matches = gates.filter((gate) => gate.id === args.requestedGateId)
 	if (matches.length !== 1) return null
@@ -1131,9 +1327,10 @@ async function tryReuseGate(args: GateReuseArgs): Promise<{ gate: GateRecord; ex
 	// Rebuild source, input, owner config, and durable admission immediately before accepting history.
 	const currentConfig = await loadConfig(args.projectRoot)
 	if (path.resolve(currentConfig.projectRoot) !== args.projectRoot || currentConfig.loaded[0]?.path !== args.configPath
+		|| resolveStoragePath(currentConfig.config, args.projectRoot) !== store.identity.filePath
 		|| JSON.stringify(currentConfig.config.work.gate) !== JSON.stringify(args.policy)) return null
 	const [currentSource, currentInputs, currentAdmission] = await Promise.all([
-		observeGitSourceState(args.workspace, binding.transport ? [binding.transport] : []),
+		observeGitSourceState(args.workspace, gateTransportExemptions(binding)),
 		observeAppliedInputContents(binding.inputs),
 		checkCurrentBinding(store, binding),
 	])
@@ -1166,7 +1363,7 @@ async function tryReuseGate(args: GateReuseArgs): Promise<{ gate: GateRecord; ex
 		}
 		if (offset !== relevant.length) return null
 	}
-	const finalSourcePromise = observeGitSourceState(args.workspace, binding.transport ? [binding.transport] : [])
+	const finalSourcePromise = observeGitSourceState(args.workspace, gateTransportExemptions(binding))
 	const finalConfigPromise = loadConfig(args.projectRoot)
 	const finalInputsPromise = observeAppliedInputContents(binding.inputs)
 	const [finalConfig, finalSource, finalInputs] = await Promise.all([
@@ -1176,6 +1373,7 @@ async function tryReuseGate(args: GateReuseArgs): Promise<{ gate: GateRecord; ex
 	])
 	await reuseFenceTestSeam.holdAfterFinalObservations?.()
 	if (path.resolve(finalConfig.projectRoot) !== args.projectRoot || finalConfig.loaded[0]?.path !== args.configPath
+		|| resolveStoragePath(finalConfig.config, args.projectRoot) !== store.identity.filePath
 		|| JSON.stringify(finalConfig.config.work.gate) !== JSON.stringify(args.policy)
 		|| sourceStateKey(finalSource) !== args.sourceKey || finalSource.head !== binding.candidate.sourceSha
 		|| finalSource.dirtyPaths.length !== 0 || finalSource.untracked.length !== 0
@@ -1189,6 +1387,17 @@ async function tryReuseGate(args: GateReuseArgs): Promise<{ gate: GateRecord; ex
 		if (!reuseAdmission.admissible || request.signal?.aborted) return null
 		return { gate, executionId: execution.id }
 	}).catch(() => null)
+}
+
+/** Reconstruct classification from persisted host records, never caller flags. */
+export async function readGateFailureEvidence(args: { store: WorkflowStore; gateId: string; executionId: string }): Promise<GateFailureEvidence> {
+	return args.store.withSession(async () => {
+		const [gate, execution] = await Promise.all([args.store.read(gateSchema, args.gateId), args.store.read(executionSchema, args.executionId)])
+		if (!gate || !execution || execution.metadata.gateId !== gate.id || execution.changeId !== gate.changeId
+			|| execution.outcome !== gate.status || execution.metadata.outcomeSnapshot !== gate.status)
+			throw new Error('Gate failure evidence lacks its exact persisted Gate/Execution outcome.')
+		return makeGateFailureEvidence({ store: args.store, gate, execution, appendFailures: [] })
+	})
 }
 
 async function makeGateFailureEvidence(args: {
@@ -1285,7 +1494,18 @@ async function makeGateFailureEvidence(args: {
 			&& Array.isArray(raw.outputAppendFailures) && raw.outputAppendFailures.every(isValidAppendFailureEvidence)
 			&& (raw.admission === null || parseAdmission(raw.admission) !== null)
 	})
-	const category: GateFailureEvidence['category'] = !coherentOutcome || persistedAdmission === null || !coherentCommandAdmissions || !coherentCommandEvidence ? 'unknown'
+	let historyAdmissible = true
+	if (coherentOutcome && !incomplete) {
+		try {
+			const resources = (await args.store.list(resourceSchema)).filter((row) => row.kind === 'verification-gate'
+				&& (row.metadata.gateId === args.gate.id || row.metadata.executionId === args.execution.id))
+			if (resources.length !== 1) throw new Error('Gate failure Resource history is ambiguous.')
+			const resource = resources[0]!, claim = readWriterClaim(resource), operation = await args.store.read(operationSchema, resource.operationId)
+			if (!claim || !operation) throw new Error('Gate failure owner history is unavailable.')
+			assertGateCommandHistory({ history: await args.store.readHistory(receiptSchema), resource, claim, operation, commands: gateForEvidence.commands })
+		} catch { historyAdmissible = false }
+	}
+	const category: GateFailureEvidence['category'] = !historyAdmissible || !coherentOutcome || persistedAdmission === null || !coherentCommandAdmissions || !coherentCommandEvidence ? 'unknown'
 		: args.gate.status === 'interrupted' ? 'interrupted'
 		: sourceViolation ? 'source-violation'
 			: incomplete || commandRecords.some((command) => !command.stdoutComplete || !command.stderrComplete) ? 'output-incomplete'
@@ -1343,18 +1563,14 @@ async function readCurrentBindingInSession(store: WorkflowStore, binding: Produc
 			|| JSON.stringify(resource) !== JSON.stringify(binding.resource)
 			|| JSON.stringify(execution) !== JSON.stringify(binding.execution))
 			throw new Error('Current Candidate/Operation/Change/Revision/Attempt/Resource/Execution durable binding changed.')
+		if (binding.chain) {
+			const currentChain = await readProducerTransportChain({ store, candidate, operation, workspaceBinding: binding.workspaceBinding, currentInputs: 'exact' })
+			if (currentChain.key !== binding.chain.key) throw new Error('Current canonical producer transport/input chain changed.')
+		}
 		const currentInputs = await observeAppliedInputContents(binding.inputs)
 		if (currentInputs.some((item) => item.status !== 'present') || sha256(JSON.stringify(currentInputs)) !== binding.inputObservationKey)
 			throw new Error('Current copied input contents differ from the admitted S3 observation.')
-		if (binding.transport) {
-			const transportPath = binding.transport.path
-			const transportReal = await realpath(transportPath)
-			const transportInfo = await lstat(transportPath)
-			if (transportReal !== transportPath || !transportInfo.isFile() || transportInfo.isSymbolicLink()
-				|| transportInfo.dev !== binding.transport.identity.dev || transportInfo.ino !== binding.transport.identity.ino
-				|| createHash('sha256').update(await readFile(transportPath)).digest('hex') !== (resource.metadata.transport as { finalSha256?: unknown }).finalSha256)
-				throw new Error('Current owned execution transport identity or bytes changed.')
-		}
+		if (binding.transport && !binding.chain) await readProducerTransport({ value: resource.metadata.transport, execution, operation, workspacePath: binding.workspaceBinding.workspacePath })
 		return { admissible: true, reason: null }
 	} catch (error) {
 		const reason = errorText(error)
@@ -2453,11 +2669,9 @@ if (import.meta.vitest) {
 				await observationHeld
 				await stopPromise
 				releaseFinalSource()
-				const result = await reuse
-				expect(result.reused).toBe(false)
-				expect(result.gate.commands).toEqual([])
-				expect(result.gate.id).not.toBe(first.gate.id)
-				expect(result.gate.status).toBe('failed')
+				await expect(reuse).rejects.toThrow('Gate producer changed before immutable reservation snapshot admission.')
+				expect(await fixture.store.list(gateSchema)).toEqual([first.gate])
+				expect((await fixture.store.list(resourceSchema)).filter((row) => row.kind === 'verification-gate')).toHaveLength(1)
 				expect(await readFile(marker, 'utf8')).toBe('')
 			} finally {
 				reuseFenceTestSeam.holdAfterFinalObservations = previousSeam
@@ -2524,13 +2738,14 @@ if (import.meta.vitest) {
 			expect(await fixture.store.read(gateSchema, first.gate.id)).toEqual(originalGate)
 		})
 
-		test('controller loss leaves the surviving gate held and refuses a replacement', async () => {
+		test.each(['survival', 'replacement-refusal'] as const)('controller loss preserves the real surviving gate (%s)', async (contract) => {
 			const { spawn: spawnController } = await import('node:child_process')
-			const { fileURLToPath, pathToFileURL } = await import('node:url')
+			const { pathToFileURL } = await import('node:url')
 			const ready = path.join(process.env.TMPDIR ?? tmpdir(), `trowel-gate-orphan-ready-${randomUUID()}`)
 			const release = path.join(process.env.TMPDIR ?? tmpdir(), `trowel-gate-orphan-release-${randomUUID()}`)
 			const finished = path.join(process.env.TMPDIR ?? tmpdir(), `trowel-gate-orphan-finished-${randomUUID()}`)
-			const fixture = await createFixture([`printf '%s' "$$" > '${ready}'; while [ ! -e '${release}' ]; do sleep 0.01; done; printf done > '${finished}'`])
+			const survivingChild = `const fs=require('node:fs');fs.writeFileSync(${JSON.stringify(ready)},String(process.pid));const timer=setInterval(()=>{if(fs.existsSync(${JSON.stringify(release)})){clearInterval(timer);fs.writeFileSync(${JSON.stringify(finished)},'done')}},10)`
+			const fixture = await createFixture([`node -e ${JSON.stringify(survivingChild).replace(/\$/g, '\\$')}`])
 			const source = `
 				const { WorkflowStore } = await import(${JSON.stringify(pathToFileURL(path.resolve('src/storages/workflow-store.ts')).href)})
 				const { runCandidateGates } = await import(${JSON.stringify(pathToFileURL(path.resolve('src/work/gates.ts')).href)})
@@ -2538,7 +2753,7 @@ if (import.meta.vitest) {
 				const store = await WorkflowStore.open({filePath:request.storePath,projectRoot:request.projectRoot,projectId:'s3-gate-fixture'})
 				try { await runCandidateGates({...request,store}) } finally { await store.close() }
 			`
-			const controller = spawnController(process.execPath, ['--import', fileURLToPath(import.meta.resolve('tsx/esm')), '--input-type=module', '-e', source,
+			const controller = spawnController(process.execPath, ['--input-type=module', '-e', source,
 				JSON.stringify({ candidateId: fixture.candidate.id, attemptId: fixture.attempt.id, step: 'implement', projectRoot: fixture.ownerRoot, workspace: fixture.workspace, storePath: fixture.storePath })], { stdio: ['ignore', 'ignore', 'pipe'] })
 			let errors = ''
 			controller.stderr?.on('data', (bytes) => { errors += String(bytes) })
@@ -2551,8 +2766,15 @@ if (import.meta.vitest) {
 				controller.kill('SIGKILL')
 				await closed
 				expect(() => process.kill(shellPid, 0)).not.toThrow()
-				await expect(runFixtureGates({ candidateId: fixture.candidate.id, attemptId: fixture.attempt.id, step: 'implement', projectRoot: fixture.ownerRoot, workspace: fixture.workspace, store: fixture.store, retry: true })).rejects.toThrow(/stop acknowledgment/)
-				expect(await fixture.store.read(resourceSchema, resource!.id)).toMatchObject({ state: 'held', metadata: { claim: { phase: 'unknown', originalExitObserved: false } } })
+				if (contract === 'survival') {
+					// Controller death is not child cessation or a stopped-writer ACK.
+					expect(await fixture.store.read(resourceSchema, resource!.id)).toEqual(resource)
+					expect((await fixture.store.readHistory(receiptSchema)).filter((row) => row.kind === 'verification-gate-command-acknowledged' || row.kind === 'verification-gate-terminal')).toEqual([])
+				} else {
+					// Keep real loss -> admission -> held evidence in one callback.
+					await expect(runFixtureGates({ candidateId: fixture.candidate.id, attemptId: fixture.attempt.id, step: 'implement', projectRoot: fixture.ownerRoot, workspace: fixture.workspace, store: fixture.store, retry: true })).rejects.toThrow(/stop acknowledgment/)
+					expect(await fixture.store.read(resourceSchema, resource!.id)).toMatchObject({ state: 'held', metadata: { claim: { phase: 'unknown', originalExitObserved: false } } })
+				}
 				expect(await fixture.store.list(gateSchema)).toEqual([])
 				expect((await fixture.store.readHistory(receiptSchema)).filter((row) => row.kind === 'human-stopped-writer-confirmed')).toEqual([])
 			} finally {
@@ -2570,7 +2792,7 @@ if (import.meta.vitest) {
 			const invocation = { invocationId: randomUUID(), storeIdentity: fixture.storePath, startedAt: timestamp() }
 			const destinationKey = String(binding.resource?.metadata.destinationKey)
 			const reserved = await reserveGateResource({ store: fixture.store, invocation, binding, gateId: randomUUID(), executionId: randomUUID(), workspace: fixture.workspace, destinationKey })
-			await claimGateLaunch(fixture.store, reserved.resource, reserved.claim, fixture.operation, 0)
+			await claimGateLaunch(fixture.store, reserved.resource, reserved.claim, fixture.operation, 0, [':'])
 			const producerBefore = await fixture.store.read(resourceSchema, binding.resource!.id)
 			await expect(runFixtureGates({ candidateId: fixture.candidate.id, attemptId: fixture.attempt.id, step: 'implement', projectRoot: fixture.ownerRoot, workspace: fixture.workspace, store: fixture.store, retry })).rejects.toThrow(/stop acknowledgment/)
 			const held = await fixture.store.read(resourceSchema, reserved.resource.id)
@@ -2751,15 +2973,17 @@ if (import.meta.vitest) {
 			const release = path.join(process.env.TMPDIR ?? tmpdir(), `trowel-gate-s3-input-release-${randomUUID()}`)
 			const marker = path.join(process.env.TMPDIR ?? tmpdir(), `trowel-gate-s3-input-later-${randomUUID()}`)
 			const fixture = await createS3ProducerFixture()
+			let run: Promise<GateRunResult> | undefined
 			try {
 				const candidate = (await fixture.store.list(candidateSchema))[0]!
+				const waitForDrift = `const fs=require('node:fs');fs.writeFileSync(${JSON.stringify(ready)},'ready');const timer=setInterval(()=>{if(fs.existsSync(${JSON.stringify(release)})){clearInterval(timer);process.stdout.write('done')}},10)`
 				await writeFile(pathForProject(fixture.root), JSON.stringify({
 					storage: { type: 'json', path: '.trowel/workflow.json' }, harness: { type: 'claude' }, work: { gate: [
-						`printf ready > '${ready}'; while [ ! -e '${release}' ]; do sleep 0.01; done; printf done`,
+						`node -e ${JSON.stringify(waitForDrift).replace(/\$/g, '\\$')}`,
 						`touch '${marker}'`,
 					] },
 				}), 'utf8')
-				const run = runFixtureGates({ candidateId: candidate.id, attemptId: fixture.attempt.id, step: 'implement', projectRoot: fixture.root, workspace: fixture.workspacePath, store: fixture.store })
+				run = runFixtureGates({ candidateId: candidate.id, attemptId: fixture.attempt.id, step: 'implement', projectRoot: fixture.root, workspace: fixture.workspacePath, store: fixture.store })
 				let commandReady = false
 				for (let tries = 0; tries < 500 && !commandReady; tries += 1) {
 					commandReady = await readFile(ready, 'utf8').then((value) => value === 'ready').catch(() => false)
@@ -2781,6 +3005,9 @@ if (import.meta.vitest) {
 					expect(persisted.execution?.metadata.finalAdmission).toMatchObject({ admissible: false })
 				} finally { await reopened.close() }
 			} finally {
+				// Release the exact child and join its Gate before closing the store.
+				await writeFile(release, 'continue')
+				await run?.catch(() => undefined)
 				await fixture.store.close().catch(() => undefined)
 				await fixture.cleanupRepo()
 				await Promise.all([ready, release, marker].map((file) => rm(file, { force: true })))
@@ -2816,7 +3043,7 @@ if (import.meta.vitest) {
 						expect([newStat.dev, newStat.ino]).not.toEqual([oldStat.dev, oldStat.ino])
 					}
 				await writeFile(pathForProject(produced.root), JSON.stringify({ storage: { type: 'json', path: '.trowel/workflow.json' }, harness: { type: 'claude' }, work: { gate: [`touch '${marker}'`] } }), 'utf8')
-					await expect(runFixtureGates({ candidateId: candidate.id, attemptId: produced.attempt.id, step: 'implement', projectRoot: produced.root, workspace: produced.workspacePath, store: produced.store })).rejects.toThrow(/transport|execution output/i)
+					await expect(runFixtureGates({ candidateId: candidate.id, attemptId: produced.attempt.id, step: 'implement', projectRoot: produced.root, workspace: produced.workspacePath, store: produced.store })).rejects.toThrow(mutation === 'inode' ? /physical path\/dev\/ino changed/ : /transport/i)
 					expect(await readFile(marker, 'utf8').catch(() => null)).toBeNull()
 					expect(await produced.store.list(gateSchema)).toEqual([])
 
@@ -3043,9 +3270,11 @@ if (import.meta.vitest) {
 				return withSession(fn)
 			}
 			try {
-				const result = await runFixtureGates({ candidateId: fixture.candidate.id, attemptId: fixture.attempt.id, step: 'implement', projectRoot: fixture.ownerRoot, workspace: fixture.workspace, store: fixture.store })
+				await expect(runFixtureGates({ candidateId: fixture.candidate.id, attemptId: fixture.attempt.id, step: 'implement', projectRoot: fixture.ownerRoot, workspace: fixture.workspace, store: fixture.store }))
+					.rejects.toThrow('Gate producer changed before immutable reservation snapshot admission.')
 				expect(changed).toBe(true)
-				expect(result.gate).toMatchObject({ status: 'failed', commands: [] })
+				expect(await fixture.store.list(gateSchema)).toEqual([])
+				expect((await fixture.store.list(resourceSchema)).filter((row) => row.kind === 'verification-gate')).toEqual([])
 				expect((await fixture.store.read(operationSchema, fixture.operation.id))?.expectedVersion).toBe('2')
 				expect(await readFile(marker, 'utf8').catch(() => null)).toBeNull()
 			} finally { await rm(marker, { force: true }) }
@@ -3215,17 +3444,16 @@ if (import.meta.vitest) {
 
 		test('final admission rejects a version that changed after command admission', async () => {
 			const fixture = await createFixture(["printf 'command output retained'"])
-			const withSession = fixture.store.withSession.bind(fixture.store)
-			let sessionCalls = 0
 			let changed = false
-			fixture.store.withSession = async (fn) => {
-				if (++sessionCalls === 5 && !changed) {
-					changed = true
-					await setExpectedVersionThroughRepo(fixture, '2')
-				}
-				return withSession(fn)
+			// Inject at the actual terminal boundary after command admission,
+			// independent of how many transactional launch checks precede it.
+			terminalFenceTestSeam.beforeAdmission = async () => {
+				changed = true
+				await setExpectedVersionThroughRepo(fixture, '2')
 			}
-			const result = await runFixtureGates({ candidateId: fixture.candidate.id, attemptId: fixture.attempt.id, step: 'implement', projectRoot: fixture.ownerRoot, workspace: fixture.workspace, store: fixture.store })
+			let result: GateRunResult
+			try { result = await runFixtureGates({ candidateId: fixture.candidate.id, attemptId: fixture.attempt.id, step: 'implement', projectRoot: fixture.ownerRoot, workspace: fixture.workspace, store: fixture.store }) }
+			finally { terminalFenceTestSeam.beforeAdmission = null }
 			expect(changed).toBe(true)
 			expect(result.gate.commands).toHaveLength(1)
 			expect(result.gate.commands[0], JSON.stringify(result.gate.commands[0])).toMatchObject({ status: 'passed', stdout: { complete: true } })
@@ -3280,15 +3508,16 @@ if (import.meta.vitest) {
 				return withSession(fn)
 			}
 			try {
-				const result = await runFixtureGates({ candidateId: fixture.candidate.id, attemptId: fixture.attempt.id, step: 'implement', projectRoot: fixture.ownerRoot, workspace: fixture.workspace, store: fixture.store })
+				await expect(runFixtureGates({ candidateId: fixture.candidate.id, attemptId: fixture.attempt.id, step: 'implement', projectRoot: fixture.ownerRoot, workspace: fixture.workspace, store: fixture.store }))
+					.rejects.toThrow('Gate producer changed before immutable reservation snapshot admission.')
 				expect(stopped).toBe(true)
-				expect(result.gate).toMatchObject({ status: 'failed', commands: [] })
+				expect(await fixture.store.list(gateSchema)).toEqual([])
 				expect((await fixture.store.read(operationSchema, fixture.operation.id))?.desiredControl).toBe('stopping')
 				const controlHistory = (await fixture.store.readHistory(receiptSchema)).filter((receipt) => receipt.operationId === fixture.operation.id)
 				expect(controlHistory.filter((receipt) => receipt.kind === 'gate-control-stopped')).toHaveLength(1)
 				expect(controlHistory.filter((receipt) => receipt.kind === 'verification-gate-launch-claimed')).toEqual([])
-				expect(controlHistory.filter((receipt) => receipt.kind === 'verification-gate-resource-reserved')).toHaveLength(1)
-				expect(controlHistory.filter((receipt) => receipt.kind === 'verification-gate-terminal')).toHaveLength(1)
+				expect(controlHistory.filter((receipt) => receipt.kind === 'verification-gate-resource-reserved')).toEqual([])
+				expect(controlHistory.filter((receipt) => receipt.kind === 'verification-gate-terminal')).toEqual([])
 				expect(await readFile(marker, 'utf8').catch(() => null)).toBeNull()
 			} finally { await rm(marker, { force: true }) }
 		})
@@ -3385,7 +3614,7 @@ if (import.meta.vitest) {
 					catch (error) { process.stdout.write((error instanceof Error ? error.message : String(error)) + '\\n') }
 					finally { await store.close() }
 				`
-				contender = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', childSource, JSON.stringify({
+				contender = spawn(process.execPath, ['--input-type=module', '-e', childSource, JSON.stringify({
 					store: { filePath: fixture.storePath, projectRoot: fixture.ownerRoot, projectId: 's3-gate-fixture' },
 					run: { candidateId: fixture.candidate.id, attemptId: fixture.attempt.id, step: 'repair', projectRoot: fixture.ownerRoot, workspace: fixture.workspace },
 				})], { cwd: process.cwd(), env: { ...process.env, TMPDIR: fixture.ownerRoot }, stdio: ['ignore', 'pipe', 'pipe'] })

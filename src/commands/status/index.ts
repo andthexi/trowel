@@ -2,8 +2,8 @@ import path from 'node:path'
 
 import { renderStatus } from './render.ts'
 import { loadConfig } from '../../config'
-import { getStorage } from '../../storages/registry.ts'
-import type { Change, Slice, Storage, StorageDeps } from '../../storages/types.ts'
+import type { Change, Slice, Storage } from '../../storages/types.ts'
+import { workflowStorage } from '../../storages/workflow-storage.ts'
 import { collectChangeStateFacts, computeChangeState } from '../../utils/change-state.ts'
 import { createGh, type GhOps } from '../../utils/gh-ops.ts'
 import { branchStableGitFacts, branchStableGitOps, createRepoGit, type GitOps, type ReadOnlyGitFacts } from '../../utils/git-ops.ts'
@@ -55,18 +55,12 @@ async function buildStatusStorage(): Promise<{ storage: Storage; projectRoot: st
 	}
 	const gh = createGh()
 	const git = branchStableGitOps(createRepoGit(projectRoot))
-	const storageDeps: StorageDeps = {
-		gh,
-		git,
-		changesDir: path.resolve(projectRoot, config.docs.changesDir),
-		labels: config.labels,
-	}
 	return {
-		storage: getStorage(config.storage, storageDeps),
+		storage: workflowStorage(config.storage, projectRoot, git),
 		projectRoot,
 		gh,
 		git: branchStableGitFacts(git),
-		pr: config.ship.pr,
+		pr: config.ship.pr.slice,
 		needsRevisionLabel: config.labels.needsRevision,
 	}
 }

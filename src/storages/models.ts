@@ -16,14 +16,16 @@ const nonnegativeCountPipe = v.string().pipe(v.custom((value) => /^(0|[1-9][0-9]
 const uuidPipe = v.string().pipe(v.custom((value) => /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value), 'must be a canonical UUID'))
 const nullableUuidPipe = v.nullable(uuidPipe)
 const timestampPipe = v.string().pipe(v.custom((value) => /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(value), 'must be an ISO UTC timestamp'))
-const jsonValuePipe: Pipe<unknown, unknown> = v.lazy(() => v.or([
+const jsonValuePipe: Pipe<unknown, unknown> = v.lazy(() => jsonValueBranches)
+// Keep lazy node validation while reusing its compiled branch graph.
+const jsonValueBranches = v.or([
 	v.string(),
 	v.number(),
 	v.boolean(),
 	v.null(),
 	v.array(jsonValuePipe),
 	v.record(v.string(), jsonValuePipe),
-]))
+])
 const jsonObjectPipe = v.record(v.string(), jsonValuePipe)
 const stringArrayPipe = v.array(v.string())
 const nullableStringPipe = v.nullable(v.string())

@@ -1,0 +1,566 @@
+import { randomUUID } from 'node:crypto'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+
+import { afterEach, describe, expect, test } from 'vitest'
+
+import { approveOperationCheckpoint, createOperationCheckpoint, rejectOperationCheckpoint, selectActionableOperation, selectCurrentOperationHolds, selectStoredActionableOperation } from './operations.ts'
+import { candidateSchema, decisionSchema, executionSchema, gateSchema, operationSchema, proposalSchema, receiptSchema, resourceSchema, revisionSchema, validateStoredRecord, type CandidateRecord, type ChangeRecord, type GateRecord, type OperationRecord, type ReceiptRecord } from '../storages/models.ts'
+import { WorkflowStore } from '../storages/workflow-store.ts'
+
+const timestamp = '2026-01-01T00:00:00.000Z'
+const revisionId = '10000000-0000-4000-8000-000000000001'
+const operationId = '10000000-0000-4000-8000-000000000002'
+const candidateId = '10000000-0000-4000-8000-000000000003'
+const resourceId = '10000000-0000-4000-8000-000000000004'
+const executionId = '10000000-0000-4000-8000-000000000005'
+const gateId = '10000000-0000-4000-8000-000000000006'
+const gateExecutionId = '10000000-0000-4000-8000-000000000012'
+const sourceId = 'start-source-sha'
+const baseId = 'base-sha'
+const candidateSha = 'candidate-source-sha'
+const roots: string[] = []
+const stores: WorkflowStore[] = []
+
+afterEach(async () => {
+	await Promise.all(stores.splice(0).map((store) => store.close().catch(() => undefined)))
+	await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })))
+})
+
+type Fixture = { root: string; filePath: string; store: WorkflowStore; operation: OperationRecord; candidate: CandidateRecord }
+
+async function fixture(options: { gate?: boolean; proposal?: boolean } = { gate: true, proposal: true }): Promise<Fixture> {
+	const root = await mkdtemp(path.join(process.env.TMPDIR ?? os.tmpdir(), 'trowel-operation-controls-'))
+	roots.push(root)
+	const filePath = path.join(root, 'workflow.json')
+	const store = await WorkflowStore.open({ filePath, projectRoot: root, projectId: 'operation-control-test', initialize: true })
+	stores.push(store)
+	const change: ChangeRecord = { id: '1', title: 'Change', body: 'body', targetBranch: 'main', changeBranch: 'change-1', createdAt: timestamp, closedAt: null, activeRevisionId: revisionId, materialization: {} }
+	const revision = { id: revisionId, changeId: '1', revision: '1', parentRevisionId: null, contract: { title: change.title }, blockerGraph: { '2': [], '3': [] }, approvedAt: timestamp, approvedBy: 'human' }
+	const operation: OperationRecord = { id: operationId, changeId: '1', revisionId, kind: 'sliceImplement', sliceIds: ['2'], expectedVersion: '1',
+		sourceRef: 'refs/heads/change-1/slice-2-work', destinationRef: 'refs/heads/change-1', expectedSource: sourceId, expectedBase: baseId,
+		desiredControl: 'running', status: 'pending', attemptCount: '0', metadata: {}, updatedAt: timestamp }
+	const candidate: CandidateRecord = { id: candidateId, changeId: '1', operationId, revisionId, sourceSha: candidateSha, baseSha: baseId,
+		treeSha: 'candidate-tree', assembledTreeSha: null, createdAt: timestamp, evidenceRefs: ['execution-1'] }
+	await store.insertImmutable(revisionSchema, revision)
+	await store.admitChange(change, receipt('change-admitted', null, {}, null, null))
+	for (const id of ['2', '3']) await store.insertInitialSlice({ id, changeId: '1', title: `Slice ${id}`, body: '', blockedBy: [], readyForAgent: true,
+		sliceBranch: `slice-${id}`, createdAt: timestamp, closedAt: null, implementedAt: null, auditedAt: null, materialization: {} })
+	await store.admitOperation(operation, receipt('operation-admitted', operationId, {}, sourceId, baseId))
+	const producer = { id: executionId, changeId: '1', operationId, revisionId, attempt: '1', harness: { type: 'shell' }, instructions: 'implement',
+		contextSnapshot: { candidateSha, sourceKey: 'candidate-source-key', baseSha: baseId, inputKey: 'input-key' }, startedAt: timestamp, stoppedAt: timestamp,
+		outcome: 'completed:ready', metadata: { candidateId, sourceAfter: { head: candidateSha }, sourceComparison: { writerCandidate: true, afterKey: 'candidate-source-key' } } }
+	await store.insertImmutable(executionSchema, producer)
+	const resource = { id: resourceId, changeId: '1', operationId, executionId, kind: 'worktree', path: root, branch: 'slice-2', ownerInvocationId: null, state: 'released' as const,
+		inventory: [], metadata: { claim: { phase: 'stopped', executionId, attemptId: '10000000-0000-4000-8000-000000000007', stopReceiptId: '10000000-0000-4000-8000-000000000009' }, unrelated: 'preserve' }, updatedAt: timestamp }
+	await store.admitResource(resource, receipt('resource-admitted', operationId, {}, sourceId, baseId))
+	await store.insertImmutable(candidateSchema, candidate)
+	await store.insertImmutable(receiptSchema, receipt('candidate-admitted', operationId, { candidateId, executionId, resourceId, attemptId: '10000000-0000-4000-8000-000000000007', revisionId, workspacePath: root, sourceAfterKey: 'candidate-source-key' }, sourceId, baseId))
+	await store.insertImmutable(receiptSchema, receipt('execution-terminal', operationId, { candidateId, executionId, resourceId, attemptId: '10000000-0000-4000-8000-000000000007', outcome: 'completed:ready', stdoutClosed: true, stderrClosed: true }, sourceId, baseId))
+	if (options.gate !== false) {
+		const verification = { id: gateExecutionId, changeId: '1', operationId, revisionId, attempt: '1', harness: { type: 'shell' }, instructions: 'verify',
+			contextSnapshot: { candidateSha, sourceKey: 'candidate-source-key', baseSha: baseId, inputKey: 'input-key', policy: ['pnpm test'] },
+			startedAt: timestamp, stoppedAt: timestamp, outcome: 'passed', metadata: { gateId, gateKind: 'verification', candidateId, finalAdmission: { admissible: true, reason: null }, outcomeSnapshot: 'passed' } }
+		const gate: GateRecord = { id: gateId, changeId: '1', candidateId, step: 'implement', policy: ['pnpm test'], status: 'passed', commands: [{ command: 'pnpm test', exitCode: 0 }],
+			sourceKey: 'candidate-source-key', baseSha: baseId, inputKey: 'input-key', createdAt: timestamp }
+		await store.insertImmutable(executionSchema, verification)
+		await store.insertImmutable(gateSchema, gate)
+		await store.insertImmutable(receiptSchema, receipt('verification-gate-terminal', operationId, { gateId, executionId: gateExecutionId, candidateId, stdoutClosed: true, stderrClosed: true, outputPersistenceComplete: true }, sourceId, baseId))
+	}
+	if (options.proposal !== false) await store.insertImmutable(proposalSchema, { id: '10000000-0000-4000-8000-000000000008', changeId: '1', expectedRevisionId: revisionId,
+		diff: '[]', digest: 'proposal-digest', impact: { directlyAffected: ['3'], crossAffected: [], sliceIds: ['3'] }, existingWorkDisposition: 'preserve',
+		decision: 'pending', createdAt: timestamp, decidedAt: null })
+	return { root, filePath, store, operation, candidate }
+}
+
+function receipt(kind: string, operation: string | null, payload: Record<string, unknown>, source: string | null, base: string | null): ReceiptRecord {
+	return { id: randomUUID(), changeId: '1', operationId: operation, kind, sourceId: source, baseId: base, payload, createdAt: timestamp }
+}
+
+async function selection(store: WorkflowStore, operation: OperationRecord) {
+	return selectStoredActionableOperation({ store, changeId: '1', activeRevisionId: revisionId, operationId, expectedRevisionId: revisionId, expectedOperation: operation,
+		sliceScope: { changeId: '1', revisionId, graph: [{ id: '2', blockedBy: [] }, { id: '3', blockedBy: [] }] } })
+}
+
+async function holds(store: WorkflowStore, operation: OperationRecord) {
+	const [proposals, resources, receipts, decisions] = await Promise.all([store.list(proposalSchema), store.list(resourceSchema), store.readHistory(receiptSchema), store.readHistory(decisionSchema)])
+	return selectCurrentOperationHolds({ changeId: '1', activeRevisionId: revisionId, operations: [operation], proposals, resources, authorizationEvidence: { receipts, decisions },
+		sliceScope: { changeId: '1', revisionId, graph: [{ id: '2', blockedBy: [] }, { id: '3', blockedBy: [] }] } })
+}
+
+function tamperCheckpointBinding(value: unknown, checkpointId: string, malformed: boolean): boolean {
+	let tampered = false
+	const visit = (node: unknown): void => {
+		if (Array.isArray(node)) { for (const item of node) visit(item); return }
+		if (typeof node !== 'object' || node === null) return
+		const record = node as Record<string, unknown>
+		if (record.id === checkpointId && record.kind === 'operation-checkpoint' && typeof record.payload === 'object' && record.payload !== null) {
+			const payload = record.payload as Record<string, unknown>
+			if (typeof payload.binding === 'object' && payload.binding !== null) {
+				const binding = payload.binding as Record<string, unknown>
+				if (typeof binding.candidate === 'object' && binding.candidate !== null) {
+					const candidate = binding.candidate as Record<string, unknown>
+					if (malformed) delete candidate.treeSha
+					else candidate.treeSha = 'corrupted-persisted-tree'
+					tampered = true
+				}
+			}
+		}
+		for (const child of Object.values(record)) visit(child)
+	}
+	visit(value)
+	return tampered
+}
+
+describe('authorization marker and persisted checkpoint integrity', () => {
+	test('selector holds malformed present authorization markers while preserving unrelated holds', () => {
+	const validId = '10000000-0000-4000-8000-000000000099'
+	const validDigest = 'a'.repeat(64)
+	const malformedMarkers: unknown[] = [
+		null,
+		[],
+		'pending',
+		{},
+		{ disposition: 'pending' },
+		{ checkpointId: validId, digest: validDigest, disposition: 'pending', displayedAt: 'invalid', priorUpdatedAt: timestamp, extra: 'unexpected' },
+		{ checkpointId: validId, digest: validDigest, disposition: 'unknown' },
+		{ checkpointId: validId, digest: validDigest, disposition: 'approved' },
+		{ checkpointId: '10000000-0000-4000-8000-000000000098', digest: validDigest, disposition: 'pending', displayedAt: timestamp, priorUpdatedAt: timestamp },
+	]
+		for (const marker of malformedMarkers) {
+			const candidate = { ...fOperation(), metadata: { approvalCheckpoint: marker } }
+			expect(() => validateStoredRecord(operationSchema, candidate)).not.toThrow()
+			const resourceHold = { id: resourceId, changeId: '1', operationId, executionId: null, kind: 'worktree', path: '/held', branch: null,
+				ownerInvocationId: null, state: 'held' as const, inventory: [], metadata: {}, updatedAt: timestamp }
+			const selection = selectActionableOperation({ changeId: '1', activeRevisionId: revisionId, operations: [candidate], proposals: [], resources: [resourceHold],
+				operationId, expectedRevisionId: revisionId, expectedOperation: candidate,
+				sliceScope: { changeId: '1', revisionId, graph: [{ id: '2', blockedBy: [] }] } })
+			expect(selection.operation).toBeNull()
+			expect(selection.holds.map(({ reason }) => reason)).toEqual(['operation-approval', 'active-resource'])
+		}
+		const pending = { ...fOperation(), metadata: { approvalCheckpoint: { checkpointId: operationId, digest: validDigest, disposition: 'pending', displayedAt: timestamp, priorUpdatedAt: timestamp } } }
+		expect(selectCurrentOperationHolds({ changeId: '1', activeRevisionId: revisionId, operations: [pending], proposals: [], resources: [] })
+			.map(({ reason }) => reason)).toContain('operation-approval')
+		const rejected = { ...fOperation(), metadata: { approvalCheckpoint: { checkpointId: operationId, digest: validDigest, disposition: 'rejected', decisionId: '10000000-0000-4000-8000-000000000097' } } }
+		expect(selectCurrentOperationHolds({ changeId: '1', activeRevisionId: revisionId, operations: [rejected], proposals: [], resources: [] })
+			.map(({ reason }) => reason)).toContain('operation-approval')
+		const approved = { ...fOperation(), metadata: { approvalCheckpoint: { checkpointId: validId, digest: validDigest, disposition: 'approved', decisionId: '10000000-0000-4000-8000-000000000097' } } }
+		expect(selectCurrentOperationHolds({ changeId: '1', activeRevisionId: revisionId, operations: [approved], proposals: [], resources: [] })
+			.map(({ reason }) => reason)).toContain('operation-approval')
+		const selected = selectActionableOperation({ changeId: '1', activeRevisionId: revisionId, operations: [approved], proposals: [], resources: [],
+			operationId, expectedRevisionId: revisionId, expectedOperation: approved,
+			sliceScope: { changeId: '1', revisionId, graph: [{ id: '2', blockedBy: [] }] } })
+		expect(selected.operation).toBeNull()
+		expect(selected.holds.map(({ reason }) => reason)).toContain('operation-approval')
+	})
+
+	test.each([
+		{ disposition: 'approve' as const, malformed: false },
+		{ disposition: 'reject' as const, malformed: false },
+		{ disposition: 'approve' as const, malformed: true },
+	])('refuses a tampered persisted binding on reopen before $disposition writes (malformed=$malformed)', async ({ disposition, malformed }) => {
+		const f = await fixture({ gate: true, proposal: false })
+		try {
+			const displayed = await createOperationCheckpoint({ store: f.store, changeId: '1', operationId, candidateId })
+			await f.store.close()
+			const persisted: unknown = JSON.parse(await readFile(f.filePath, 'utf8'))
+			expect(tamperCheckpointBinding(persisted, displayed.checkpoint.id, malformed)).toBe(true)
+			const token = (() => {
+				const find = (node: unknown): Record<string, unknown> | null => {
+					if (Array.isArray(node)) { for (const item of node) { const found = find(item); if (found) return found } return null }
+					if (typeof node !== 'object' || node === null) return null
+					const row = node as Record<string, unknown>
+					if (row.id === displayed.checkpoint.id && row.kind === 'operation-checkpoint') return row
+					for (const child of Object.values(row)) { const found = find(child); if (found) return found }
+					return null
+				}
+				return find(persisted)
+			})()
+			expect(token?.payload).toMatchObject({ digest: displayed.checkpoint.digest })
+			await writeFile(f.filePath, JSON.stringify(persisted))
+			const reopened = await WorkflowStore.open({ filePath: f.filePath, projectRoot: f.root, projectId: 'operation-control-test' })
+			stores.push(reopened)
+			const tamperedBytes = await readFile(f.filePath)
+			const persistedToken = await reopened.read(receiptSchema, displayed.checkpoint.id)
+			expect(persistedToken?.payload.digest).toBe(displayed.checkpoint.digest)
+			if (malformed) expect((persistedToken?.payload.binding as { candidate: Record<string, unknown> }).candidate).not.toHaveProperty('treeSha')
+			else expect((persistedToken?.payload.binding as { candidate: Record<string, unknown> }).candidate.treeSha).toBe('corrupted-persisted-tree')
+			const decide = disposition === 'approve' ? approveOperationCheckpoint({ store: reopened, changeId: '1', operationId, checkpointId: displayed.checkpoint.id, decidedBy: 'human' })
+				: rejectOperationCheckpoint({ store: reopened, changeId: '1', operationId, checkpointId: displayed.checkpoint.id, decidedBy: 'human' })
+			await expect(decide).rejects.toThrow(/binding|malformed|candidate/i)
+			expect(await readFile(f.filePath)).toEqual(tamperedBytes)
+			expect(await reopened.readHistory(decisionSchema)).toEqual([])
+			expect(await reopened.readHistory(receiptSchema)).not.toContainEqual(expect.objectContaining({ kind: `operation-checkpoint-${disposition === 'approve' ? 'approved' : 'rejected'}` }))
+			expect(await reopened.read(operationSchema, operationId)).toMatchObject({ metadata: { approvalCheckpoint: { checkpointId: displayed.checkpoint.id, disposition: 'pending' } }, attemptCount: '0' })
+		} finally { await f.store.close().catch(() => undefined) }
+	})
+
+	test('real stored orphan approved marker remains held after reopen without changing bytes', async () => {
+		const f = await fixture({ gate: true, proposal: false })
+		try {
+			const orphan = { checkpointId: '10000000-0000-4000-8000-000000000099', digest: 'a'.repeat(64), disposition: 'approved', decisionId: '10000000-0000-4000-8000-000000000098' }
+			const current = await f.store.read(operationSchema, operationId)
+			await f.store.appendReceiptAndTransition(operationSchema, operationId, current!, receipt('operation-marker-tampered', operationId, {}, sourceId, baseId),
+				(operation) => ({ ...operation, metadata: { ...operation.metadata, approvalCheckpoint: orphan } }))
+			await f.store.close()
+			const reopened = await WorkflowStore.open({ filePath: f.filePath, projectRoot: f.root, projectId: 'operation-control-test' })
+			stores.push(reopened)
+			const before = await readFile(f.filePath)
+			expect(await selection(reopened, (await reopened.read(operationSchema, operationId))!).then((result) => result.operation)).toBeNull()
+			expect((await holds(reopened, (await reopened.read(operationSchema, operationId))!)).map(({ reason }) => reason)).toContain('operation-approval')
+			expect(await readFile(f.filePath)).toEqual(before)
+		} finally { await f.store.close().catch(() => undefined) }
+	})
+
+	test('real display -> approve -> reopen clears only the exact backed hold and preserves unrelated holds', async () => {
+		const f = await fixture({ gate: true, proposal: false })
+		try {
+			await f.store.insertImmutable(proposalSchema, { id: '10000000-0000-4000-8000-000000000099', changeId: '1', expectedRevisionId: revisionId,
+				diff: '[]', digest: 'conservative-proposal', impact: {}, existingWorkDisposition: 'preserve', decision: 'pending', createdAt: timestamp, decidedAt: null })
+			const displayed = await createOperationCheckpoint({ store: f.store, changeId: '1', operationId, candidateId })
+			await f.store.close()
+			const reopened = await WorkflowStore.open({ filePath: f.filePath, projectRoot: f.root, projectId: 'operation-control-test' })
+			stores.push(reopened)
+			const approved = await approveOperationCheckpoint({ store: reopened, changeId: '1', operationId, checkpointId: displayed.checkpoint.id, decidedBy: 'human' })
+			await reopened.close()
+			const selectedStore = await WorkflowStore.open({ filePath: f.filePath, projectRoot: f.root, projectId: 'operation-control-test' })
+			stores.push(selectedStore)
+			const current = await selectedStore.read(operationSchema, operationId)
+			expect(current).toEqual(approved)
+			expect(await selection(selectedStore, current!)).toMatchObject({ operation: null, holds: [{ reason: 'pending-revision-proposal' }] })
+			expect((await holds(selectedStore, current!)).map(({ reason }) => reason)).toEqual(['pending-revision-proposal'])
+			expect(current?.attemptCount).toBe('0')
+		} finally { await f.store.close().catch(() => undefined) }
+	})
+
+	test.each([
+		'missing-checkpoint', 'missing-decision', 'missing-display-receipt', 'missing-decision-receipt',
+		'foreign-decision-receipt', 'wrong-source-receipt', 'wrong-decision-checkpoint', 'wrong-decision-digest',
+		'foreign-checkpoint-operation', 'foreign-checkpoint-revision', 'tampered-checkpoint-binding', 'extra-foreign-decision-receipt',
+	] as const)('holds an approved marker with %s after real-store reopen and produces zero effects', async (corruption) => {
+		const f = await fixture({ gate: true, proposal: false })
+		try {
+			const displayed = await createOperationCheckpoint({ store: f.store, changeId: '1', operationId, candidateId })
+			const approved = await approveOperationCheckpoint({ store: f.store, changeId: '1', operationId, checkpointId: displayed.checkpoint.id, decidedBy: 'human' })
+			await f.store.close()
+			const persisted: unknown = JSON.parse(await readFile(f.filePath, 'utf8'))
+			const locate = (node: unknown, predicate: (record: Record<string, unknown>) => boolean): Record<string, unknown> | null => {
+				if (Array.isArray(node)) { for (const item of node) { const found = locate(item, predicate); if (found) return found } return null }
+				if (!isPlainRecord(node)) return null
+				if (predicate(node)) return node
+				for (const child of Object.values(node)) { const found = locate(child, predicate); if (found) return found }
+				return null
+			}
+			const approvedMarker = approved.metadata.approvalCheckpoint as { decisionId: string }
+			const decision = locate(persisted, (row) => row.id === approvedMarker.decisionId)
+			const decisionReceipt = locate(persisted, (row) => row.kind === 'operation-checkpoint-approved' && row.operationId === operationId)
+			const checkpoint = locate(persisted, (row) => row.id === displayed.checkpoint.id && row.kind === 'operation-checkpoint')
+			const displayReceipt = locate(persisted, (row) => row.kind === 'operation-checkpoint-displayed' && row.operationId === operationId)
+			expect(decision).not.toBeNull(); expect(decisionReceipt).not.toBeNull(); expect(checkpoint).not.toBeNull(); expect(displayReceipt).not.toBeNull()
+			if (corruption === 'missing-checkpoint') removeRecord(persisted, checkpoint!)
+			if (corruption === 'missing-decision') removeRecord(persisted, decision!)
+			if (corruption === 'missing-display-receipt') removeRecord(persisted, displayReceipt!)
+			if (corruption === 'missing-decision-receipt') removeRecord(persisted, decisionReceipt!)
+			if (corruption === 'foreign-decision-receipt') decisionReceipt!.changeId = '9'
+			if (corruption === 'wrong-source-receipt') decisionReceipt!.sourceId = 'foreign-source'
+			if (corruption === 'wrong-decision-checkpoint') decision!.checkpointId = '10000000-0000-4000-8000-000000000099'
+			if (corruption === 'wrong-decision-digest') decision!.digest = 'f'.repeat(64)
+			if (corruption === 'foreign-checkpoint-operation') ((checkpoint!.payload as Record<string, unknown>).binding as Record<string, unknown>).operation = { ...(((checkpoint!.payload as Record<string, unknown>).binding as Record<string, unknown>).operation as Record<string, unknown>), id: '10000000-0000-4000-8000-000000000099' }
+			if (corruption === 'foreign-checkpoint-revision') ((checkpoint!.payload as Record<string, unknown>).binding as Record<string, unknown>).operation = { ...(((checkpoint!.payload as Record<string, unknown>).binding as Record<string, unknown>).operation as Record<string, unknown>), revisionId: '10000000-0000-4000-8000-000000000099' }
+			if (corruption === 'tampered-checkpoint-binding') ((checkpoint!.payload as Record<string, unknown>).binding as Record<string, unknown>).operation = { ...(((checkpoint!.payload as Record<string, unknown>).binding as Record<string, unknown>).operation as Record<string, unknown>), expectedBase: 'foreign-base' }
+			if (corruption === 'extra-foreign-decision-receipt') {
+				const storeTables = persisted as Record<string, unknown>
+				const receiptTable = storeTables.trowelReceipt as Record<string, unknown>
+				expect(receiptTable).toBeDefined()
+				const foreignReceiptId = randomUUID()
+				receiptTable[foreignReceiptId] = { ...(decisionReceipt!), id: foreignReceiptId, changeId: '9' }
+			}
+			await writeFile(f.filePath, JSON.stringify(persisted))
+			const reopened = await WorkflowStore.open({ filePath: f.filePath, projectRoot: f.root, projectId: 'operation-control-test' })
+			stores.push(reopened)
+			const before = await readFile(f.filePath)
+			const actual = await reopened.read(operationSchema, operationId)
+			expect(actual).toMatchObject({ metadata: { approvalCheckpoint: { disposition: 'approved' } }, attemptCount: '0' })
+			expect((await selection(reopened, actual!)).operation).toBeNull()
+			expect((await holds(reopened, actual!)).map(({ reason }) => reason)).toContain('operation-approval')
+			expect(await readFile(f.filePath)).toEqual(before)
+		} finally { await f.store.close().catch(() => undefined) }
+	})
+
+	test('a mixed approved/rejected decision chain cannot clear a real approved marker', async () => {
+		const f = await fixture({ gate: true, proposal: false })
+		try {
+			const displayed = await createOperationCheckpoint({ store: f.store, changeId: '1', operationId, candidateId })
+			const approved = await approveOperationCheckpoint({ store: f.store, changeId: '1', operationId, checkpointId: displayed.checkpoint.id, decidedBy: 'human' })
+			const rejectedDecision = { id: randomUUID(), changeId: '1', kind: 'operation-rejected', checkpointId: displayed.checkpoint.id,
+				digest: displayed.checkpoint.digest, disposition: 'rejected', decidedBy: 'human', createdAt: '2026-01-02T00:00:00.000Z' }
+			await f.store.insertImmutable(decisionSchema, rejectedDecision)
+			await f.store.insertImmutable(receiptSchema, receipt('operation-checkpoint-rejected', operationId,
+				{ checkpointId: displayed.checkpoint.id, digest: displayed.checkpoint.digest, decisionId: rejectedDecision.id, feedback: null }, sourceId, baseId))
+			await f.store.close()
+			const reopened = await WorkflowStore.open({ filePath: f.filePath, projectRoot: f.root, projectId: 'operation-control-test' })
+			stores.push(reopened)
+			const before = await readFile(f.filePath)
+			const current = await reopened.read(operationSchema, operationId)
+			expect(current).toEqual(approved)
+			expect((await selection(reopened, current!)).operation).toBeNull()
+			expect((await holds(reopened, current!)).map(({ reason }) => reason)).toContain('operation-approval')
+			expect(await readFile(f.filePath)).toEqual(before)
+		} finally { await f.store.close().catch(() => undefined) }
+	})
+
+	test('a foreign-Change Decision for the same checkpoint holds the approved marker after reopen', async () => {
+		const f = await fixture({ gate: true, proposal: false })
+		try {
+			const displayed = await createOperationCheckpoint({ store: f.store, changeId: '1', operationId, candidateId })
+			await approveOperationCheckpoint({ store: f.store, changeId: '1', operationId, checkpointId: displayed.checkpoint.id, decidedBy: 'human' })
+			await f.store.insertImmutable(decisionSchema, { id: randomUUID(), changeId: '9', kind: 'operation-rejected', checkpointId: displayed.checkpoint.id,
+				digest: displayed.checkpoint.digest, disposition: 'rejected', decidedBy: 'human', createdAt: '2026-01-02T00:00:00.000Z' })
+			await f.store.close()
+			const reopened = await WorkflowStore.open({ filePath: f.filePath, projectRoot: f.root, projectId: 'operation-control-test' })
+			stores.push(reopened)
+			const before = await readFile(f.filePath)
+			const current = await reopened.read(operationSchema, operationId)
+			expect(await reopened.readHistory(decisionSchema)).toHaveLength(2)
+			expect((await selection(reopened, current!)).operation).toBeNull()
+			expect((await holds(reopened, current!)).map(({ reason }) => reason)).toContain('operation-approval')
+			expect(await readFile(f.filePath)).toEqual(before)
+		} finally { await f.store.close().catch(() => undefined) }
+	})
+
+	test('an unrelated foreign Decision does not block the exact approved chain', async () => {
+		const f = await fixture({ gate: true, proposal: false })
+		try {
+			const displayed = await createOperationCheckpoint({ store: f.store, changeId: '1', operationId, candidateId })
+			await approveOperationCheckpoint({ store: f.store, changeId: '1', operationId, checkpointId: displayed.checkpoint.id, decidedBy: 'human' })
+			await f.store.insertImmutable(decisionSchema, { id: randomUUID(), changeId: '9', kind: 'operation-rejected',
+				checkpointId: '10000000-0000-4000-8000-000000000099', digest: 'f'.repeat(64), disposition: 'rejected', decidedBy: 'human', createdAt: '2026-01-02T00:00:00.000Z' })
+			await f.store.close()
+			const reopened = await WorkflowStore.open({ filePath: f.filePath, projectRoot: f.root, projectId: 'operation-control-test' })
+			stores.push(reopened)
+			const before = await readFile(f.filePath)
+			const current = await reopened.read(operationSchema, operationId)
+			expect((await reopened.readHistory(decisionSchema))).toHaveLength(2)
+			expect(await selection(reopened, current!)).toMatchObject({ operation: current, holds: [] })
+			expect(await readFile(f.filePath)).toEqual(before)
+		} finally { await f.store.close().catch(() => undefined) }
+	})
+
+	test('a receipt that pairs the approved decision id with a foreign checkpoint cannot clear a real approved marker', async () => {
+		const f = await fixture({ gate: true, proposal: false })
+		try {
+			const displayed = await createOperationCheckpoint({ store: f.store, changeId: '1', operationId, candidateId })
+			const approved = await approveOperationCheckpoint({ store: f.store, changeId: '1', operationId, checkpointId: displayed.checkpoint.id, decidedBy: 'human' })
+			const marker = approved.metadata.approvalCheckpoint as { decisionId: string }
+			const decisionReceipt = (await f.store.readHistory(receiptSchema)).find((row) => row.kind === 'operation-checkpoint-approved')!
+			const beforeReceipt = await f.store.read(operationSchema, operationId)
+			await f.store.appendReceiptAndTransition(operationSchema, operationId, beforeReceipt!, receipt('foreign-decision-receipt', operationId,
+				{ checkpointId: '10000000-0000-4000-8000-000000000099', digest: displayed.checkpoint.digest, decisionId: marker.decisionId, feedback: null }, sourceId, baseId),
+				(operation) => ({ ...operation, metadata: { ...operation.metadata, unrelated: 'preserve' } }))
+			await f.store.close()
+			const reopened = await WorkflowStore.open({ filePath: f.filePath, projectRoot: f.root, projectId: 'operation-control-test' })
+			stores.push(reopened)
+			const before = await readFile(f.filePath)
+			const current = await reopened.read(operationSchema, operationId)
+			expect(decisionReceipt.payload.decisionId).toBe(marker.decisionId)
+			expect(current).toMatchObject({ metadata: { unrelated: 'preserve', approvalCheckpoint: { disposition: 'approved' } } })
+			expect((await selection(reopened, current!)).operation).toBeNull()
+			expect((await holds(reopened, current!)).map(({ reason }) => reason)).toContain('operation-approval')
+			expect(await readFile(f.filePath)).toEqual(before)
+		} finally { await f.store.close().catch(() => undefined) }
+	})
+})
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> { return typeof value === 'object' && value !== null && !Array.isArray(value) }
+function removeRecord(root: unknown, target: Record<string, unknown>): void {
+	if (Array.isArray(root)) { const index = root.indexOf(target); if (index >= 0) { root.splice(index, 1); return } for (const item of root) removeRecord(item, target); return }
+	if (!isPlainRecord(root)) return
+	for (const [key, child] of Object.entries(root)) if (child === target) { delete root[key]; return } else removeRecord(child, target)
+}
+
+function fOperation(): OperationRecord {
+	return { id: operationId, changeId: '1', revisionId, kind: 'sliceImplement', sliceIds: ['2'], expectedVersion: '1', sourceRef: null, destinationRef: null,
+		expectedSource: sourceId, expectedBase: baseId, desiredControl: 'running', status: 'pending', attemptCount: '0', metadata: {}, updatedAt: timestamp }
+}
+
+describe('durable operation checkpoints and human controls', () => {
+	test('checkpoint and decision survive close/reopen, preserve unrelated proposal/resource holds, and never consume attempts', async () => {
+		const f = await fixture()
+		try {
+			const displayed = await createOperationCheckpoint({ store: f.store, changeId: '1', operationId, candidateId })
+			expect(displayed.checkpoint).toMatchObject({ id: expect.any(String), digest: expect.stringMatching(/^[0-9a-f]{64}$/), approvable: true, candidateId })
+			expect(await f.store.read(receiptSchema, displayed.checkpoint.id)).toMatchObject({ kind: 'operation-checkpoint', operationId, sourceId, baseId, payload: { digest: displayed.checkpoint.digest } })
+			expect((await holds(f.store, displayed.operation)).map((row) => row.reason)).toContain('operation-approval')
+			await f.store.close()
+			const reopened = await WorkflowStore.open({ filePath: f.filePath, projectRoot: f.root, projectId: 'operation-control-test' })
+			try {
+				const approved = await approveOperationCheckpoint({ store: reopened, changeId: '1', operationId, checkpointId: displayed.checkpoint.id, decidedBy: 'human' })
+				expect(approved).toMatchObject({ attemptCount: '0', desiredControl: 'running', metadata: { approvalCheckpoint: { disposition: 'approved' } } })
+				expect(await reopened.readHistory(decisionSchema)).toEqual([expect.objectContaining({ kind: 'operation-approved', checkpointId: displayed.checkpoint.id, digest: displayed.checkpoint.digest, decidedBy: 'human' })])
+				expect(await reopened.readHistory(receiptSchema)).toContainEqual(expect.objectContaining({ kind: 'operation-checkpoint-approved', payload: expect.objectContaining({ checkpointId: displayed.checkpoint.id, digest: displayed.checkpoint.digest, feedback: null }) }))
+				expect(await reopened.read(operationSchema, operationId)).toEqual(approved)
+				expect((await holds(reopened, approved)).map((row) => row.reason)).not.toContain('operation-approval')
+				expect(await reopened.read(resourceSchema, resourceId)).toMatchObject({ state: 'released', metadata: { unrelated: 'preserve' } })
+				expect(await reopened.list(proposalSchema)).toHaveLength(1)
+				await expect(approveOperationCheckpoint({ store: reopened, changeId: '1', operationId, checkpointId: displayed.checkpoint.id, decidedBy: 'human' })).rejects.toThrow()
+				expect(await reopened.readHistory(decisionSchema)).toHaveLength(1)
+			} finally { await reopened.close() }
+		} finally { await f.store.close().catch(() => undefined) }
+	})
+
+	test('reject records optional feedback exactly and leaves operation held without proposing repair', async () => {
+		const f = await fixture({ gate: true, proposal: false })
+		try {
+			const displayed = await createOperationCheckpoint({ store: f.store, changeId: '1', operationId, candidateId })
+			const feedback = 'Please address this exact issue.'
+			const rejected = await rejectOperationCheckpoint({ store: f.store, changeId: '1', operationId, checkpointId: displayed.checkpoint.id, decidedBy: 'human', feedback })
+			expect(rejected.metadata.approvalCheckpoint).toMatchObject({ disposition: 'rejected', feedback })
+			expect((await holds(f.store, rejected)).map((row) => row.reason)).toContain('operation-approval')
+			expect(await f.store.readHistory(decisionSchema)).toMatchObject([{ kind: 'operation-rejected', disposition: 'rejected' }])
+			expect(await f.store.readHistory(receiptSchema)).toContainEqual(expect.objectContaining({ kind: 'operation-checkpoint-rejected', payload: expect.objectContaining({ checkpointId: displayed.checkpoint.id, digest: displayed.checkpoint.digest, feedback }) }))
+			expect(await f.store.list(executionSchema)).toHaveLength(2)
+		} finally { await f.store.close() }
+	})
+
+	test('stale foreign checkpoint, changed candidate, or absent gate evidence makes zero decision writes', async () => {
+		const f = await fixture({ gate: false, proposal: false })
+		try {
+			const displayed = await createOperationCheckpoint({ store: f.store, changeId: '1', operationId, candidateId })
+			expect(displayed.checkpoint.approvable).toBe(false)
+			const before = await readFile(f.filePath)
+			await expect(approveOperationCheckpoint({ store: f.store, changeId: '9', operationId, checkpointId: displayed.checkpoint.id, decidedBy: 'human' })).rejects.toThrow()
+			await expect(approveOperationCheckpoint({ store: f.store, changeId: '1', operationId, checkpointId: '10000000-0000-4000-8000-000000000099', decidedBy: 'human' })).rejects.toThrow()
+			expect(await readFile(f.filePath)).toEqual(before)
+			await expect(approveOperationCheckpoint({ store: f.store, changeId: '1', operationId, checkpointId: displayed.checkpoint.id, decidedBy: 'human' })).rejects.toThrow(/verification evidence/i)
+			expect(await f.store.readHistory(decisionSchema)).toEqual([])
+			expect(await readFile(f.filePath)).toEqual(before)
+		} finally { await f.store.close() }
+	})
+
+	test('newer Candidate and changed durable control invalidate the displayed checkpoint without control effects', async () => {
+		const f = await fixture()
+		try {
+			const displayed = await createOperationCheckpoint({ store: f.store, changeId: '1', operationId, candidateId })
+			const newer = { ...f.candidate, id: '10000000-0000-4000-8000-000000000010', createdAt: '2026-01-02T00:00:00.000Z' }
+			await f.store.insertImmutable(candidateSchema, newer)
+			await f.store.insertImmutable(receiptSchema, receipt('candidate-admitted', operationId, { candidateId: newer.id, executionId, resourceId }, sourceId, baseId))
+			await expect(approveOperationCheckpoint({ store: f.store, changeId: '1', operationId, checkpointId: displayed.checkpoint.id, decidedBy: 'human' })).rejects.toThrow(/latest persisted Candidate/)
+			expect(await f.store.readHistory(decisionSchema)).toEqual([])
+		} finally { await f.store.close() }
+	})
+
+	test('redisplay persists a fresh token and makes the prior token stale', async () => {
+		const f = await fixture({ gate: true, proposal: false })
+		try {
+			const first = await createOperationCheckpoint({ store: f.store, changeId: '1', operationId, candidateId })
+			const second = await createOperationCheckpoint({ store: f.store, changeId: '1', operationId, candidateId })
+			expect(second.checkpoint.id).not.toBe(first.checkpoint.id)
+			expect(second.checkpoint.digest).toBe(first.checkpoint.digest)
+			expect(await f.store.read(receiptSchema, first.checkpoint.id)).not.toBeNull()
+			expect(await f.store.read(receiptSchema, second.checkpoint.id)).not.toBeNull()
+			await expect(approveOperationCheckpoint({ store: f.store, changeId: '1', operationId, checkpointId: first.checkpoint.id, decidedBy: 'human' })).rejects.toThrow(/stale/i)
+			expect(await f.store.readHistory(decisionSchema)).toEqual([])
+			const approved = await approveOperationCheckpoint({ store: f.store, changeId: '1', operationId, checkpointId: second.checkpoint.id, decidedBy: 'human' })
+			expect(approved.metadata.approvalCheckpoint).toMatchObject({ checkpointId: second.checkpoint.id, disposition: 'approved' })
+			expect(await f.store.readHistory(decisionSchema)).toHaveLength(1)
+		} finally { await f.store.close() }
+	})
+
+	test('changed foreign operation metadata invalidates the checkpoint digest', async () => {
+		const f = await fixture({ gate: true, proposal: false })
+		try {
+			const displayed = await createOperationCheckpoint({ store: f.store, changeId: '1', operationId, candidateId })
+			const current = await f.store.read(operationSchema, operationId)
+			expect(current).not.toBeNull()
+			await f.store.appendReceiptAndTransition(operationSchema, operationId, current!, receipt('operation-metadata-changed', operationId, {}, sourceId, baseId),
+				(operation) => ({ ...operation, metadata: { ...operation.metadata, ownerPolicy: 'changed' }, updatedAt: '2026-01-02T00:00:00.000Z' }))
+			await expect(approveOperationCheckpoint({ store: f.store, changeId: '1', operationId, checkpointId: displayed.checkpoint.id, decidedBy: 'human' })).rejects.toThrow(/binding changed/i)
+			expect(await f.store.readHistory(decisionSchema)).toEqual([])
+			const saved = await f.store.read(operationSchema, operationId)
+			expect(saved).toMatchObject({ metadata: { ownerPolicy: 'changed', approvalCheckpoint: { disposition: 'pending' } } })
+		} finally { await f.store.close() }
+	})
+
+	test('changed durable control invalidates the displayed checkpoint without decision writes', async () => {
+		const f = await fixture({ gate: true, proposal: false })
+		try {
+			const displayed = await createOperationCheckpoint({ store: f.store, changeId: '1', operationId, candidateId })
+			const current = await f.store.read(operationSchema, operationId)
+			expect(current).not.toBeNull()
+			await f.store.appendReceiptAndTransition(operationSchema, operationId, current!, receipt('operation-control-changed', operationId, {}, sourceId, baseId),
+				(operation) => ({ ...operation, desiredControl: 'stopping' as const }))
+			await expect(approveOperationCheckpoint({ store: f.store, changeId: '1', operationId, checkpointId: displayed.checkpoint.id, decidedBy: 'human' })).rejects.toThrow(/control\/status changed/i)
+			expect(await f.store.readHistory(decisionSchema)).toEqual([])
+			expect(await f.store.read(operationSchema, operationId)).toMatchObject({ desiredControl: 'stopping', attemptCount: '0' })
+		} finally { await f.store.close() }
+	})
+
+	test('tampered persisted checkpoint digest is rejected after reopen', async () => {
+		const f = await fixture({ gate: true, proposal: false })
+		try {
+			const displayed = await createOperationCheckpoint({ store: f.store, changeId: '1', operationId, candidateId })
+			await f.store.close()
+			const persisted: unknown = JSON.parse(await readFile(f.filePath, 'utf8'))
+			let tampered = false
+			const visit = (value: unknown): void => {
+				if (Array.isArray(value)) { for (const item of value) visit(item); return }
+				if (typeof value !== 'object' || value === null) return
+				const row = value as Record<string, unknown>
+				if (row.id === displayed.checkpoint.id && row.kind === 'operation-checkpoint' && typeof row.payload === 'object' && row.payload !== null) {
+					(row.payload as Record<string, unknown>).digest = '0'.repeat(64)
+					tampered = true
+				}
+				for (const child of Object.values(row)) visit(child)
+			}
+			visit(persisted)
+			expect(tampered).toBe(true)
+			await writeFile(f.filePath, JSON.stringify(persisted))
+			const reopened = await WorkflowStore.open({ filePath: f.filePath, projectRoot: f.root, projectId: 'operation-control-test' })
+			stores.push(reopened)
+			const tamperedBytes = await readFile(f.filePath)
+			await expect(approveOperationCheckpoint({ store: reopened, changeId: '1', operationId, checkpointId: displayed.checkpoint.id, decidedBy: 'human' })).rejects.toThrow(/stale/i)
+			expect(await readFile(f.filePath)).toEqual(tamperedBytes)
+			expect(await reopened.readHistory(decisionSchema)).toEqual([])
+			expect(await reopened.readHistory(receiptSchema)).not.toContainEqual(expect.objectContaining({ kind: 'operation-checkpoint-approved' }))
+			expect(await reopened.read(operationSchema, operationId)).toMatchObject({ metadata: { approvalCheckpoint: { digest: displayed.checkpoint.digest, disposition: 'pending' } } })
+		} finally { await f.store.close().catch(() => undefined) }
+	})
+
+	test('reject without feedback survives close/reopen and preserves its hold', async () => {
+		const f = await fixture({ gate: true, proposal: false })
+		try {
+			const displayed = await createOperationCheckpoint({ store: f.store, changeId: '1', operationId, candidateId })
+			await f.store.close()
+			const reopened = await WorkflowStore.open({ filePath: f.filePath, projectRoot: f.root, projectId: 'operation-control-test' })
+			stores.push(reopened)
+			const rejected = await rejectOperationCheckpoint({ store: reopened, changeId: '1', operationId, checkpointId: displayed.checkpoint.id, decidedBy: 'human' })
+			expect(rejected.metadata.approvalCheckpoint).toMatchObject({ checkpointId: displayed.checkpoint.id, disposition: 'rejected' })
+			expect(rejected.metadata.approvalCheckpoint).not.toHaveProperty('feedback')
+			expect((await holds(reopened, rejected)).map((row) => row.reason)).toContain('operation-approval')
+			expect(await reopened.readHistory(receiptSchema)).toContainEqual(expect.objectContaining({ kind: 'operation-checkpoint-rejected', payload: expect.objectContaining({ checkpointId: displayed.checkpoint.id, digest: displayed.checkpoint.digest, decisionId: expect.any(String), feedback: null }) }))
+		} finally { await f.store.close().catch(() => undefined) }
+	})
+
+	test('failed decision transition rolls back decision, receipt, and operation writes', async () => {
+		const f = await fixture({ gate: true, proposal: false })
+		try {
+			const displayed = await createOperationCheckpoint({ store: f.store, changeId: '1', operationId, candidateId })
+			const before = await readFile(f.filePath)
+			const originalTransition = f.store.appendReceiptAndTransition.bind(f.store) as unknown as (
+				schema: typeof operationSchema, id: string, expected: OperationRecord, receiptRecord: ReceiptRecord,
+				admit: (current: OperationRecord) => OperationRecord,
+			) => Promise<OperationRecord>
+			const injectable = f.store as unknown as { appendReceiptAndTransition: typeof originalTransition }
+			injectable.appendReceiptAndTransition = (schema, id, expected, receiptRecord, _admit) => originalTransition(schema, id, expected, receiptRecord, () => {
+				throw new Error('injected transition callback failure')
+			})
+			await expect(approveOperationCheckpoint({ store: f.store, changeId: '1', operationId, checkpointId: displayed.checkpoint.id, decidedBy: 'human' })).rejects.toThrow(/injected transition callback failure/)
+			expect(await readFile(f.filePath)).toEqual(before)
+			expect(await f.store.readHistory(decisionSchema)).toEqual([])
+			expect(await f.store.readHistory(receiptSchema)).not.toContainEqual(expect.objectContaining({ kind: 'operation-checkpoint-approved' }))
+			expect(await f.store.read(operationSchema, operationId)).toMatchObject({ metadata: { approvalCheckpoint: { checkpointId: displayed.checkpoint.id, disposition: 'pending' } } })
+			expect(await f.store.readHistory(receiptSchema)).toContainEqual(expect.objectContaining({ kind: 'operation-checkpoint-displayed', payload: { checkpointId: displayed.checkpoint.id, digest: displayed.checkpoint.digest } }))
+		} finally { await f.store.close() }
+	})
+})

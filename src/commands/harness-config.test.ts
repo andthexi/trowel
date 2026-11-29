@@ -22,7 +22,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('../config', async (importOriginal) => ({ ...await importOriginal<typeof import('../config')>(), loadConfig: mocks.loadConfig }))
 vi.mock('../harnesses/registry.ts', async (importOriginal) => ({ ...await importOriginal<typeof import('../harnesses/registry.ts')>(), getConfiguredHarness: mocks.getConfiguredHarness }))
 vi.mock('../prompts/load.ts', async (importOriginal) => ({ ...await importOriginal<typeof import('../prompts/load.ts')>(), loadPrompt: mocks.loadPrompt }))
-vi.mock('../storages/registry.ts', async (importOriginal) => ({ ...await importOriginal<typeof import('../storages/registry.ts')>(), getStorage: mocks.getStorage }))
+vi.mock('../storages/workflow-storage.ts', async (importOriginal) => ({ ...await importOriginal<typeof import('../storages/workflow-storage.ts')>(), workflowStorage: mocks.getStorage }))
 vi.mock('../utils/git-ops.ts', async (importOriginal) => ({ ...await importOriginal<typeof import('../utils/git-ops.ts')>(), createRepoGit: mocks.createRepoGit }))
 vi.mock('../utils/gh-ops.ts', async (importOriginal) => ({ ...await importOriginal<typeof import('../utils/gh-ops.ts')>(), createGh: mocks.createGh }))
 vi.mock('../utils/shell.ts', async (importOriginal) => ({ ...await importOriginal<typeof import('../utils/shell.ts')>(), tryExec: mocks.tryExec }))
@@ -36,30 +36,10 @@ vi.mock('../work/entity-loop.ts', async (importOriginal) => ({ ...await importOr
 vi.mock('../work/project-loop.ts', async (importOriginal) => ({ ...await importOriginal<typeof import('../work/project-loop.ts')>(), runProjectLoop: mocks.runProjectLoop }))
 vi.mock('@inquirer/prompts', () => ({ confirm: vi.fn(async () => true) }))
 
-type HarnessConfig = {
-	type: string
-	claude: { model: string | null }
-	codex: { model: string | null }
-	pi: { model: string | null }
-	hermes: { model: string | null; profile: string | null }
-}
-
-const config = {
-	storage: 'file',
-	harness: {
-		type: 'hermes',
-		claude: { model: null },
-		codex: { model: null },
-		pi: { model: null },
-		hermes: { model: null, profile: 'work profile' },
-	} satisfies HarnessConfig,
-	docs: { changesDir: 'changes' },
-	labels: { readyForAgent: 'ready-for-agent', needsRevision: 'needs-revision', change: 'change' },
-	abort: { comment: 'Closed via trowel', deleteBranch: 'prompt' },
-	ship: { pr: true, mergeMethod: 'merge', deleteBranch: 'prompt', mergeabilityPollSeconds: 30 },
-	turn: { copyToWorktree: [], maxConcurrent: 3 },
-	work: { audit: false, perSliceBranches: true, worktreeCleanupAge: '24h', mergeNoVerify: false, loopPollSeconds: 30 },
-}
+const config = (await import('../config')).parseConfigJson(JSON.stringify({
+	storage: { type: 'json', path: 'state.json' }, harness: { type: 'hermes', profile: 'work profile' },
+	work: { audit: { slice: false, change: true } },
+}), 'Harness fixture config')
 
 let projectRoot: string
 let branches: Set<string>
@@ -166,37 +146,27 @@ describe('configured harness command boundaries', () => {
 		})
 	})
 
-	test.each(['file', 'issue'] as const)('buildStorage selects %s from resolved config and passes its dependencies', async (storageKind) => {
+	test('buildStorage binds the resolved JSON store to the owning project', async () => {
 		const { buildStorage } = await import('./runtime.ts')
-		const selectedConfig = { ...config, storage: storageKind }
+		const selectedConfig = config
 		const gh = { marker: 'gh-ops' }
 		const base = { config: selectedConfig, projectRoot, git, gh }
 
 		buildStorage(base as unknown as Parameters<typeof buildStorage>[0])
 
-		expect(mocks.getStorage).toHaveBeenCalledWith(storageKind, {
-			gh,
-			git,
-			changesDir: path.resolve(projectRoot, config.docs.changesDir),
-			labels: config.labels,
-		})
+		expect(mocks.getStorage).toHaveBeenCalledWith(config.storage, projectRoot, git)
 	})
 
 	test('status constructs storage from config.storage with read-only dependencies', async () => {
 		const { statusChange } = await import('./status/index.ts')
-		const statusConfig = { ...config, storage: 'issue' }
+		const statusConfig = config
 		mocks.loadConfig.mockResolvedValue({ config: statusConfig, projectRoot, loaded: [] })
 		mocks.getStorage.mockReturnValue({ findChange: vi.fn(async () => null) })
 		const exit = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never)
 		const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true)
 		try {
 			await statusChange('missing')
-			expect(mocks.getStorage).toHaveBeenCalledWith('issue', expect.objectContaining({
-				gh: expect.any(Object),
-				git: expect.any(Object),
-				changesDir: path.resolve(projectRoot, config.docs.changesDir),
-				labels: config.labels,
-			}))
+			expect(mocks.getStorage).toHaveBeenCalledWith(config.storage, projectRoot, expect.any(Object))
 			expect(exit).toHaveBeenCalledWith(1)
 			expect(stderr.mock.calls.map(([text]) => text).join('')).toMatch(/Change 'missing' not found/)
 		} finally {

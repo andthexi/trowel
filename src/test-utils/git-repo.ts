@@ -43,19 +43,22 @@ type SetupTestRepoOptions = {
 export async function setupTestRepo(options: SetupTestRepoOptions = {}): Promise<TestRepo> {
 	const normalized = normalizeSetupTestRepoOptions(options)
 	const raw = await mkdtemp(path.join(tmpdir(), normalized.prefix))
-	const root = await realpath(raw)
-
-	await exec('git', ['-C', root, 'init', '-q', '-b', 'main'])
-	await exec('git', ['-C', root, 'config', 'user.email', 't@t.t'])
-	await exec('git', ['-C', root, 'config', 'user.name', 'T'])
-	await createInitialCommit(root, normalized.initialCommit)
-	await createBranches(root, normalized.branches)
-
-	return {
-		root,
-		cleanup: async () => {
-			await rm(root, { recursive: true, force: true })
-		},
+	try {
+		const root = await realpath(raw)
+		await exec('git', ['-C', root, 'init', '-q', '-b', 'main'])
+		await exec('git', ['-C', root, 'config', 'user.email', 't@t.t'])
+		await exec('git', ['-C', root, 'config', 'user.name', 'T'])
+		await createInitialCommit(root, normalized.initialCommit)
+		await createBranches(root, normalized.branches)
+		return { root, cleanup: () => rm(root, { recursive: true, force: true }) }
+	} catch (error) {
+		// raw is owned from allocation, even before canonicalization/initialization.
+		// Awaited Git commands have settled; never delete beneath pending bootstrap.
+		try { await rm(raw, { recursive: true, force: true }) }
+		catch (cleanupError) {
+			throw new AggregateError([error, cleanupError], `Test Repo bootstrap failed; owned directory cleanup also failed: ${raw}`)
+		}
+		throw error
 	}
 }
 
@@ -122,6 +125,20 @@ if (import.meta.vitest) {
 	const { stat } = await import('node:fs/promises')
 
 	describe('setupTestRepo', () => {
+		test('removes its owned temporary repo when Git bootstrap rejects before returning a cleanup handle', async () => {
+			const { randomUUID } = await import('node:crypto')
+			const { readdir } = await import('node:fs/promises')
+			const prefix = `trowel-bootstrap-failure-${randomUUID()}-`
+			try {
+				await expect(setupTestRepo({ prefix, branches: ['invalid branch name'] })).rejects.toThrow()
+				expect((await readdir(tmpdir())).filter((name) => name.startsWith(prefix))).toEqual([])
+			} finally {
+				// This test owns only the uniquely prefixed directories it requested.
+				for (const name of (await readdir(tmpdir())).filter((name) => name.startsWith(prefix)))
+					await rm(path.join(tmpdir(), name), { recursive: true, force: true })
+			}
+		})
+
 		test('initialises a repo on main with one commit and a README', async () => {
 			const repo = await setupTestRepo()
 			try {

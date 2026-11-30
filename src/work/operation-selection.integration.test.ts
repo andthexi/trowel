@@ -2,11 +2,12 @@ import { randomUUID } from 'node:crypto'
 import { readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 
-import { afterEach, describe, expect, test } from 'vitest'
+import { afterEach, beforeEach, describe, expect, test } from 'vitest'
 
 import { runCandidateGates } from './gates.ts'
 import { approveOperationCheckpoint, createOperationCheckpoint, selectAcceptedSliceIds, selectStoredActionableOperation } from './operations.ts'
 import { changeSchema, decisionSchema, findingSchema, gateSchema, receiptSchema, resourceSchema } from '../storages/models.ts'
+import { FixtureLifetime } from '../test-utils/fixture-lifetime.ts'
 import { createOperationControlFixture } from '../test-utils/operation-control-fixtures.ts'
 import { exec } from '../utils/shell.ts'
 
@@ -30,16 +31,31 @@ describe('authoritative current Operation selection', () => {
 			sliceScope: { changeId: '1', revisionId: fixture.operation.revisionId, graph: [{ id: '2', blockedBy: [] }] }, gateContext: fixture.gateContext })
 	}
 
-	test('selects a current approved Operation without changing authoritative store bytes', async () => {
-		const fixture = await createOperationControlFixture({ gate: true })
-		fixtures.push(fixture)
-		const approved = await approve(fixture)
-		const bytes = await readFile(fixture.filePath)
-
-		const selected = await selection(fixture, approved)
-
-		expect(selected).toEqual({ operation: approved, holds: [] })
-		expect(await readFile(fixture.filePath)).toEqual(bytes)
+	describe('current approved selection read-only contract', () => {
+		const lifetime = new FixtureLifetime()
+		let fixture: Awaited<ReturnType<typeof createOperationControlFixture>>
+		let approved: Awaited<ReturnType<typeof approve>>
+		beforeEach(async (context) => {
+			await lifetime.begin(context.signal)
+			await lifetime.run(async () => {
+				const started = performance.now()
+				fixture = await createOperationControlFixture({ gate: true })
+				lifetime.cleanup(() => fixture.close())
+				expect(performance.now() - started, 'Native selector prerequisite exceeded original 5000ms').toBeLessThanOrEqual(5000)
+			})
+		})
+		beforeEach(() => lifetime.run(async () => {
+			const started = performance.now()
+			approved = await approve(fixture)
+			expect(performance.now() - started, 'Checkpoint/approval prerequisite exceeded original 5000ms').toBeLessThanOrEqual(5000)
+		}))
+		afterEach(() => lifetime.drain())
+		test('selects a current approved Operation without changing authoritative store bytes', () => lifetime.run(async () => {
+			const bytes = await readFile(fixture.filePath)
+			const selected = await selection(fixture, approved)
+			expect(selected).toEqual({ operation: approved, holds: [] })
+			expect(await readFile(fixture.filePath)).toEqual(bytes)
+		}))
 	})
 
 	test('holds a genuinely approved Operation after an authentic Change close transition', async () => {

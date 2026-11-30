@@ -1,10 +1,14 @@
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { lstat, readFile, readlink } from 'node:fs/promises'
+import { lstat, readFile, readlink, realpath, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+import { PipeError, v } from 'valleyed'
 
 import { readControlledGit } from './git-read-controller.ts'
 import { readGitSourceMetadata } from './git-source-metadata.ts'
+import { validateJson } from './parse-json.ts'
 import { exec, parseSemver, tryExec } from './shell.ts'
 
 type VersionInfo = { installed: boolean; version?: string }
@@ -32,6 +36,45 @@ export type SourceStateObservation = {
 	ignored: string[]
 	transportExemptions: SourceTransportExemption[]
 }
+
+export type GitCommitObservation = { sha: string; tree: string; parents: string[] }
+export type ExactGitPublication = { commit: string; expectedBase: string; destinationBranch: string; worktreePath: string }
+export type GitAssemblyRequest = { source: string; base: string; method: 'merge' | 'squash' | 'rebase'; worktreePath: string; operationBranch?: string; transportPaths?: SourceTransportExemption[] }
+export type GitAssembly = {
+	source: GitCommitObservation; base: GitCommitObservation; method: GitAssemblyRequest['method'];
+	recipe: { kind: 'merge' | 'squash' | 'cherry-pick'; commits: string[] }; tree: string;
+	outcome: 'assembled' | 'no-diff'; commit: GitCommitObservation;
+}
+export type GitPublicationOps = {
+	/** Immutable object observation; does not infer provider provenance. */
+	readCommit(ref: string, worktreePath?: string): Promise<GitCommitObservation>
+	fetchCommit(sha: string): Promise<GitCommitObservation>
+	/** Exact remote readback. Command failure is unknown, never an absent branch. */
+	readRemoteBranch(branch: string): Promise<string | null>
+	/** Low-level publication primitive; caller separately admits Gate/approval/ownership. */
+	pushExactWithLease(request: ExactGitPublication): Promise<GitCommitObservation>
+	/** Caller owns a clean detached workspace at B; never publishes or authorizes. */
+	assembleIntegration(request: GitAssemblyRequest): Promise<GitAssembly>
+	createBranchRef(branch: string, commit: string): Promise<void>
+	readLinearReplay(head: string, count: number): Promise<GitCommitObservation[]>
+	readRefInventory(): Promise<Array<{ ref: string; sha: string }>>
+	stashScoped(paths: string[]): Promise<string | null>
+	applyScopedStash(stash: string): Promise<void>
+}
+
+const gitObjectIdPipe = v.string().pipe(v.custom((value) => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value), 'must be a complete Git object ID'))
+const readExactPublication = v.compile(v.object({
+	commit: gitObjectIdPipe, expectedBase: gitObjectIdPipe,
+	destinationBranch: v.string().pipe(v.custom((value) => value.length > 0, 'must name a destination branch')),
+	worktreePath: v.string().pipe(v.custom((value) => path.isAbsolute(value), 'must be an absolute workspace path')),
+}))
+const readGitCommit = v.compile(v.object({ sha: gitObjectIdPipe, tree: gitObjectIdPipe, parents: v.array(gitObjectIdPipe) }))
+const readAssemblyRequest = v.compile(v.object({ source: gitObjectIdPipe, base: gitObjectIdPipe,
+	method: v.in(['merge', 'squash', 'rebase'] as const),
+	operationBranch: v.optional(v.string()),
+	transportPaths: v.optional(v.array(v.object({ path: v.string(), executionId: v.string(), identity: v.object({ dev: v.number(), ino: v.number() }) }))),
+	worktreePath: v.string().pipe(v.custom((value) => path.isAbsolute(value), 'must be an absolute workspace path')),
+}))
 
 export type GitOps = {
 	// Environment
@@ -193,7 +236,7 @@ function preflightUnavailableError(destinationRef: string, sourceRef: string, ca
 	return new Error(`merge conflict preflight is unavailable for '${sourceRef}' into '${destinationRef}'; upgrade Git to a version that supports 'git merge-tree --write-tree'.${suffix}`)
 }
 
-export function createRepoGit(projectRoot: string): GitOps {
+export function createRepoGit(projectRoot: string): GitOps & GitPublicationOps {
 	const gitOrThrow = async (args: string[], cwd = projectRoot): Promise<string> => {
 		const r = await tryExec('git', ['-C', cwd, ...args])
 		if (!r.ok) throw r.error
@@ -208,6 +251,31 @@ export function createRepoGit(projectRoot: string): GitOps {
 				else reject(new Error(signal ? `git ${args.join(' ')} terminated by ${signal}` : `git ${args.join(' ')} exited with code ${String(code)}`))
 			})
 		})
+	}
+
+	const observeCommit = async (ref: string, cwd = projectRoot): Promise<GitCommitObservation> => {
+		// Resolve and read the immutable commit in one Git invocation. Peeling
+		// and end-of-options retain commit-only and literal-ref semantics.
+		const [sha, tree, parents] = (await gitOrThrow(['show', '-s', '--format=%H%n%T%n%P', '--end-of-options', `${ref}^{commit}`], cwd)).trimEnd().split('\n')
+		const result = readGitCommit({ sha, tree, parents: parents ? parents.split(' ') : [] })
+		if (result instanceof PipeError) throw new Error(`Git commit observation is malformed: ${JSON.stringify(result.messages)}`)
+		return result
+	}
+	const observeRemoteBranch = async (branch: string): Promise<string | null> => {
+		const ref = `refs/heads/${branch}`
+		await gitOrThrow(['check-ref-format', ref])
+		const lines = (await gitOrThrow(['ls-remote', '--heads', 'origin', ref])).trimEnd().split('\n').filter(Boolean)
+		if (lines.length === 0) return null
+		const entries = lines.map((line) => line.split('	'))
+		if (entries.length !== 1 || entries[0]![1] !== ref) throw new Error(`Remote destination '${ref}' readback is ambiguous.`)
+		const result = v.validate(gitObjectIdPipe, entries[0]![0])
+		if (!result.valid) throw new Error(`Remote destination '${ref}' has malformed object identity.`)
+		return result.value
+	}
+	const assertOwningRepository = async (workspace: string): Promise<void> => {
+		const common = async (cwd: string) => realpath((await gitOrThrow(['rev-parse', '--path-format=absolute', '--git-common-dir'], cwd)).trim())
+		const [owner, candidate] = await Promise.all([common(projectRoot), common(workspace)])
+		if (owner !== candidate) throw new Error('Integration workspace belongs to a different Git repository; refuse before assembly or publication.')
 	}
 
 	return {
@@ -339,6 +407,115 @@ export function createRepoGit(projectRoot: string): GitOps {
 		},
 		pushHeadTo: async (worktreePath, branch) => {
 			await gitOrThrow(['push', '-q', 'origin', `HEAD:refs/heads/${branch}`], worktreePath)
+		},
+		readCommit: observeCommit,
+		fetchCommit: async (sha) => {
+			const object = validateJson(gitObjectIdPipe, JSON.stringify(sha), 'Exact provider object')
+			try { return await observeCommit(object) } catch {
+				// Retrieve only immutable objects: no branch/ref reset, FETCH_HEAD,
+				// tags, checkout or inferred successful remote action.
+				await gitOrThrow(['fetch', '--no-write-fetch-head', '--no-tags', 'origin', object])
+				return observeCommit(object)
+			}
+		},
+		readRefInventory: async () => (await gitOrThrow(['for-each-ref', '--format=%(refname) %(objectname)'])).trim().split('\n').filter(Boolean).map((line) => {
+			const [ref, sha] = line.split(' ')
+			return validateJson(v.object({ ref: v.string(), sha: gitObjectIdPipe }), JSON.stringify({ ref, sha }), 'Ref inventory')
+		}),
+		readLinearReplay: async (head, count) => {
+			const size = validateJson(v.number().pipe(v.int()).pipe(v.gte(1)), JSON.stringify(count), 'Replay count')
+			const rows: GitCommitObservation[] = []
+			let current = await observeCommit(head)
+			for (let i = 0; i < size; i++) {
+				if (current.parents.length !== 1) throw new Error('Landed replay topology is nonlinear or missing; preserve method and hold.')
+				rows.unshift(current)
+				current = await observeCommit(current.parents[0]!)
+			}
+			return rows
+		},
+		readRemoteBranch: observeRemoteBranch,
+		createBranchRef: async (branch, commit) => {
+			const ref = `refs/heads/${branch}`
+			await gitOrThrow(['check-ref-format', ref])
+			const object = await observeCommit(commit)
+			await gitOrThrow(['update-ref', ref, object.sha, ''])
+		},
+		stashScoped: async (paths) => {
+			const selected = validateJson(v.array(v.string().pipe(v.custom((p) => p.length > 0 && !path.isAbsolute(p) && !p.split('/').includes('..'), 'must be a literal project-relative path'))), JSON.stringify(paths), 'Scoped stash paths')
+			if (!selected.length) return null
+			const previous = await tryExec('git', ['-C', projectRoot, 'rev-parse', '--verify', 'refs/stash'])
+			await gitOrThrow(['--literal-pathspecs', 'stash', 'push', '--include-untracked', '--', ...selected])
+			const current = await tryExec('git', ['-C', projectRoot, 'rev-parse', '--verify', 'refs/stash'])
+			if (!current.ok || previous.ok && current.stdout.trim() === previous.stdout.trim()) return null
+			return (await observeCommit(current.stdout.trim())).sha
+		},
+		applyScopedStash: async (stash) => {
+			const id = validateJson(gitObjectIdPipe, JSON.stringify(stash), 'Scoped stash identity')
+			await observeCommit(id)
+			// apply preserves the original immutable stash on success or failure;
+			// no identity-free pop/drop or fallback cleanup.
+			await gitOrThrow(['stash', 'apply', '--index', id])
+		},
+		assembleIntegration: async (request) => {
+			const assembly = readAssemblyRequest(request)
+			if (assembly instanceof PipeError) throw new Error(`Invalid Git assembly: ${JSON.stringify(assembly.messages)}`)
+			const { source, base, method, worktreePath } = assembly
+			await assertOwningRepository(worktreePath)
+			const [sourceObject, baseObject, head] = await Promise.all([
+				observeCommit(source, worktreePath), observeCommit(base, worktreePath), observeCommit('HEAD', worktreePath),
+			])
+			if (head.sha !== baseObject.sha || (await observeGitSourceState(worktreePath, assembly.transportPaths)).dirtyPaths.length)
+				throw new Error('Assembly workspace must be clean at the exact base; preserve its existing candidate and unfinished work.')
+			if ((await gitOrThrow(['rev-parse', '--abbrev-ref', 'HEAD'], worktreePath)).trim() !== (assembly.operationBranch ?? 'HEAD'))
+				throw new Error('Assembly requires an operation-owned detached workspace; do not switch an attached user branch.')
+			// merge-tree writes objects, not a checkout. Its exact B/H tree also
+			// catches replay losing source merge-resolution-only changes.
+			const testTree = (await gitOrThrow(['merge-tree', '--write-tree', baseObject.sha, sourceObject.sha], worktreePath)).trim().split('\n')[0]
+			const validatedTree = v.validate(gitObjectIdPipe, testTree)
+			if (!validatedTree.valid) throw new Error('Git assembly has no exact test tree; preserve the workspace.')
+			const tree = validatedTree.value
+			let commits = [sourceObject.sha]
+			if (method === 'rebase') {
+				const sharedBase = (await gitOrThrow(['merge-base', baseObject.sha, sourceObject.sha], worktreePath)).trim()
+				const replay = (await gitOrThrow(['rev-list', '--reverse', '--topo-order', '--parents', `${sharedBase}..${sourceObject.sha}`], worktreePath))
+					.trim().split('\n').filter(Boolean).map((line) => line.split(' '))
+				if (replay.some((entry, index) => entry.length !== 2 || entry[1] !== (index === 0 ? sharedBase : replay[index - 1]![0])))
+					throw new Error('Rebase assembly has unsupported nonlinear replay topology; preserve source history without a method fallback.')
+				commits = replay.map((entry) => entry[0]!)
+			}
+			const recipe: GitAssembly['recipe'] = { kind: method === 'rebase' ? 'cherry-pick' : method, commits }
+			const binding = { source: sourceObject, base: baseObject, method, recipe, tree }
+			if (tree === baseObject.tree) return { ...binding, outcome: 'no-diff', commit: baseObject }
+			if (method === 'merge') await gitOrThrow(['merge', '--no-ff', '-q', '-m', 'Integrate verified candidate', sourceObject.sha], worktreePath)
+			else if (method === 'squash') {
+				await gitOrThrow(['merge', '--squash', '-q', sourceObject.sha], worktreePath)
+				await gitOrThrow(['commit', '-q', '-m', 'Integrate verified candidate'], worktreePath)
+			} else for (const commit of commits) {
+				await gitOrThrow(['cherry-pick', '--no-commit', commit], worktreePath)
+				// Native cherry-pick skips pre-commit; explicit commit preserves
+				// the original author/message while running normal commit hooks.
+				await gitOrThrow(['commit', '-q', '-C', commit], worktreePath)
+			}
+			const result = await observeCommit('HEAD', worktreePath)
+			if (result.tree !== tree || (await observeGitSourceState(worktreePath, assembly.transportPaths)).dirtyPaths.length)
+				throw new Error('Assembled tree changed or differs from the exact B/H test tree; preserve the candidate for correction and renewed verification.')
+			return { ...binding, outcome: 'assembled', commit: result }
+		},
+		pushExactWithLease: async (request) => {
+			const publication = readExactPublication(request)
+			if (publication instanceof PipeError) throw new Error(`Invalid exact Git publication: ${JSON.stringify(publication.messages)}`)
+			const { commit, expectedBase, destinationBranch, worktreePath } = publication
+			await assertOwningRepository(worktreePath)
+			const ref = `refs/heads/${destinationBranch}`
+			await gitOrThrow(['check-ref-format', ref], worktreePath)
+			const candidate = await observeCommit(commit, worktreePath)
+			await observeCommit(expectedBase, worktreePath)
+			// A lease alone could authorize a history rewrite. Require ancestry too.
+			await gitOrThrow(['merge-base', '--is-ancestor', expectedBase, candidate.sha], worktreePath)
+			await gitOrThrow(['push', '-q', `--force-with-lease=${ref}:${expectedBase}`, 'origin', `${candidate.sha}:${ref}`], worktreePath)
+			const actual = await observeRemoteBranch(destinationBranch)
+			if (actual !== candidate.sha) throw new Error(`Git publication readback is unknown: '${ref}' is not the exact published commit '${candidate.sha}'. Preserve the candidate and reconcile; do not repeat publication.`)
+			return candidate
 		},
 		updateLocalBranchRef: async (branch, ref) => {
 			await gitOrThrow(['update-ref', `refs/heads/${branch}`, ref])
@@ -531,11 +708,23 @@ function normalizeBranchRef(ref: string): string {
 	return ref.startsWith('refs/heads/') ? ref.slice('refs/heads/'.length) : ref
 }
 
+// The assembly child needs only Git/source observation, not the full workflow,
+// store, assessment and provider module graph loaded by its owning parent.
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url) && process.argv[2] === '--internal-host-assembly') {
+	const outputPath = process.argv[3]!
+	const request = readAssemblyRequest(JSON.parse(process.argv[4]!))
+	if (request instanceof PipeError) throw new Error(`Invalid internal assembly request: ${JSON.stringify(request.messages)}`)
+	const output = JSON.parse(await readFile(outputPath, 'utf8')) as Record<string, unknown>
+	const identity = await stat(outputPath)
+	const assembly = await createRepoGit(request.worktreePath).assembleIntegration({ ...request, transportPaths: [{ path: outputPath, executionId: String(output.executionId), identity: { dev: identity.dev, ino: identity.ino } }] })
+	await writeFile(outputPath, JSON.stringify({ ...output, verdict: 'ready', explanation: 'Host assembled immutable integration candidate.', notes: assembly.outcome === 'no-diff' ? 'Verified no net tree change.' : '', assembly }))
+}
+
 if (import.meta.vitest) {
 	const { describe, test, expect, beforeEach, afterEach } = import.meta.vitest
 	const path = await import('node:path')
-	const { writeFile, readFile, stat, mkdir } = await import('node:fs/promises')
-	const { setupTestRepo } = await import('../test-utils/git-repo.ts')
+	const { writeFile, readFile, stat, mkdir, chmod } = await import('node:fs/promises')
+	const { setupTestRepo, setupTestRepoWithBare } = await import('../test-utils/git-repo.ts')
 	const { noopGitOps } = await import('../test-utils/git-ops-fixtures.ts')
 
 	describe('branchStableGitOps', () => {
@@ -571,6 +760,282 @@ if (import.meta.vitest) {
 			const v = await git.detectVersion()
 			expect(v.installed).toBe(true)
 			expect(v.version).toMatch(/^\d+\.\d+\.\d+$/)
+		})
+	})
+
+	describe('GitOps exact publication (real Git and private bare origin)', () => {
+		async function publicationFixture() {
+			const fixture = await setupTestRepoWithBare({ prefix: 'trowel-exact-publication-' })
+			const git = createRepoGit(fixture.work)
+			const base = await git.readCommit('HEAD')
+			await exec('git', ['-C', fixture.work, 'checkout', '-q', '-b', 'candidate'])
+			await writeFile(path.join(fixture.work, 'first.txt'), 'first\n')
+			await exec('git', ['-C', fixture.work, 'add', 'first.txt'])
+			await exec('git', ['-C', fixture.work, 'commit', '-q', '-m', 'first candidate'])
+			const first = await git.readCommit('HEAD')
+			await writeFile(path.join(fixture.work, 'second.txt'), 'second\n')
+			await exec('git', ['-C', fixture.work, 'add', 'second.txt'])
+			await exec('git', ['-C', fixture.work, 'commit', '-q', '-m', 'second candidate'])
+			const candidate = await git.readCommit('HEAD')
+			return { ...fixture, git, base, first, candidate,
+				request: { commit: first.sha, expectedBase: base.sha, destinationBranch: 'main', worktreePath: fixture.work } }
+		}
+
+		test('publishes exact immutable C rather than current HEAD and verifies remote readback with normal pre-push hooks', async () => {
+			const f = await publicationFixture()
+			try {
+				const marker = path.join(f.work, '.git', 'pre-push-observed')
+				const hook = path.join(f.work, '.git', 'hooks', 'pre-push')
+				await writeFile(hook, '#!/bin/sh\ncat > "$(git rev-parse --git-path pre-push-observed)"\n')
+				await chmod(hook, 0o755)
+				expect(await f.git.pushExactWithLease(f.request)).toEqual(f.first)
+				expect(await f.git.readRemoteBranch('main')).toBe(f.first.sha)
+				expect(await readFile(marker, 'utf8')).toContain(f.first.sha)
+				expect(await f.git.resolveRef('HEAD')).toBe(f.candidate.sha)
+				expect(f.first.parents).toEqual([f.base.sha])
+			} finally { await f.cleanup() }
+		})
+
+		test('refuses old-base drift even when ordinary fast-forward push would succeed', async () => {
+			const f = await publicationFixture()
+			try {
+				await exec('git', ['-C', f.work, 'push', '-q', 'origin', `${f.first.sha}:refs/heads/main`])
+				await expect(f.git.pushExactWithLease({ ...f.request, commit: f.candidate.sha })).rejects.toThrow()
+				expect(await f.git.readRemoteBranch('main')).toBe(f.first.sha)
+				// Both B and the advanced destination are ancestors of C. Ancestry
+				// or ordinary push success alone cannot prove approved-base identity.
+				expect(await f.git.isAncestor(f.base.sha, f.candidate.sha)).toBe(true)
+				expect(await f.git.isAncestor(f.first.sha, f.candidate.sha)).toBe(true)
+				await f.git.push('candidate:main')
+				expect(await f.git.readRemoteBranch('main')).toBe(f.candidate.sha)
+			} finally { await f.cleanup() }
+		})
+
+		test('refuses a history rewrite even with a matching explicit remote lease', async () => {
+			const f = await publicationFixture()
+			try {
+				await exec('git', ['-C', f.work, 'push', '-q', 'origin', `${f.candidate.sha}:refs/heads/main`])
+				await expect(f.git.pushExactWithLease({ ...f.request, expectedBase: f.candidate.sha, commit: f.base.sha })).rejects.toThrow()
+				expect(await f.git.readRemoteBranch('main')).toBe(f.candidate.sha)
+				expect(await f.git.readCommit('HEAD')).toEqual(f.candidate)
+			} finally { await f.cleanup() }
+		})
+
+		test('fences destination advancement inside the normal pre-push hook after initial observation', async () => {
+			const f = await publicationFixture()
+			try {
+				await exec('git', ['-C', f.work, 'push', '-q', 'origin', `${f.first.sha}:refs/heads/preserved`])
+				const hook = path.join(f.work, '.git', 'hooks', 'pre-push')
+				await writeFile(hook, `#!/bin/sh\ngit --git-dir="$2" update-ref refs/heads/main ${f.first.sha} ${f.base.sha}\n`)
+				await chmod(hook, 0o755)
+				await expect(f.git.pushExactWithLease({ ...f.request, commit: f.candidate.sha })).rejects.toThrow()
+				expect(await f.git.readRemoteBranch('main')).toBe(f.first.sha)
+				expect(await f.git.readCommit('HEAD')).toEqual(f.candidate)
+			} finally { await f.cleanup() }
+		})
+
+		test('successful push with a later destination advance is unknown readback, never exact publication success', async () => {
+			const f = await publicationFixture()
+			try {
+				await exec('git', ['-C', f.work, 'push', '-q', 'origin', `${f.candidate.sha}:refs/heads/preserved`])
+				const hook = path.join(f.bare, 'hooks', 'post-receive')
+				await writeFile(hook, `#!/bin/sh\nwhile read old new ref; do\n  if [ "$ref" = refs/heads/main ]; then\n    git update-ref refs/heads/main ${f.candidate.sha} "$new"\n  fi\ndone\n`)
+				await chmod(hook, 0o755)
+				await expect(f.git.pushExactWithLease(f.request)).rejects.toThrow(/publication readback is unknown/)
+				expect(await f.git.readRemoteBranch('main')).toBe(f.candidate.sha)
+				expect(await f.git.isAncestor(f.first.sha, f.candidate.sha)).toBe(true)
+			} finally { await f.cleanup() }
+		})
+
+		test('normal pre-push rejection leaves remote and local candidate unchanged', async () => {
+			const f = await publicationFixture()
+			try {
+				const hook = path.join(f.work, '.git', 'hooks', 'pre-push')
+				await writeFile(hook, '#!/bin/sh\nprintf "required hook refused\\n" >&2\nexit 1\n')
+				await chmod(hook, 0o755)
+				await expect(f.git.pushExactWithLease(f.request)).rejects.toThrow()
+				expect(await f.git.readRemoteBranch('main')).toBe(f.base.sha)
+				expect(await f.git.readCommit('HEAD')).toEqual(f.candidate)
+			} finally { await f.cleanup() }
+		})
+
+		test('refuses publication from a foreign repository before affecting either origin', async () => {
+			const f = await publicationFixture()
+			const foreign = await setupTestRepoWithBare({ prefix: 'trowel-foreign-publication-' })
+			try {
+				const foreignGit = createRepoGit(foreign.work)
+				const foreignBase = await foreignGit.readCommit('HEAD')
+				await expect(f.git.pushExactWithLease({ ...f.request, worktreePath: foreign.work })).rejects.toThrow(/different Git repository/)
+				expect(await f.git.readRemoteBranch('main')).toBe(f.base.sha)
+				expect(await foreignGit.readRemoteBranch('main')).toBe(foreignBase.sha)
+			} finally { await foreign.cleanup(); await f.cleanup() }
+		})
+
+		test('rejects nonliteral commit tokens and branch-stable mutation before publishing', async () => {
+			const f = await publicationFixture()
+			try {
+				await expect(f.git.pushExactWithLease({ ...f.request, commit: 'HEAD' })).rejects.toThrow(/Invalid exact Git publication/)
+				expect(Object.hasOwn(branchStableGitOps(f.git), 'pushExactWithLease')).toBe(false)
+				expect(await f.git.readRemoteBranch('main')).toBe(f.base.sha)
+			} finally { await f.cleanup() }
+		})
+
+		test('distinguishes exact branch absence from failed remote observation', async () => {
+			const f = await publicationFixture()
+			try {
+				expect(await f.git.readRemoteBranch('absent')).toBeNull()
+				await exec('git', ['-C', f.work, 'remote', 'set-url', 'origin', path.join(f.work, 'not-a-remote')])
+				await expect(f.git.readRemoteBranch('main')).rejects.toThrow()
+			} finally { await f.cleanup() }
+		})
+	})
+
+	describe('GitOps assembled method contract (real Git, no publication)', () => {
+		async function assemblyFixture() {
+			const fixture = await setupTestRepo({ prefix: 'trowel-assembly-' })
+			const git = createRepoGit(fixture.root)
+			const base = await git.readCommit('HEAD')
+			await exec('git', ['-C', fixture.root, 'checkout', '-q', '-b', 'source'])
+			await writeFile(path.join(fixture.root, 'feature.txt'), 'feature\n')
+			await exec('git', ['-C', fixture.root, 'add', 'feature.txt'])
+			await exec('git', ['-C', fixture.root, 'commit', '-q', '-m', 'source feature'])
+			const source = await git.readCommit('HEAD')
+			const workspace = path.join(fixture.root, 'assembled')
+			await git.worktreeAdd(workspace, base.sha)
+			return { ...fixture, git, base, source, workspace }
+		}
+
+		test.each(['merge', 'squash', 'rebase'] as const)('assembles %s with immutable source/base/recipe/tree and normal hooks without changing source refs', async (method) => {
+			const f = await assemblyFixture()
+			try {
+				const hook = path.join(f.root, '.git', 'hooks', method === 'merge' ? 'pre-merge-commit' : 'pre-commit')
+				await writeFile(hook, '#!/bin/sh\nprintf "normal assembly hook\\n" >> "$(git rev-parse --git-path assembly-hooks)"\n')
+				await chmod(hook, 0o755)
+				const result = await f.git.assembleIntegration({ source: f.source.sha, base: f.base.sha, method, worktreePath: f.workspace })
+				expect(result.outcome).toBe('assembled')
+				expect(result.source).toEqual(f.source)
+				expect(result.base).toEqual(f.base)
+				expect(result.tree).toBe(f.source.tree)
+				expect(result.recipe).toEqual({ kind: method === 'rebase' ? 'cherry-pick' : method, commits: [f.source.sha] })
+				expect(result.commit.parents).toEqual(method === 'merge' ? [f.base.sha, f.source.sha] : [f.base.sha])
+				expect(await f.git.readCommit('refs/heads/source')).toEqual(f.source)
+				expect(await f.git.resolveRef('HEAD')).toBe(f.source.sha)
+				expect(await readFile(path.join(f.workspace, 'feature.txt'), 'utf8')).toBe('feature\n')
+				const marker = (await exec('git', ['-C', f.workspace, 'rev-parse', '--git-path', 'assembly-hooks'])).stdout.trim()
+				expect(await readFile(path.resolve(f.workspace, marker), 'utf8')).toContain('normal assembly hook')
+			} finally { await f.cleanup() }
+		})
+
+		test('no-diff preserves exact base and source history without a synthetic merge or commit', async () => {
+			const f = await assemblyFixture()
+			try {
+				await f.git.worktreeAdd(path.join(f.root, 'no-diff'), f.source.sha)
+				const result = await f.git.assembleIntegration({ source: f.source.sha, base: f.source.sha, method: 'merge', worktreePath: path.join(f.root, 'no-diff') })
+				expect(result.outcome).toBe('no-diff')
+				expect(result.commit).toEqual(f.source)
+				expect(await f.git.readCommit('HEAD', path.join(f.root, 'no-diff'))).toEqual(f.source)
+			} finally { await f.cleanup() }
+		})
+
+		test('net-zero source commits are a no-diff outcome without inventing an integration commit', async () => {
+			const f = await assemblyFixture()
+			try {
+				await exec('git', ['-C', f.root, 'rm', 'feature.txt'])
+				await exec('git', ['-C', f.root, 'commit', '-q', '-m', 'remove source feature'])
+				const source = await f.git.readCommit('HEAD')
+				expect(source.sha).not.toBe(f.base.sha)
+				const result = await f.git.assembleIntegration({ source: source.sha, base: f.base.sha, method: 'squash', worktreePath: f.workspace })
+				expect(result.outcome).toBe('no-diff')
+				expect(result.source).toEqual(source)
+				expect(result.commit).toEqual(f.base)
+				expect(await f.git.readCommit('HEAD', f.workspace)).toEqual(f.base)
+			} finally { await f.cleanup() }
+		})
+
+		test('attached workspace is refused without switching the user checkout', async () => {
+			const f = await assemblyFixture()
+			try {
+				await exec('git', ['-C', f.workspace, 'checkout', '-q', '-b', 'attached'])
+				await expect(f.git.assembleIntegration({ source: f.source.sha, base: f.base.sha, method: 'merge', worktreePath: f.workspace })).rejects.toThrow(/operation-owned detached workspace/)
+				expect((await exec('git', ['-C', f.workspace, 'branch', '--show-current'])).stdout.trim()).toBe('attached')
+				expect(await f.git.currentBranch()).toBe('source')
+				expect(await f.git.readCommit('HEAD')).toEqual(f.source)
+			} finally { await f.cleanup() }
+		})
+
+		test('successful merge hook changing the assembled index preserves but refuses the changed candidate', async () => {
+			const f = await assemblyFixture()
+			try {
+				const hook = path.join(f.root, '.git', 'hooks', 'pre-merge-commit')
+				await writeFile(hook, '#!/bin/sh\nprintf "hook source mutation\\n" > hook-mutation.txt\ngit add hook-mutation.txt\n')
+				await chmod(hook, 0o755)
+				await expect(f.git.assembleIntegration({ source: f.source.sha, base: f.base.sha, method: 'merge', worktreePath: f.workspace })).rejects.toThrow(/Assembled tree changed/)
+				expect(await readFile(path.join(f.workspace, 'hook-mutation.txt'), 'utf8')).toBe('hook source mutation\n')
+				expect((await exec('git', ['-C', f.workspace, 'write-tree'])).stdout.trim()).not.toBe(f.source.tree)
+				expect(await f.git.statusShortIn(f.workspace)).toContain('hook-mutation.txt')
+				expect(await f.git.readCommit('refs/heads/source')).toEqual(f.source)
+			} finally { await f.cleanup() }
+		})
+
+		test('conflicting B/H assembly refuses before checkout mutation and preserves both refs', async () => {
+			const f = await assemblyFixture()
+			try {
+				await writeFile(path.join(f.root, 'README.md'), 'source\n')
+				await exec('git', ['-C', f.root, 'commit', '-q', '-am', 'source readme'])
+				const source = await f.git.readCommit('HEAD')
+				await writeFile(path.join(f.workspace, 'README.md'), 'destination\n')
+				await exec('git', ['-C', f.workspace, 'commit', '-q', '-am', 'destination readme'])
+				const base = await f.git.readCommit('HEAD', f.workspace)
+				await expect(f.git.assembleIntegration({ source: source.sha, base: base.sha, method: 'merge', worktreePath: f.workspace })).rejects.toThrow()
+				expect(await f.git.readCommit('HEAD', f.workspace)).toEqual(base)
+				expect(await readFile(path.join(f.workspace, 'README.md'), 'utf8')).toBe('destination\n')
+				expect(await f.git.isWorkingTreeCleanIn(f.workspace)).toBe(true)
+				expect(await f.git.readCommit('refs/heads/source')).toEqual(source)
+			} finally { await f.cleanup() }
+		})
+
+		test('dirty workspace is held with bytes/HEAD intact before assembly', async () => {
+			const f = await assemblyFixture()
+			try {
+				await writeFile(path.join(f.workspace, 'README.md'), 'unfinished user work\n')
+				await expect(f.git.assembleIntegration({ source: f.source.sha, base: f.base.sha, method: 'merge', worktreePath: f.workspace })).rejects.toThrow(/must be clean/)
+				expect(await readFile(path.join(f.workspace, 'README.md'), 'utf8')).toBe('unfinished user work\n')
+				expect(await f.git.readCommit('HEAD', f.workspace)).toEqual(f.base)
+			} finally { await f.cleanup() }
+		})
+
+		test('normal merge-hook failure preserves staged candidate and MERGE_HEAD instead of abort/reset', async () => {
+			const f = await assemblyFixture()
+			try {
+				const hook = path.join(f.root, '.git', 'hooks', 'pre-merge-commit')
+				await writeFile(hook, '#!/bin/sh\nexit 1\n')
+				await chmod(hook, 0o755)
+				await expect(f.git.assembleIntegration({ source: f.source.sha, base: f.base.sha, method: 'merge', worktreePath: f.workspace })).rejects.toThrow()
+				expect(await f.git.resolveRef('MERGE_HEAD', f.workspace)).toBe(f.source.sha)
+				expect(await readFile(path.join(f.workspace, 'feature.txt'), 'utf8')).toBe('feature\n')
+				expect(await f.git.readCommit('HEAD', f.workspace)).toEqual(f.base)
+				expect(await f.git.isWorkingTreeCleanIn(f.workspace)).toBe(false)
+			} finally { await f.cleanup() }
+		})
+
+		test('nonlinear replay with merge-only resolution content holds rebase before rewriting any history', async () => {
+			const f = await assemblyFixture()
+			try {
+				await exec('git', ['-C', f.root, 'checkout', '-q', '-b', 'side', f.base.sha])
+				await writeFile(path.join(f.root, 'side.txt'), 'side\n')
+				await exec('git', ['-C', f.root, 'add', 'side.txt'])
+				await exec('git', ['-C', f.root, 'commit', '-q', '-m', 'side'])
+				await exec('git', ['-C', f.root, 'checkout', '-q', 'source'])
+				await exec('git', ['-C', f.root, 'merge', '--no-ff', '--no-commit', 'side'])
+				await writeFile(path.join(f.root, 'merge-only.txt'), 'merge resolution content\n')
+				await exec('git', ['-C', f.root, 'add', 'merge-only.txt'])
+				await exec('git', ['-C', f.root, 'commit', '-q', '-m', 'merge with resolution'])
+				const source = await f.git.readCommit('HEAD')
+				await expect(f.git.assembleIntegration({ source: source.sha, base: f.base.sha, method: 'rebase', worktreePath: f.workspace })).rejects.toThrow(/unsupported nonlinear replay topology/)
+				expect(await f.git.readCommit('HEAD', f.workspace)).toEqual(f.base)
+				expect(await f.git.readCommit('refs/heads/source')).toEqual(source)
+				expect(await readFile(path.join(f.root, 'merge-only.txt'), 'utf8')).toBe('merge resolution content\n')
+			} finally { await f.cleanup() }
 		})
 	})
 

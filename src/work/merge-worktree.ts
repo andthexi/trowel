@@ -116,8 +116,11 @@ async function assertLocalDestinationNotCheckedOut(git: GitOps, destinationBranc
 async function ensurePreparedMergeWorktree(git: GitOps, worktree: MergeWorktree, log?: (msg: string) => void): Promise<void> {
 	const existing = await findRegisteredWorktree(git, worktree.worktreePath)
 	if (existing) {
-		log?.(`Warning: reusing existing merge worktree at ${worktree.worktreePath}; resetting it before merge.`)
-		await resetMergeWorktree(git, worktree)
+		if (!(await git.isWorkingTreeCleanIn(worktree.worktreePath))) throw new Error(`existing merge worktree '${worktree.worktreePath}' is not clean; preserve unfinished work before retrying`)
+		if (existing.branch !== null) throw new Error(`existing merge worktree '${worktree.worktreePath}' is attached to a branch; preserving it without checkout`)
+		const [head, destination] = await Promise.all([git.resolveRef('HEAD', worktree.worktreePath), git.resolveRef(worktree.destinationRef)])
+		if (head !== destination) throw new Error(`existing merge worktree '${worktree.worktreePath}' contains a different commit; preserve its candidate before retrying`)
+		log?.(`Reusing clean detached merge worktree at ${worktree.worktreePath} without resetting it.`)
 		return
 	}
 	await assertNoStaleWorktreePath(worktree.worktreePath)
@@ -140,13 +143,6 @@ async function samePath(a: string, b: string): Promise<boolean> {
 
 async function assertNoStaleWorktreePath(worktreePath: string): Promise<void> {
 	if (await pathExists(worktreePath)) throw new Error(`merge worktree path '${worktreePath}' already exists but is not a registered git worktree; move it aside before retrying`)
-}
-
-async function resetMergeWorktree(git: GitOps, worktree: MergeWorktree): Promise<void> {
-	await git.mergeAbortIn(worktree.worktreePath).catch(() => undefined)
-	await git.checkoutDetached(worktree.worktreePath, worktree.destinationRef)
-	await git.resetHard(worktree.worktreePath, worktree.destinationRef)
-	await git.cleanAll(worktree.worktreePath)
 }
 
 async function runDetachedMerge(args: RunDetachedMergeArgs): Promise<void> {
@@ -230,6 +226,45 @@ if (import.meta.vitest) {
 			await expect(prepareMergeWorktree({ projectRoot: '/tmp/project', changeId: '42', reservation: MERGE_CHANGE_WORKTREE, destinationBranch: 'main', sourceBranch: 'change-42', git })).rejects.toThrow(/README\.md/)
 			expect(calls).toEqual([])
 		})
+
+		test.each(['dirty', 'attached', 'different commit'] as const)('preserves an existing %s merge worktree without destructive Git calls', async (state) => {
+			const calls: string[] = []
+			const worktreePath = '/tmp/project/.trowel/worktrees/changes/42/__merge-change'
+			const git = remoteDestinationGit({
+				worktreeList: async () => [{ path: worktreePath, branch: state === 'attached' ? 'preserved' : null, head: 'existing' }],
+				isWorkingTreeCleanIn: async () => state !== 'dirty',
+				resolveRef: async (ref) => ref === 'HEAD' && state === 'different commit' ? 'preserved' : 'base',
+				mergeAbortIn: async () => { calls.push('abort') },
+				checkoutDetached: async () => { calls.push('checkout') },
+				resetHard: async () => { calls.push('reset') },
+				cleanAll: async () => { calls.push('clean') },
+				mergeNoFfIn: async () => { calls.push('merge') },
+				pushHeadTo: async () => { calls.push('push') },
+				updateLocalBranchRef: async () => { calls.push('update-ref') },
+			})
+			await expect(mergeBranchIntoDestinationWithWorktree({ projectRoot: '/tmp/project', changeId: '42', reservation: MERGE_CHANGE_WORKTREE,
+				destinationBranch: 'main', sourceBranch: 'source', git, mergeNoVerify: false })).rejects.toThrow(/Merge worktree preserved at/)
+			expect(calls).toEqual([])
+		})
+
+		test('reuses only a clean detached workspace already at the destination without abort/reset/clean/checkout', async () => {
+			const calls: string[] = []
+			const worktreePath = '/tmp/project/.trowel/worktrees/changes/42/__merge-change'
+			const git = remoteDestinationGit({
+				worktreeList: async () => [{ path: worktreePath, branch: null, head: 'base' }],
+				resolveRef: async () => 'base',
+				mergeAbortIn: async () => { calls.push('abort') },
+				checkoutDetached: async () => { calls.push('checkout') },
+				resetHard: async () => { calls.push('reset') },
+				cleanAll: async () => { calls.push('clean') },
+				mergeNoFfIn: async () => { calls.push('merge') },
+				pushHeadTo: async () => { calls.push('push') },
+				updateLocalBranchRef: async () => { calls.push('update-ref') },
+			})
+			await mergeBranchIntoDestinationWithWorktree({ projectRoot: '/tmp/project', changeId: '42', reservation: MERGE_CHANGE_WORKTREE,
+				destinationBranch: 'main', sourceBranch: 'source', git, mergeNoVerify: false })
+			expect(calls).toEqual(['merge', 'push', 'update-ref'])
+		})
 	})
 
 	describe('mergeBranchIntoDestinationWithWorktree (real git)', () => {
@@ -273,7 +308,7 @@ if (import.meta.vitest) {
 			expect(localMain).toBe(worktreeHead)
 		})
 
-		test('reuses an existing reserved worktree with a warning and clears failed merge state plus leftover files before retrying', async () => {
+		test('refuses reuse of a conflicted reserved worktree and preserves failed merge state plus unfinished files', async () => {
 			await writeFile(path.join(fixture.work, 'conflict.txt'), 'base\n')
 			await exec('git', ['-C', fixture.work, 'add', 'conflict.txt'])
 			await exec('git', ['-C', fixture.work, 'commit', '-q', '-m', 'main adds conflict base'])
@@ -288,15 +323,24 @@ if (import.meta.vitest) {
 			await expect(mergeBranchIntoDestinationWithWorktree({ ...args, sourceBranch: 'conflict-source' })).rejects.toThrow(/Merge worktree preserved at/)
 			const worktreePath = path.join(fixture.work, '.trowel', 'worktrees', 'changes', '42', MERGE_CHANGE_WORKTREE)
 			expect(await revParseMaybe(worktreePath, 'MERGE_HEAD')).toMatch(/^[0-9a-f]{40}$/)
-			await writeFile(path.join(worktreePath, 'leftover.txt'), 'remove me\n')
+			await writeFile(path.join(worktreePath, 'leftover.txt'), 'unfinished work\n')
+			const failedHead = await revParse(worktreePath, 'HEAD')
+			const failedMergeHead = await revParse(worktreePath, 'MERGE_HEAD')
+			const failedStatus = await git.statusShortIn(worktreePath)
+			const failedContent = await readFile(path.join(worktreePath, 'conflict.txt'), 'utf8')
+			const destinationBefore = await revParse(fixture.bare, 'main')
 
 			await createBranchCommit(fixture.work, 'clean-source', 'clean.txt', 'clean\n', 'origin/main')
-			await mergeBranchIntoDestinationWithWorktree({ ...args, sourceBranch: 'clean-source' })
+			const checkoutBefore = await currentBranch(fixture.work)
+			await expect(mergeBranchIntoDestinationWithWorktree({ ...args, sourceBranch: 'clean-source' })).rejects.toThrow(/existing merge worktree.*not clean/)
 
-			expect(logs.some((msg) => msg.includes('Warning: reusing existing merge worktree'))).toBe(true)
-			expect(await revParseMaybe(worktreePath, 'MERGE_HEAD')).toBeNull()
-			await expect(readFile(path.join(worktreePath, 'leftover.txt'), 'utf8')).rejects.toThrow()
-			expect(await readFile(path.join(worktreePath, 'clean.txt'), 'utf8')).toBe('clean\n')
+			expect(await revParse(worktreePath, 'HEAD')).toBe(failedHead)
+			expect(await revParse(worktreePath, 'MERGE_HEAD')).toBe(failedMergeHead)
+			expect(await git.statusShortIn(worktreePath)).toBe(failedStatus)
+			expect(await readFile(path.join(worktreePath, 'conflict.txt'), 'utf8')).toBe(failedContent)
+			expect(await readFile(path.join(worktreePath, 'leftover.txt'), 'utf8')).toBe('unfinished work\n')
+			expect(await revParse(fixture.bare, 'main')).toBe(destinationBefore)
+			expect(await currentBranch(fixture.work)).toBe(checkoutBefore)
 		})
 
 		test('handles an absent local destination branch by creating it at the pushed merge result', async () => {

@@ -58,6 +58,11 @@ export type GitPublicationOps = {
 	createBranchRef(branch: string, commit: string): Promise<void>
 	readLinearReplay(head: string, count: number): Promise<GitCommitObservation[]>
 	readRefInventory(): Promise<Array<{ ref: string; sha: string }>>
+	readPathInventory(): Promise<{ tracked: string[]; dirty: string[] }>
+	publishNewBranch(branch: string, commit: string): Promise<void>
+	updateBranchExact(branch: string, commit: string, expected: string): Promise<void>
+	readMergeTree(base: string, source: string): Promise<string>
+	assertWorkspaceOwnership(workspace: string): Promise<void>
 	stashScoped(paths: string[]): Promise<string | null>
 	applyScopedStash(stash: string): Promise<void>
 }
@@ -422,6 +427,30 @@ export function createRepoGit(projectRoot: string): GitOps & GitPublicationOps {
 			const [ref, sha] = line.split(' ')
 			return validateJson(v.object({ ref: v.string(), sha: gitObjectIdPipe }), JSON.stringify({ ref, sha }), 'Ref inventory')
 		}),
+		readPathInventory: async () => {
+			const [tracked, status] = await Promise.all([gitOrThrow(['ls-files', '-z']), gitOrThrow(['status', '--porcelain=v1', '-z', '--untracked-files=all'])])
+			return { tracked: [...new Set(tracked.split('\0').filter(Boolean))], dirty: [...new Set(parsePorcelainStatusPaths(Buffer.from(status)))] }
+		},
+		assertWorkspaceOwnership: assertOwningRepository,
+		updateBranchExact: async (branch, commit, expected) => {
+			const ref = `refs/heads/${branch}`
+			await gitOrThrow(['check-ref-format', ref])
+			const [next, before] = await Promise.all([observeCommit(commit), observeCommit(expected)])
+			await gitOrThrow(['update-ref', ref, next.sha, before.sha])
+			if ((await observeCommit(ref)).sha !== next.sha) throw new Error('Local branch readback changed; hold without another ref write.')
+		},
+		readMergeTree: async (base, source) => {
+			const [b, h] = await Promise.all([observeCommit(base), observeCommit(source)])
+			return validateJson(gitObjectIdPipe, JSON.stringify((await gitOrThrow(['merge-tree', '--write-tree', b.sha, h.sha])).trim().split('\n')[0]), 'Exact local assembly tree')
+		},
+		publishNewBranch: async (branch, commit) => {
+			const ref = `refs/heads/${branch}`
+			await gitOrThrow(['check-ref-format', ref])
+			const object = await observeCommit(commit)
+			if (await observeRemoteBranch(branch) !== null) throw new Error('Creation branch already exists remotely; preserve unknown ownership.')
+			await gitOrThrow(['push', '-q', `--force-with-lease=${ref}:`, 'origin', `${object.sha}:${ref}`])
+			if (await observeRemoteBranch(branch) !== object.sha) throw new Error('Creation branch readback is unknown; no overwrite/retry authorized.')
+		},
 		readLinearReplay: async (head, count) => {
 			const size = validateJson(v.number().pipe(v.int()).pipe(v.gte(1)), JSON.stringify(count), 'Replay count')
 			const rows: GitCommitObservation[] = []

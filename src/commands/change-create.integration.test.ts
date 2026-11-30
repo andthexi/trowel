@@ -6,8 +6,8 @@ import { promisify } from 'node:util'
 
 import { afterAll, beforeAll, describe, expect, test } from 'vitest'
 
-import { runChangeCreate } from './change-create'
-import { runChangeStart } from './change-start'
+import { runChangeCreate } from './legacy-creation.test-utils'
+import { runChangeStart } from './legacy-creation.test-utils'
 import { parseConfigJson } from '../config'
 import { createFileStorage } from '../storages/implementations/file'
 import { DEFAULT_GH_OPS } from '../test-utils/gh-ops-defaults'

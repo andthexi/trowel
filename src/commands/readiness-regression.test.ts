@@ -1,8 +1,7 @@
 import { expect, test } from 'vitest'
 
-import { runChangeCreate } from './change-create'
-import { runChangeStart } from './change-start'
 import { makeFakes } from './change-start.test-utils'
+import { runChangeCreate, runChangeStart } from './legacy-creation.test-utils'
 import { parseConfigJson } from '../config'
 import { createIssueStorage } from '../storages/implementations/issue'
 import { createGh } from '../utils/gh-ops'

@@ -1,8 +1,7 @@
 import { expect, test, vi } from 'vitest'
 
-import { runChangeCreate } from './change-create'
-import { runChangeStart } from './change-start'
 import { makeFakes } from './change-start.test-utils'
+import { runChangeCreate, runChangeStart } from './legacy-creation.test-utils'
 
 const spec = {
 	outcome: 'create-change',
@@ -94,7 +93,7 @@ test('reports partial Change identity and completed Slice ids without retrying',
 })
 
 test('creates caller JSON on the invocation target without Grill or prompts', async () => {
-	const { runChangeCreate } = await import('./change-create')
+	const { runChangeCreate } = await import('./legacy-creation.test-utils')
 	const { rt, calls, gitState } = makeFakes({ startChangeOut: null, currentBranch: 'develop', createSliceIds: ['12', '13'] })
 	rt.confirm = vi.fn(() => { throw new Error('must not prompt') })
 	rt.runInteractive = vi.fn(() => { throw new Error('must not launch a harness') })

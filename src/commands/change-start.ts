@@ -1,148 +1,48 @@
-import path from 'node:path'
+import { materialiseRepoChange, type RepoCreationRuntime } from './change-creation'
+import { resolveRepoGrill, type RepoGrillRuntime } from './grill-repo.ts'
+import { exitOnCommandError } from './runtime.ts'
+import { loadConfig, resolveHarnessForOperation } from '../config/index.ts'
+import { getConfiguredHarness } from '../harnesses/registry.ts'
+import { loadPrompt } from '../prompts/load.ts'
+import { grillSchema } from '../storages/models.ts'
+import { getStorage } from '../storages/registry.ts'
+import { createRepoGit } from '../utils/git-ops.ts'
+import { withInvocationClaim } from '../work/ownership.ts'
 
-import { materialiseChange, type CreatedChange } from './change-creation'
-import { resolveGrillSpec, type GrillSpecResult } from './grill-flow.ts'
-import { buildGrillCommandRuntime, exitOnCommandError } from './runtime.ts'
-import type { Storage } from '../storages/types.ts'
-import type { GitOps } from '../utils/git-ops.ts'
-import { parseStartChangeOut, type CreateChangeStartOut, type StartChangeOut } from '../work/start-change-out.ts'
-
-export type ChangeStartRuntime = {
-	projectRoot: string
-	storage: Storage
-	git: GitOps
-	changeStartPromptText: string
-	runInteractive: (opts: { promptText: string; cwd: string; initialPrompt?: string }) => Promise<void>
-	initialPrompt?: string
-	readStartChangeOut: () => Promise<string | null>
-	preflight: () => Promise<void>
-	stdout: (s: string) => void
-	confirm: (msg: string) => Promise<boolean>
-}
-
-type ChangeStartSpec = CreateChangeStartOut
-type ChangeStartGrillResult = GrillSpecResult<StartChangeOut>
-type CreatedChangeStart = CreatedChange
-
-export async function runChangeStart(rt: ChangeStartRuntime): Promise<void> {
-	const result = await resolveChangeStartSpec(rt)
-	try {
-		await handleChangeStartOutcome(rt, result)
-		await result.clearOut()
-	} catch (e) {
-		await result.recover()
-		throw e
-	}
-}
-
-function resolveChangeStartSpec(rt: ChangeStartRuntime): Promise<ChangeStartGrillResult> {
-	return resolveGrillSpec({
-		projectRoot: rt.projectRoot,
-		git: rt.git,
-		readOut: rt.readStartChangeOut,
-		preflight: rt.preflight,
-		stdout: rt.stdout,
-		confirm: rt.confirm,
-		parseOut: parseStartChangeOut,
-		printResumePreview: (spec) => printResumePreview(rt, spec),
-		runInteractive: () => rt.runInteractive({ promptText: rt.changeStartPromptText, cwd: rt.projectRoot, initialPrompt: rt.initialPrompt }),
-		missingOutMessage: 'Change not created. Working tree has grill changes; review with `git status`, then `git checkout .` to discard or stash/commit to keep.\n',
-		missingOutError: 'start-change-out.json missing — grill aborted',
-		resumePrompt: 'Continue with the spec above? (no → discard and start a fresh grill)',
-		invalidPrompt: 'Discard the invalid file and start a fresh grill? (no → abort)',
-		outFileName: 'start-change-out.json',
+export async function runChangeStart(rt: RepoGrillRuntime & RepoCreationRuntime): Promise<void> {
+	const result = await resolveRepoGrill(rt)
+	let changeId: string | null = null
+	if (result.spec.outcome === 'create-change') {
+		const created = await materialiseRepoChange(rt, result.spec, result.request.id)
+		changeId = created.changeId
+		rt.stdout(`Created Change ${changeId}\nChange branch: ${created.changeBranch}\n`)
+	} else if (result.spec.outcome === 'existing-change') rt.stdout(`Existing Change ${result.spec.changeId}: ${result.spec.reason}\nNo new Change created.\n`)
+	else rt.stdout(`No Change created. ${result.spec.reason}\n`)
+	await withInvocationClaim(rt.store, async () => {
+		const current = (await rt.store.read(grillSchema, result.request.id))!
+		await rt.store.transitionGrill(current, { ...current, resumeDisposition: 'accepted', materializedChangeId: changeId, updatedAt: new Date().toISOString() }, { kind: 'outcome-accepted', changeId })
 	})
 }
 
-async function handleChangeStartOutcome(rt: ChangeStartRuntime, result: ChangeStartGrillResult): Promise<void> {
-	if (result.spec.outcome === 'create-change') {
-		const created = await materialiseChange(rt, result, result.spec)
-		printCreatedChangeStart(rt, created)
-		return
-	}
-	if (result.spec.outcome === 'existing-change') {
-		await printExistingChangeStart(rt, result.spec.changeId, result.spec.reason)
-		return
-	}
-	printNoChangeStart(rt, result.spec.reason)
-}
-
-function printCreatedChangeStart(rt: ChangeStartRuntime, created: CreatedChangeStart): void {
-	rt.stdout(`\nCreated Change ${created.changeId}\n`)
-	rt.stdout(`Change branch: ${created.changeBranch} (you are now on it)\n`)
-	printCreatedChangeStartSlices(rt, created)
-	rt.stdout('\nReview `git status` for uncommitted files (CONTEXT/ADR edits from the grill, and on file storage, the Change/slice artifacts). Commit at your discretion.\n')
-	rt.stdout(`\nNext: trowel change work ${created.changeId}\n`)
-}
-
-async function printExistingChangeStart(rt: ChangeStartRuntime, changeId: string, reason: string): Promise<void> {
-	const change = await rt.storage.findChange(changeId)
-	if (!change) throw new Error(`start-change-out.json referenced missing Change '${changeId}'`)
-	rt.stdout(`\nExisting Change ${changeId} appears to cover this:\n`)
-	rt.stdout(`  ${change.title}\n`)
-	if (reason.trim()) rt.stdout(`\nReason: ${reason}\n`)
-	rt.stdout('\nNo new Change created.\n')
-	rt.stdout(`Inspect it with: trowel change status ${changeId}\n`)
-}
-
-function printNoChangeStart(rt: ChangeStartRuntime, reason: string): void {
-	rt.stdout('\nNo Change created.\n')
-	if (reason.trim()) rt.stdout(`Reason: ${reason}\n`)
-}
-
-function printCreatedChangeStartSlices(rt: ChangeStartRuntime, created: CreatedChangeStart): void {
-	if (created.realIds.length === 0) return
-	rt.stdout('Slices:\n')
-	for (const [i, slice] of created.spec.slices.entries()) rt.stdout(`  - ${created.realIds[i]} ${slice.title}\n`)
-}
-
-function printResumePreview(rt: ChangeStartRuntime, spec: ReturnType<typeof parseStartChangeOut>): void {
-	rt.stdout('\nFound existing .trowel/start-change-out.json from a prior run:\n')
-	if (spec.outcome === 'create-change') {
-		rt.stdout(`\n# ${spec.change.title}\n\n${spec.change.body}\n`)
-		printResumeSlices(rt, spec.slices)
-	} else if (spec.outcome === 'existing-change') {
-		rt.stdout(`\nExisting Change: ${spec.changeId}\nReason: ${spec.reason}\n`)
-	} else {
-		rt.stdout(`\nNo Change: ${spec.reason}\n`)
-	}
-	rt.stdout('\n')
-}
-
-function printResumeSlices(rt: ChangeStartRuntime, slices: ChangeStartSpec['slices']): void {
-	if (slices.length === 0) return
-	rt.stdout('\nSlices:\n')
-	for (const [i, slice] of slices.entries()) rt.stdout(resumeSliceLine(i, slice))
-}
-
-function resumeSliceLine(i: number, slice: ChangeStartSpec['slices'][number]): string {
-	const ready = slice.readyForAgent ? 'AFK' : 'HITL'
-	return `  ${i}. ${slice.title}  (${ready}${blockedBySuffix(slice)})\n`
-}
-
-function blockedBySuffix(slice: ChangeStartSpec['slices'][number]): string {
-	return slice.blockedBy.length > 0 ? ` blocked by [${slice.blockedBy.join(', ')}]` : ''
-}
-
 export async function changeStart(opts: { request?: string }): Promise<void> {
-	const rtBase = await buildGrillCommandRuntime('change start', 'start-change', 'start-change-out.json')
-	await exitOnCommandError('change start', () => runChangeStart({
-		projectRoot: rtBase.projectRoot,
-		storage: rtBase.storage,
-		git: rtBase.git,
-		changeStartPromptText: rtBase.promptText,
-		runInteractive: rtBase.runInteractive,
-		initialPrompt: opts.request,
-		readStartChangeOut: rtBase.readOut,
-		preflight: rtBase.preflight,
-		stdout: rtBase.stdout,
-		confirm: rtBase.confirm,
-	}))
+	await exitOnCommandError('change start', async () => {
+		const { config, projectRoot } = await loadConfig()
+		const harness = getConfiguredHarness({ harness: resolveHarnessForOperation(config, 'changeStart') }), store = await getStorage(config.storage, projectRoot, projectRoot, true)
+		const { confirm } = await import('@inquirer/prompts')
+		try { await runChangeStart({ projectRoot, store, git: createRepoGit(projectRoot), initialPrompt: opts.request,
+			changeStartPromptText: await loadPrompt('start-change'), stdout: (s) => { process.stdout.write(s) },
+			confirm: (message) => confirm({ message, default: false }),
+			preflight: async () => { if (!(await harness.detectVersion()).installed) throw new Error(`${harness.name} CLI not found`) },
+			launch: ({ cwd, promptText, initialPrompt }) => harness.spawnInteractive({ cwd, systemPrompt: promptText, initialPrompt }),
+		}) } finally { await store.close() }
+	})
 }
 
 if (import.meta.vitest) {
 	const { describe, test, expect } = import.meta.vitest
-	const { runChangeStart } = await import('./change-start.ts')
+	const { runChangeStart } = await import('./legacy-creation.test-utils.ts')
+	const { default: path } = await import('node:path')
+	type ChangeStartRuntime = import('./legacy-creation.test-utils.ts').ChangeStartRuntime
 	const { makeFakes } = await import('./change-start.test-utils.ts')
 	const { mkdtemp, mkdir, writeFile, readFile, rm, stat } = await import('node:fs/promises')
 	const { tmpdir } = await import('node:os')

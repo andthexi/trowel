@@ -144,7 +144,7 @@ export class WorkflowStore {
 			await store.#validateAllRecords()
 			const marker = await store.readMarkerOrNull()
 			if (marker) store.#assertIdentity(marker)
-			else if (options.initialize) await store.initialize()
+			else if (options.initialize) await store.withRunnerLock(async () => {}, true)
 			return store
 		} catch (error) {
 			await store.close().catch(() => undefined)
@@ -252,6 +252,24 @@ export class WorkflowStore {
 
 	async insertLane(record: StoredRecord<typeof laneSchema>): Promise<StoredRecord<typeof laneSchema>> { return this.insertProjection(laneSchema, record) }
 	async insertGrill(record: StoredRecord<typeof grillSchema>): Promise<StoredRecord<typeof grillSchema>> { return this.insertProjection(grillSchema, record) }
+	async transitionGrill(expected: StoredRecord<typeof grillSchema>, next: StoredRecord<typeof grillSchema>, event: Record<string, unknown>): Promise<StoredRecord<typeof grillSchema>> {
+		const admitted = this.#admit(grillSchema, next)
+		if (expected.initialRequest !== admitted.initialRequest || expected.createdAt !== admitted.createdAt
+			|| expected.materializedChangeId !== null && admitted.materializedChangeId !== expected.materializedChangeId
+			|| expected.acceptedOutcome !== null && admitted.acceptedOutcome !== expected.acceptedOutcome
+			|| expected.resumeDisposition !== 'pending' && admitted.resumeDisposition !== expected.resumeDisposition)
+			throw new WorkflowRepositoryError('identity-change', 'Grill original request/outcome/disposition history cannot be rewritten.')
+		return this.#transition(grillSchema, expected.id, expected, () => ({ ...admitted,
+			snapshot: { ...admitted.snapshot, history: [...(expected.snapshot.history as unknown[] ?? []), { ...event, at: admitted.updatedAt }] } }))
+	}
+	async transitionLane(expected: StoredRecord<typeof laneSchema>, next: StoredRecord<typeof laneSchema>, event: Record<string, unknown>): Promise<StoredRecord<typeof laneSchema>> {
+		const admitted = this.#admit(laneSchema, next)
+		if (expected.targetBranch !== admitted.targetBranch || expected.branch !== admitted.branch || expected.worktreePath !== admitted.worktreePath
+			|| expected.createdAt !== admitted.createdAt || expected.closedAt !== null && admitted.closedAt !== expected.closedAt)
+			throw new WorkflowRepositoryError('identity-change', 'Lane local identity/closed history cannot be rewritten.')
+		return this.#transition(laneSchema, expected.id, expected, () => ({ ...admitted,
+			metadata: { ...admitted.metadata, history: [...(expected.metadata.history as unknown[] ?? []), { ...event, at: new Date().toISOString() }] } }))
+	}
 	async insertFinding(record: StoredRecord<typeof findingSchema>): Promise<StoredRecord<typeof findingSchema>> { return this.insertProjection(findingSchema, record) }
 	async insertShippingRequest(record: StoredRecord<typeof shippingRequestSchema>): Promise<StoredRecord<typeof shippingRequestSchema>> { return this.insertProjection(shippingRequestSchema, record) }
 	async insertInitialSlice(record: SliceRecord): Promise<SliceRecord> {
@@ -450,7 +468,45 @@ export class WorkflowStore {
 		return this.appendReceiptAndTransition(changeSchema, record.id, expected, receipt, (current) => ({ ...current, changeBranch: record.changeBranch }))
 	}
 
-	/** The only path that may activate a revision; generic transitions retain immutable bindings. */
+	/** Complete a reserved creation exactly once. No generic transition can
+	 * activate a Revision; initial admission requires the full reserved graph. */
+	async completeInitialCreation(args: { change: ChangeRecord; slices: SliceRecord[]; revision: RevisionRecord; receipt: ReceiptRecord }): Promise<ChangeRecord> {
+		const change = this.#admit(changeSchema, args.change)
+		const slices = args.slices.map((slice) => this.#admit(sliceSchema, slice))
+		const revision = this.#admit(revisionSchema, args.revision)
+		const completion = this.#admit(receiptSchema, args.receipt)
+		this.#assertBinding(change.id, null, completion)
+		return this.#withSession(async () => {
+			const current = await this.read(changeSchema, change.id)
+			const existingSlices = (await this.list(sliceSchema)).filter((s) => s.changeId === change.id)
+			const planned = (await this.readHistory(receiptSchema)).filter((r) => r.changeId === change.id && r.kind === 'creation-reserved')
+			if (!current || current.activeRevisionId !== null || current.closedAt !== null || current.materialization.state !== 'pending'
+				|| !isDeepStrictEqual(current, change) || !isDeepStrictEqual(existingSlices, slices) || planned.length !== 1
+				|| planned[0]!.payload.revisionId !== revision.id || !isDeepStrictEqual(planned[0]!.payload.change, change)
+				|| !isDeepStrictEqual(planned[0]!.payload.slices, slices) || completion.kind !== 'creation-completed'
+				|| completion.payload.reservationId !== planned[0]!.id || completion.payload.revisionId !== revision.id)
+				throw new WorkflowRepositoryError('stale-transition', 'Initial creation must match its exact complete reserved snapshot.')
+			if (!change.changeBranch || slices.some((s) => !s.sliceBranch) || revision.changeId !== change.id || revision.parentRevisionId !== null || revision.revision !== '1')
+				throw new WorkflowRepositoryError('identity-change', 'Initial creation branch/revision ownership is incomplete.')
+			const snapshot = createRevisionSnapshot(change, slices)
+			const confirmations = (await this.readHistory(receiptSchema)).filter((r) => r.changeId === change.id && r.kind === 'creation-branch-confirmed')
+			for (const branch of [change.changeBranch, ...slices.map((s) => s.sliceBranch)]) {
+				if (confirmations.filter((r) => r.payload.branch === branch && r.payload.commit === change.materialization.base).length !== 1)
+					throw new WorkflowRepositoryError('stale-transition', 'Initial creation lacks exact confirmed branch materialization.')
+			}
+			if (!isDeepStrictEqual(snapshot.contract, revision.contract) || !isDeepStrictEqual(snapshot.blockerGraph, revision.blockerGraph)
+				|| (await this.list(operationSchema)).some((op) => op.changeId === change.id))
+				throw new WorkflowRepositoryError('stale-transition', 'Initial Revision differs from the reserved contract or already has Operations.')
+			await this.insertImmutable(revisionSchema, revision)
+			await this.insertImmutable(receiptSchema, completion)
+			const next = { ...change, activeRevisionId: revision.id, materialization: { ...change.materialization, state: 'complete', completedAt: completion.createdAt } }
+			await this.#repo.on(changeSchema).one().id(change.id).update(next)
+			if (!isDeepStrictEqual(await this.read(changeSchema, change.id), next)) throw new WorkflowRepositoryError('stale-transition', 'Initial creation readback differs.')
+			return next
+		})
+	}
+
+	/** Revision replacement requires approved proposal; generic bindings stay immutable. */
 	async activateApprovedRevision(args: {
 		changeId: string; expectedRevisionId: string; proposalId: string; digest: string; decisionId: string
 		activationRequestId: string; newRevisionId: string
@@ -805,10 +861,13 @@ export class WorkflowStore {
 		})
 	}
 
-	async withRunnerLock<T>(fn: () => Promise<T>): Promise<T> {
+	async withRunnerLock<T>(fn: () => Promise<T>, initialize = false): Promise<T> {
 		this.#assertOpen()
-		await this.readMarker()
-		return this.#repo.lock('trowelRunner', 'exclusive', fn)
+		if (!initialize) await this.readMarker()
+		return this.#repo.lock('trowelRunner', 'exclusive', async () => {
+			if (initialize && !await this.readMarkerOrNull()) await this.initialize()
+			return fn()
+		})
 	}
 
 	async close(): Promise<void> {

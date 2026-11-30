@@ -8,7 +8,7 @@ import { OrmLockError } from 'equipped/orm'
 import { PipeError, v } from 'valleyed'
 
 import { parseInputApplicationSnapshot } from './worktrees.ts'
-import { attemptSchema, candidateSchema, changeSchema, executionSchema, gateSchema, operationSchema, receiptSchema, resourceSchema, revisionSchema, validateStoredRecord, type AttemptRecord, type CandidateRecord, type ChangeRecord, type ExecutionRecord, type OperationRecord, type ReceiptRecord, type ResourceRecord, type RevisionRecord } from '../storages/models.ts'
+import { attemptSchema, candidateSchema, changeSchema, executionSchema, gateSchema, grillSchema, laneSchema, operationSchema, receiptSchema, resourceSchema, revisionSchema, validateStoredRecord, type AttemptRecord, type CandidateRecord, type ChangeRecord, type ExecutionRecord, type OperationRecord, type ReceiptRecord, type ResourceRecord, type RevisionRecord } from '../storages/models.ts'
 import type { WorkflowStore } from '../storages/workflow-store.ts'
 import { createRepoGit } from '../utils/git-ops.ts'
 import { withGitReadController } from '../utils/git-read-controller.ts'
@@ -517,15 +517,19 @@ export function assertStopAcknowledged(claim: WriterClaim, cessation?: AdmittedC
 		throw new OwnershipError('unknown-writer', `Writer '${claim.executionId ?? claim.resourceId}' is not proven stopped; preserve and hold resource '${claim.workspacePath}'.`, [claim])
 }
 
-export async function withInvocationClaim<T>(store: WorkflowStore, fn: (context: InvocationContext) => Promise<T>): Promise<T> {
+export async function withInvocationClaim<T>(store: WorkflowStore, fn: (context: InvocationContext) => Promise<T>, initialize = false): Promise<T> {
 	const invocationId = randomUUID()
 	try {
 		return await store.withRunnerLock(async () => {
+			const [grills, lanes] = await Promise.all([store.list(grillSchema), store.list(laneSchema)])
+			if (grills.some((r) => r.snapshot.writerState === 'running' || r.snapshot.writerState === 'unknown')
+				|| lanes.some((r) => r.metadata.writerState === 'running' || r.metadata.writerState === 'unknown'))
+				throw new OwnershipError('unknown-writer', 'Prior interactive Grill/Lane writer cessation is unproven; same-store effects held without PID inference.')
 			const context = { invocationId, storeIdentity: store.identity.filePath, startedAt: new Date().toISOString() }
 			const binding = await withGitReadController(() => fn(context))
 			if (store.identity.filePath !== context.storeIdentity) throw new OwnershipError('store-identity-changed', 'Selected workflow store identity changed during an effect-driving invocation; restart and explicitly select the intended store.')
 			return binding
-		})
+		}, initialize)
 	} catch (error) {
 		if (error instanceof OrmLockError && error.reason === 'busy') throw new OwnershipError('runner-busy', `Another Trowel invocation owns this workflow store. Inspect its owner/status; no second effect runner was started. ${error.message}`)
 		throw error

@@ -1,9 +1,11 @@
 import { mkdir, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 
-import type { Config } from '../../config'
+import { resolveHarnessForOperation, type Config } from '../../config'
 import { getConfiguredHarness } from '../../harnesses/registry.ts'
 import { loadPrompt } from '../../prompts/load.ts'
+import { laneSchema } from '../../storages/models.ts'
+import { getStorage } from '../../storages/registry.ts'
 import type { DeleteBranchPolicy } from '../../storages/types.ts'
 import { createRepoGit, type GitOps } from '../../utils/git-ops.ts'
 import { withMutationLock } from '../../utils/mutation-lock.ts'
@@ -18,6 +20,11 @@ import {
 	pathExists,
 	readLane,
 	writeLane,
+	startRepoLane,
+	parseRepoLaneTitle,
+	continueRepoLane,
+	closeRepoLane,
+	type RepoLaneRuntime,
 	type Lane,
 	type LaneState,
 } from '../../work/lanes.ts'
@@ -41,6 +48,7 @@ type LaneRuntime = {
 }
 
 async function runLaneStart(title: string, rt: LaneRuntime): Promise<void> {
+	if (!import.meta.vitest) throw new Error('Legacy Lane execution is test-only; use Repo-backed Lane commands.')
 	const trimmedTitle = title.trim()
 	if (!trimmedTitle) throw new Error('lane title is required')
 	await rt.assertHarnessInstalled()
@@ -120,6 +128,7 @@ function printStartedLane(lane: Lane, rt: LaneRuntime): void {
 }
 
 async function runLaneContinue(id: string, rt: LaneRuntime): Promise<void> {
+	if (!import.meta.vitest) throw new Error('Legacy Lane execution is test-only; use Repo-backed Lane commands.')
 	const lane = await requireExistingLane(rt.projectRoot, id)
 	if (lane.closedAt !== null) throw new Error(`Lane ${id} is closed`)
 	await rt.assertHarnessInstalled()
@@ -129,7 +138,7 @@ async function runLaneContinue(id: string, rt: LaneRuntime): Promise<void> {
 	await rt.runInteractive({ cwd: lane.worktreePath, promptText })
 }
 
-async function runLaneList(rt: LaneRuntime): Promise<void> {
+export async function runLaneList(rt: LaneRuntime): Promise<void> {
 	const lanes = await listLanes(rt.projectRoot)
 	if (lanes.length === 0) {
 		rt.stdout('No Lanes found.\n')
@@ -178,6 +187,7 @@ function displayPath(projectRoot: string, p: string): string {
 }
 
 async function runLaneClose(id: string, rt: LaneRuntime): Promise<void> {
+	if (!import.meta.vitest) throw new Error('Legacy Lane closure is test-only; use Repo-backed Lane commands.')
 	await withMutationLock(rt.projectRoot, () => closeLane(id, rt))
 }
 
@@ -434,7 +444,7 @@ function pathsEqual(a: string, b: string): boolean {
 	return path.resolve(a) === path.resolve(b)
 }
 
-async function buildLaneRuntime(commandName: string): Promise<LaneRuntime> {
+export async function buildLaneRuntime(commandName: string): Promise<LaneRuntime> {
 	const base = await loadCommandBase(commandName)
 	const { confirm } = await import('@inquirer/prompts')
 	const harness = getConfiguredHarness(base.config)
@@ -462,23 +472,48 @@ async function buildLaneRuntime(commandName: string): Promise<LaneRuntime> {
 }
 
 export async function laneStart(title: string): Promise<void> {
-	const rt = await buildLaneRuntime('lane start')
-	await exitOnCommandError('lane start', () => runLaneStart(title, rt))
+	await exitOnCommandError('lane start', () => {
+		const value = parseRepoLaneTitle(title)
+		return withRepoLaneRuntime('lane start', async (rt) => { await startRepoLane(rt, value) })
+	})
 }
 
 export async function laneContinue(id: string): Promise<void> {
-	const rt = await buildLaneRuntime('lane continue')
-	await exitOnCommandError('lane continue', () => runLaneContinue(id, rt))
+	await exitOnCommandError('lane continue', () => withRepoLaneRuntime('lane continue', async (rt) => { await continueRepoLane(rt, id) }))
 }
 
 export async function laneClose(id: string): Promise<void> {
-	const rt = await buildLaneRuntime('lane close')
-	await exitOnCommandError('lane close', () => runLaneClose(id, rt))
+	await exitOnCommandError('lane close', () => withRepoLaneRuntime('lane close', async (rt) => { await closeRepoLane(rt, id) }))
 }
 
 export async function laneList(): Promise<void> {
-	const rt = await buildLaneRuntime('lane list')
-	await exitOnCommandError('lane list', () => runLaneList(rt))
+	await exitOnCommandError('lane list', () => withRepoLaneRuntime('lane list', runRepoLaneList))
+}
+
+export async function runRepoLaneList(rt: Pick<RepoLaneRuntime, 'store' | 'stdout'>): Promise<void> {
+	const lanes = await rt.store.list(laneSchema)
+	for (const lane of lanes) {
+		const state = lane.closedAt ? 'closed' : lane.metadata.state !== 'ready' || lane.metadata.outputFailed
+			|| lane.metadata.writerState === 'unknown' || lane.metadata.writerState === 'running' ? 'held' : 'open'
+		rt.stdout(`${lane.id}	${state}	${lane.title}	${lane.branch}	${lane.targetBranch}\n`)
+	}
+	if (!lanes.length) rt.stdout('No Lanes found.\n')
+}
+
+async function withRepoLaneRuntime(command: string, fn: (rt: RepoLaneRuntime) => Promise<void>): Promise<void> {
+	const base = await loadCommandBase(command), store = await getStorage(base.config.storage, base.projectRoot, base.projectRoot, command === 'lane start')
+	const { confirm } = await import('@inquirer/prompts')
+	const harness = getConfiguredHarness({ harness: resolveHarnessForOperation(base.config, 'lane') })
+	try {
+		await fn({ store, projectRoot: base.projectRoot, invocationCwd: process.cwd(), git: createRepoGit(base.projectRoot), cwdGit: createRepoGit(process.cwd()),
+			stdout: (s) => { process.stdout.write(s) }, promptText: await loadPrompt('lane'),
+			confirm: async (message) => { if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error('Lane confirmation/commit editor requires an interactive terminal.'); return confirm({ message, default: false }) },
+			launch: async ({ cwd, promptText, initialPrompt }) => {
+				if (!(await harness.detectVersion()).installed) throw new Error(`${harness.name} CLI not found`)
+				return harness.spawnInteractive({ cwd, systemPrompt: promptText, initialPrompt })
+			}, copyToWorktree: (worktree) => copyWorktreeEntries(base.projectRoot, worktree, base.config.turn.copyToWorktree, (s) => process.stdout.write(s)),
+		})
+	} finally { await store.close() }
 }
 
 if (import.meta.vitest) {
@@ -514,6 +549,8 @@ if (import.meta.vitest) {
 
 		beforeEach(async () => {
 			root = await mkdtemp(path.join(tmpdir(), 'trowel-lane-command-'))
+			await mkdir(path.join(root, '.trowel'))
+			await writeFile(path.join(root, '.trowel/config.json'), JSON.stringify({ storage: { type: 'json', path: 'state.json' }, harness: { type: 'claude' } }))
 		})
 
 		afterEach(async () => {

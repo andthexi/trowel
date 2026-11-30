@@ -4,6 +4,8 @@ import path from 'node:path'
 
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
+import { spawnHarness, waitForChildExit } from '../harnesses/process.ts'
+
 const mocks = vi.hoisted(() => ({
 	loadConfig: vi.fn(),
 	createRepoGit: vi.fn(),
@@ -68,6 +70,9 @@ beforeEach(async () => {
 			await mkdir(worktreePath, { recursive: true })
 		}),
 		worktreeList: vi.fn(async () => worktrees),
+		readCommit: vi.fn(async () => ({ sha: 'a'.repeat(40), tree: 'b'.repeat(40), parents: [] })),
+		readRefInventory: vi.fn(async () => []),
+		assertWorkspaceOwnership: vi.fn(async () => {}),
 	}
 	mocks.loadConfig.mockResolvedValue({ config, projectRoot, loaded: [] })
 	mocks.createRepoGit.mockReturnValue(git)
@@ -120,15 +125,20 @@ describe('configured harness command boundaries', () => {
 	})
 
 	test('Lane start and continue use the configured binding without passing model/profile options', async () => {
+		boundHarness.spawnInteractive.mockImplementation(async () => {
+			const child = spawnHarness(process.execPath, ['-e', ''], { cwd: projectRoot, stdio: ['pipe', 'pipe', 'pipe'] })
+			child.stdout?.resume(); child.stderr?.resume(); child.stdin?.end()
+			return { child, waitForExit: waitForChildExit(child) }
+		})
 		const { laneStart, laneContinue } = await import('./lane/index.ts')
 		await laneStart('Configured Hermes lane')
 		await laneContinue('1')
-		expect(mocks.getConfiguredHarness).toHaveBeenCalledWith(config)
+		expect(mocks.getConfiguredHarness).toHaveBeenCalledWith({ harness: config.harness })
 		expect(boundHarness.spawnInteractive).toHaveBeenNthCalledWith(1, {
-			systemPrompt: 'role prompt', cwd: expect.stringContaining(path.join('.trowel', 'worktrees', 'lanes', '1')), initialPrompt: 'Configured Hermes lane',
+			systemPrompt: expect.stringContaining('role prompt'), cwd: expect.stringContaining(path.join('.trowel', 'worktrees', 'lanes', '1')), initialPrompt: 'Configured Hermes lane',
 		})
 		expect(boundHarness.spawnInteractive).toHaveBeenNthCalledWith(2, {
-			systemPrompt: 'role prompt', cwd: expect.stringContaining(path.join('.trowel', 'worktrees', 'lanes', '1')),
+			systemPrompt: expect.stringContaining('role prompt'), cwd: expect.stringContaining(path.join('.trowel', 'worktrees', 'lanes', '1')), initialPrompt: undefined,
 		})
 	})
 

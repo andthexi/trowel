@@ -4,6 +4,7 @@ import { lstat, realpath } from 'node:fs/promises'
 import path from 'node:path'
 import type { Readable } from 'node:stream'
 import { StringDecoder } from 'node:string_decoder'
+import { isDeepStrictEqual } from 'node:util'
 
 import { PipeError, v } from 'valleyed'
 
@@ -12,6 +13,7 @@ import { appliedInputObservationsPipe, producerTransportExemptions, readProducer
 import { assertOwningExecutionConfig, resolveActualExecutionWorkspaceBinding, type ExecutionWorkspaceBinding } from './execution.ts'
 import { acknowledgedGateCommands, assertGateCommandHistory } from './gate-command-history.ts'
 import { gatePhases, type GatePhase } from './gate-phase.ts'
+import type { OperationGateContext } from './operations.ts'
 import {
 	assertNoConflictingClaims,
 	isExactHumanConfirmationReceipt,
@@ -20,9 +22,11 @@ import {
 	readWriterClaim,
 	withInvocationClaim,
 	gateProducerProjection,
+	readHistoricalGateProducer,
 	type InvocationContext,
 	type WriterClaim,
 } from './ownership.ts'
+import { isCurrentOperationRevision } from './revisions.ts'
 import { observeAppliedInputContents, parseInputApplicationSnapshot, type AppliedInputObservation, type InputApplicationSnapshot } from './worktrees.ts'
 import { loadConfig, pathForProject, resolveStoragePath } from '../config/config.ts'
 import {
@@ -340,7 +344,11 @@ function gateReuseIdentity(binding: ProducerAdmission, request: GateRunRequest, 
 export async function assertCurrentCandidateGate(request: GateRunRequest & { gateId: string }): Promise<GateRecord> {
 	const projectRoot = await realpath(request.projectRoot), workspace = await realpath(request.workspace)
 	if (path.resolve(request.workspace) !== workspace || projectRoot !== request.store.identity.projectRoot) throw new Error('Current Gate owner/workspace differs.')
-	const binding = await readGateBinding(request.store, request.candidateId, request.attemptId, workspace)
+	const candidate = await request.store.read(candidateSchema, request.candidateId)
+	if (!candidate) throw new Error('Current Gate Candidate disappeared.')
+	const gateContext: OperationGateContext = { changeId: candidate.changeId, projectRoot, workspace, attemptId: request.attemptId,
+		step: request.step, gateId: request.gateId, candidateId: request.candidateId }
+	const binding = await readGateBinding(request.store, request.candidateId, request.attemptId, workspace, gateContext)
 	const resolution = await loadConfig(projectRoot), configPath = pathForProject(projectRoot)
 	if (resolution.projectRoot !== projectRoot || resolution.loaded[0]?.path !== configPath
 		|| resolveStoragePath(resolution.config, projectRoot) !== request.store.identity.filePath) throw new Error('Current Gate configuration owner/store differs.')
@@ -348,7 +356,7 @@ export async function assertCurrentCandidateGate(request: GateRunRequest & { gat
 	const source = await observeGitSourceState(workspace, gateTransportExemptions(binding)), sourceKey = sourceStateKey(source)
 	const identity = gateReuseIdentity(binding, request, projectRoot, configPath, policySha256)
 	const evidence = await tryReuseGate({ store: request.store, requestedGateId: request.gateId, request, binding, workspace, projectRoot,
-		configPath, policy, policySha256, sourceKey, currentAcceptance: true, ...identity })
+		configPath, policy, policySha256, sourceKey, currentAcceptance: true, currentGateContext: gateContext, ...identity })
 	const resources = await request.store.list(resourceSchema)
 	const resource = evidence ? resources.find((row) => row.kind === 'verification-gate' && row.metadata.gateId === evidence.gate.id) : null
 	const claim = resource ? readWriterClaim(resource) : null
@@ -359,7 +367,7 @@ export async function assertCurrentCandidateGate(request: GateRunRequest & { gat
 		|| resolveStoragePath(currentConfig.config, projectRoot) !== request.store.identity.filePath
 		|| JSON.stringify(currentConfig.config.work.gate) !== JSON.stringify(policy)) throw new Error('Current Gate policy/owner/store advanced before acceptance.')
 	return request.store.withSession(async () => {
-		const admission = await readCurrentBindingInSession(request.store, binding)
+		const admission = await readCurrentBindingInSession(request.store, binding, gateContext)
 		if (!admission.admissible || request.signal?.aborted) throw new Error('Current Gate durable admission stopped or changed before acceptance.')
 		const currentResource = await request.store.read(resourceSchema, resource.id), currentClaim = currentResource ? readWriterClaim(currentResource) : null
 		if (!currentResource || currentResource.state !== 'released' || !currentClaim
@@ -757,18 +765,21 @@ async function readGateBinding(
 	candidateId: string,
 	attemptId: string,
 	workspacePath: string,
+	gateContext?: OperationGateContext,
 ): Promise<ProducerAdmission> {
 	const candidate = await store.read(candidateSchema, candidateId)
 	if (!candidate) throw new Error(`Gate candidate '${candidateId}' is not persisted in the owning workflow store.`)
-	const [operation, change, revision, attempt] = await Promise.all([
+	const [initialOperation, change, revision, attempt] = await Promise.all([
 		store.read(operationSchema, candidate.operationId),
 		store.read(changeSchema, candidate.changeId),
 		store.read(revisionSchema, candidate.revisionId),
 		store.read(attemptSchema, attemptId),
 	])
+	let operation = initialOperation
 	if (!operation || operation.changeId !== candidate.changeId || operation.revisionId !== candidate.revisionId)
 		throw new Error(`Gate candidate '${candidate.id}' does not match its persisted Operation and Revision.`)
-	if (!change || change.activeRevisionId !== candidate.revisionId || !revision || revision.changeId !== candidate.changeId)
+	if (gateContext) operation = await resolveCurrentGateOperation(store, operation, gateContext)
+	if (!change || !await isCurrentOperationRevision(store, initialOperation!, change.activeRevisionId) || !revision || revision.changeId !== candidate.changeId)
 		throw new Error(`Gate candidate '${candidate.id}' is not bound to its persisted Change and active Revision.`)
 	if (operation.expectedBase !== candidate.baseSha)
 		throw new Error(`Gate candidate '${candidate.id}' base does not match its Operation start-base binding.`)
@@ -779,6 +790,19 @@ async function readGateBinding(
 	const workspace = await realpath(workspacePath)
 	if (workspace !== path.resolve(workspacePath)) throw new Error(`Gate workspace '${workspacePath}' is not its canonical physical path.`)
 	return readS3ProducerAdmission({ store, candidate, operation, change, revision, attempt, workspace })
+}
+
+async function resolveCurrentGateOperation(store: WorkflowStore, currentOperation: OperationRecord, gateContext: OperationGateContext): Promise<OperationRecord> {
+	let historical: Awaited<ReturnType<typeof readHistoricalGateProducer>> | null
+	try { historical = await readHistoricalGateProducer(store, gateContext.gateId) } catch { historical = null }
+	if (!historical) throw new Error('Current Gate has no exact immutable historical producer binding.')
+	const producerOperation = historical.projection.operation as OperationRecord
+	if (isDeepStrictEqual(currentOperation, producerOperation)) return producerOperation
+	const { readExactOperationCheckpointProducer } = await import('./operations.ts')
+	const exactProducer = await readExactOperationCheckpointProducer({ store, currentOperation, gateContext })
+	if (!exactProducer || !isDeepStrictEqual(exactProducer, producerOperation))
+		throw new Error('Current Operation differs from the immutable Gate producer and exact checkpoint binding chain.')
+	return producerOperation
 }
 
 async function readS3ProducerAdmission(args: {
@@ -977,6 +1001,19 @@ async function reconcileGateResourceClaims(store: WorkflowStore, workspace: stri
 
 async function gateResourceStopProof(store: WorkflowStore, resource: ResourceRecord, claim: WriterClaim): Promise<boolean> {
 	return store.withSession(() => gateResourceStopProofInSession(store, resource, claim)).catch(() => false)
+}
+
+/** Cessation only: does not accept Candidate/policy evidence or run commands. */
+export async function readStoppedGateResource(store: WorkflowStore, resource: ResourceRecord): Promise<ReceiptRecord> {
+	return store.withSession(async () => {
+		const claim = readWriterClaim(resource)
+		if (resource.kind !== 'verification-gate' || !claim || resource.state !== 'held' && resource.state !== 'released'
+			|| !isDeepStrictEqual(await store.read(resourceSchema, resource.id), resource)
+			|| !await gateResourceStopProofInSession(store, resource, claim)) throw new Error('Revision Gate cessation lacks exact stopped command/stream authority.')
+		const receipt = claim.stopReceiptId ? await store.read(receiptSchema, claim.stopReceiptId) : null
+		if (!receipt || receipt.kind !== 'verification-gate-terminal') throw new Error('Revision Gate cessation terminal is missing.')
+		return receipt
+	})
 }
 
 async function gateResourceStopProofInSession(store: WorkflowStore, resource: ResourceRecord, claim: WriterClaim, pendingRefusal = false): Promise<boolean> {
@@ -1248,6 +1285,7 @@ async function releaseGateResource(store: WorkflowStore, resource: ResourceRecor
 
 type GateReuseArgs = {
 	currentAcceptance?: boolean
+	currentGateContext?: OperationGateContext
 	store: WorkflowStore
 	requestedGateId: string
 	request: GateRunRequest
@@ -1306,7 +1344,8 @@ async function tryReuseGate(args: GateReuseArgs): Promise<{ gate: GateRecord; ex
 		|| execution.metadata.attemptOrdinal !== binding.attempt.ordinal
 		|| execution.metadata.sourceKey !== args.sourceKey || execution.metadata.inputKey !== args.inputKey
 		|| execution.metadata.policySha256 !== args.policySha256
-		|| execution.metadata.producerAdmissionKey !== producerAdmissionKey(binding)
+		|| execution.metadata.producerAdmissionKey !== (args.currentGateContext
+			? (await readHistoricalGateProducer(store, gate.id)).key : producerAdmissionKey(binding))
 		|| !isRecord(execution.metadata.finalAdmission) || execution.metadata.finalAdmission.admissible !== true
 		|| execution.metadata.finalAdmission.reason !== null || execution.metadata.outcomeSnapshot !== execution.outcome) return null
 	const truthfullyEmpty = args.policy.length === 0 && gate.status === 'empty' && execution.outcome === 'empty' && gate.commands.length === 0
@@ -1332,7 +1371,7 @@ async function tryReuseGate(args: GateReuseArgs): Promise<{ gate: GateRecord; ex
 	const [currentSource, currentInputs, currentAdmission] = await Promise.all([
 		observeGitSourceState(args.workspace, gateTransportExemptions(binding)),
 		observeAppliedInputContents(binding.inputs),
-		checkCurrentBinding(store, binding),
+		checkCurrentBinding(store, binding, args.currentGateContext),
 	])
 	if (sourceStateKey(currentSource) !== args.sourceKey || currentSource.head !== binding.candidate.sourceSha
 		|| currentSource.dirtyPaths.length !== 0 || currentSource.untracked.length !== 0
@@ -1383,7 +1422,7 @@ async function tryReuseGate(args: GateReuseArgs): Promise<{ gate: GateRecord; ex
 	// This session is the logical Stop/reuse fence; no history walk or child wait is
 	// performed while holding it.
 	return store.withSession(async () => {
-		const reuseAdmission = await readCurrentBindingInSession(store, binding)
+		const reuseAdmission = await readCurrentBindingInSession(store, binding, args.currentGateContext)
 		if (!reuseAdmission.admissible || request.signal?.aborted) return null
 		return { gate, executionId: execution.id }
 	}).catch(() => null)
@@ -1520,9 +1559,9 @@ async function makeGateFailureEvidence(args: {
 	}
 }
 
-async function checkCurrentBinding(store: WorkflowStore, binding: ProducerAdmission): Promise<Admission> {
+async function checkCurrentBinding(store: WorkflowStore, binding: ProducerAdmission, gateContext?: OperationGateContext): Promise<Admission> {
 	try {
-		return await store.withSession(() => readCurrentBindingInSession(store, binding))
+		return await store.withSession(() => readCurrentBindingInSession(store, binding, gateContext))
 	} catch (error) {
 		const reason = errorText(error)
 		return { admissible: false, reason: reason === 'Current Operation expected version changed.' || reason === 'Current Operation status changed.' ? reason : `Current Candidate admission chain/input freshness read failed: ${reason}` }
@@ -1530,7 +1569,7 @@ async function checkCurrentBinding(store: WorkflowStore, binding: ProducerAdmiss
 }
 
 /** Recheck mutable durable bindings without opening a nested Repo session or rereading immutable S3 history. */
-async function readCurrentBindingInSession(store: WorkflowStore, binding: ProducerAdmission): Promise<Admission> {
+async function readCurrentBindingInSession(store: WorkflowStore, binding: ProducerAdmission, gateContext?: OperationGateContext): Promise<Admission> {
 	try {
 		const candidate = await store.read(candidateSchema, binding.candidate.id)
 		if (!candidate) throw new Error(`Current Candidate '${binding.candidate.id}' disappeared.`)
@@ -1549,13 +1588,22 @@ async function readCurrentBindingInSession(store: WorkflowStore, binding: Produc
 		if (operation.status !== binding.operation.status)
 			return { admissible: false, reason: 'Current Operation status changed.' }
 		if (operation.changeId !== candidate.changeId || operation.revisionId !== candidate.revisionId
-			|| change.activeRevisionId !== candidate.revisionId || revision.changeId !== candidate.changeId || change.closedAt !== null
+			|| !await isCurrentOperationRevision(store, operation, change.activeRevisionId) || revision.changeId !== candidate.changeId || change.closedAt !== null
 			|| attempt.changeId !== operation.changeId || attempt.operationId !== operation.id
 			|| BigInt(attempt.ordinal) > BigInt(operation.attemptCount))
 			throw new Error('Current Candidate/Operation/Change/Revision/Attempt durable binding changed.')
 		if (operation.desiredControl !== 'running')
 			return { admissible: false, reason: `Current Operation durable control is ${operation.desiredControl}.`, requestedStop: operation.desiredControl === 'stopping' || operation.desiredControl === 'stopped' }
-		if (JSON.stringify(operation) !== JSON.stringify(binding.operation)
+		let operationMatches = JSON.stringify(operation) === JSON.stringify(binding.operation)
+		if (!operationMatches && gateContext) {
+			const { readExactOperationCheckpointProducer } = await import('./operations.ts')
+			const producerOperation = await readExactOperationCheckpointProducer({ store, currentOperation: operation, gateContext })
+			if (producerOperation && isDeepStrictEqual(producerOperation, binding.operation)) {
+				const history = await readHistoricalGateProducer(store, gateContext.gateId)
+				operationMatches = history.key === producerAdmissionKey({ ...binding, operation: producerOperation })
+			}
+		}
+		if (!operationMatches
 			|| JSON.stringify(change) !== JSON.stringify(binding.change)
 			|| JSON.stringify(revision) !== JSON.stringify(binding.revision)
 			|| JSON.stringify(attempt) !== JSON.stringify(binding.attempt)

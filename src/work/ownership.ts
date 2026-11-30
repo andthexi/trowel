@@ -85,9 +85,10 @@ async function readHistoricalGateProducerInSession(store: WorkflowStore, gateId:
 	const binding = readGateWorkspaceBinding(p.workspaceBinding)
 	if (binding instanceof PipeError || observations instanceof PipeError || !inputs) throw new Error('Historical Gate producer rejected: input/workspace scalars invalid')
 	const digest = (value: unknown): string => createHash('sha256').update(JSON.stringify(value)).digest('hex')
+	const { isCurrentOperationRevision } = await import('./revisions.ts')
 	require(p.kind === 's3-producer' && candidate.id === gate!.candidateId && candidate.changeId === gate!.changeId && candidate.operationId === operation.id
 		&& operation.changeId === change.id && operation.revisionId === revision.id && candidate.revisionId === revision.id && revision.changeId === change.id
-		&& change.activeRevisionId === revision.id && change.closedAt === null && operation.desiredControl === 'running'
+		&& await isCurrentOperationRevision(store, operation, change.activeRevisionId) && change.closedAt === null && operation.desiredControl === 'running'
 		&& operation.expectedBase === candidate.baseSha && attempt.operationId === operation.id && attempt.changeId === change.id
 		&& BigInt(attempt.ordinal) <= BigInt(operation.attemptCount) && binding.projectRoot === store.identity.projectRoot
 		&& binding.projectId === store.identity.projectId && binding.storeFilePath === store.identity.filePath,

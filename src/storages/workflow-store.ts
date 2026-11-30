@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 
 import { Repo, type RepoSurface } from 'equipped/orm'
@@ -21,6 +22,8 @@ import {
 	grillSchema,
 	laneSchema,
 	operationSchema,
+	proposalSchema,
+	decisionSchema,
 	resourceSchema,
 	shippingRequestSchema,
 	sliceSchema,
@@ -38,6 +41,7 @@ import {
 	type ReceiptRecord,
 	type ResourceRecord,
 	type RevisionRecord,
+	type ShippingRequestRecord,
 	type SliceRecord,
 	type GrantRecord,
 	type OutputChunkRecord,
@@ -48,6 +52,7 @@ import {
 	type StorageSchema,
 	type StoredRecord,
 } from './models.ts'
+import { authenticateRevisionProposal, createRevisionSnapshot, type RevisionCessation } from '../work/revisions.ts'
 
 export type WorkflowStoreIdentity = {
 	projectRoot: string
@@ -445,6 +450,221 @@ export class WorkflowStore {
 		return this.appendReceiptAndTransition(changeSchema, record.id, expected, receipt, (current) => ({ ...current, changeBranch: record.changeBranch }))
 	}
 
+	/** The only path that may activate a revision; generic transitions retain immutable bindings. */
+	async activateApprovedRevision(args: {
+		changeId: string; expectedRevisionId: string; proposalId: string; digest: string; decisionId: string
+		activationRequestId: string; newRevisionId: string
+	}): Promise<{ revision: RevisionRecord; change: ChangeRecord; slices: SliceRecord[]; receipt: ReceiptRecord; replayed: boolean }> {
+		this.#assertOpen()
+		const entry = v.compile(v.merge(
+			v.record(v.in(['changeId', 'expectedRevisionId', 'proposalId', 'digest', 'decisionId', 'activationRequestId', 'newRevisionId'] as const), v.any()),
+			v.object({ changeId: changeSchema.pkField.pipe, expectedRevisionId: revisionSchema.pkField.pipe, proposalId: proposalSchema.pkField.pipe,
+				digest: proposalSchema.fields.digest.pipe, decisionId: decisionSchema.pkField.pipe,
+				activationRequestId: receiptSchema.pkField.pipe, newRevisionId: revisionSchema.pkField.pipe }),
+		), { allErrors: true })(args)
+		if (entry instanceof PipeError) throw new WorkflowRepositoryError('invalid-record', `Invalid named revision activation request: ${entry.messages.map((message) => message.message ?? JSON.stringify(message)).join('; ')}`)
+		return this.#withSession(async () => {
+			await this.readMarker()
+			const currentChange = await this.read(changeSchema, args.changeId)
+			const priorActivation = await this.read(receiptSchema, args.activationRequestId)
+			if (priorActivation) {
+				const priorRevision = typeof priorActivation.payload.revisionId === 'string'
+					? await this.read(revisionSchema, priorActivation.payload.revisionId) : null
+				const currentRevision = currentChange?.activeRevisionId ? await this.read(revisionSchema, currentChange.activeRevisionId) : null
+				const revisions = await this.list(revisionSchema)
+				const history = await this.readHistory(receiptSchema)
+				const decisions = await this.readHistory(decisionSchema)
+				const proposal = await this.read(proposalSchema, args.proposalId)
+				const authority = proposal && currentChange && currentRevision && currentChange.closedAt === null
+					? authenticateRevisionProposal({ proposal, currentRevision, revisions, proposals: await this.list(proposalSchema), currentRevisionId: currentChange.activeRevisionId,
+						currentSnapshot: createRevisionSnapshot(currentChange, (await this.list(sliceSchema)).filter((row) => row.changeId === args.changeId), currentRevision),
+						receipts: history, decisions }) : null
+			if (!currentChange || currentChange.closedAt !== null || !proposal || !priorRevision || !currentRevision || priorActivation.kind !== 'revision-activated'
+					|| priorActivation.changeId !== args.changeId || priorActivation.operationId !== null || priorActivation.sourceId !== null || priorActivation.baseId !== null
+					|| priorActivation.payload.proposalId !== args.proposalId || priorActivation.payload.expectedRevisionId !== args.expectedRevisionId
+					|| priorActivation.payload.digest !== args.digest || priorActivation.payload.decisionId !== args.decisionId
+					|| priorActivation.payload.revisionId !== args.newRevisionId || priorActivation.payload.requestId !== args.activationRequestId
+					|| priorRevision.parentRevisionId !== args.expectedRevisionId || authority?.state !== 'activated'
+					|| authority.activation?.receiptId !== priorActivation.id || authority.activation.revisionId !== priorRevision.id)
+					throw new WorkflowRepositoryError('record-conflict', 'Revision activation request ID is already bound to conflicting or unauthenticated history.')
+				const currentSlices = (await this.list(sliceSchema)).filter((row) => row.changeId === args.changeId)
+				if (!isDeepStrictEqual(currentChange.activeRevisionId, currentRevision.id)
+					|| !isDeepStrictEqual(createRevisionSnapshot(currentChange, currentSlices, currentRevision), {
+						contract: currentRevision.contract, blockerGraph: currentRevision.blockerGraph,
+					})) throw new WorkflowRepositoryError('stale-transition', 'Current Revision projection is not coherent for activation replay.')
+				return { revision: priorRevision, change: currentChange, slices: currentSlices, receipt: priorActivation, replayed: true }
+			}
+			if (!currentChange || currentChange.closedAt !== null || currentChange.activeRevisionId !== args.expectedRevisionId)
+				throw new WorkflowRepositoryError('stale-transition', 'Revision activation Change is missing, closed, or no longer on the expected active Revision.')
+			const proposal = await this.read(proposalSchema, args.proposalId)
+			const [revisions, slices, receipts, decisions] = await Promise.all([this.list(revisionSchema), this.list(sliceSchema),
+				this.readHistory(receiptSchema), this.readHistory(decisionSchema)])
+			const oldRevision = await this.read(revisionSchema, args.expectedRevisionId)
+			const currentSlices = slices.filter((row) => row.changeId === args.changeId)
+			const proposalAuthority = proposal && authenticateRevisionProposal({ proposal, currentRevision: oldRevision, revisions,
+				currentRevisionId: currentChange.activeRevisionId, currentSnapshot: createRevisionSnapshot(currentChange, currentSlices, oldRevision ?? undefined), receipts, decisions })
+			if (!proposal || proposal.changeId !== args.changeId || proposal.expectedRevisionId !== args.expectedRevisionId
+				|| proposal.digest !== args.digest || !oldRevision || oldRevision.changeId !== args.changeId
+				|| proposalAuthority?.state !== 'approved-pending-activation' || !proposalAuthority.pendingActivation
+				|| proposalAuthority.pendingActivation.decisionId !== args.decisionId)
+				throw new WorkflowRepositoryError('stale-transition', 'Revision activation lacks the exact authenticated approved pending binding.')
+			const pending = proposalAuthority.pendingActivation
+			const decision = decisions.find((row) => row.id === pending.decisionId)
+			const approval = receipts.find((row) => row.kind === 'revision-proposal-approved' && row.payload.proposalId === proposal.id
+				&& row.payload.decisionId === pending.decisionId)
+			const admission = receipts.find((row) => row.id === pending.admissionId)
+			if (!decision || !approval || !admission) throw new WorkflowRepositoryError('stale-transition', 'Revision activation approval chain disappeared during admission.')
+			const after = pending.after
+			const changeRevisions = revisions.filter((row) => row.changeId === args.changeId)
+			const nextOrdinal = (changeRevisions.reduce((max, row) => BigInt(row.revision) > max ? BigInt(row.revision) : max, 0n) + 1n).toString()
+			if (changeRevisions.some((row) => row.id === args.newRevisionId))
+				throw new WorkflowRepositoryError('record-conflict', 'New Revision ID or monotonic ordinal conflicts with stored Revision history.')
+			const afterContract = after.contract as Record<string, unknown>
+			const oldContract = oldRevision.contract as Record<string, unknown>
+			if ((afterContract.change as Record<string, unknown>).targetBranch !== currentChange.targetBranch)
+				throw new WorkflowRepositoryError('identity-change', 'Revision activation cannot change immutable Change Target branch identity.')
+			const oldSliceContracts = oldContract.slices as Record<string, Record<string, unknown>>
+			const newSliceContracts = afterContract.slices as Record<string, Record<string, unknown>>
+			const addedIds = Object.keys(newSliceContracts).filter((id) => !Object.hasOwn(oldSliceContracts, id))
+			if (addedIds.some((id) => slices.some((row) => row.id === id))) throw new WorkflowRepositoryError('record-conflict', 'Added Slice ID is already used; preserved historical Slice IDs cannot be recycled.')
+			const nextChange = this.#admit(changeSchema, { ...currentChange, title: (afterContract.change as Record<string, unknown>).title as string,
+				body: (afterContract.change as Record<string, unknown>).body as string, activeRevisionId: args.newRevisionId })
+			const updatedSlices = currentSlices.map((prior) => {
+				const contract = newSliceContracts[prior.id]
+				if (!contract) return prior
+				return this.#admit(sliceSchema, { ...prior, title: contract.title, body: contract.body, blockedBy: contract.blockedBy,
+					readyForAgent: contract.readyForAgent })
+			})
+			for (const prior of currentSlices) {
+				const next = updatedSlices.find((row) => row.id === prior.id)
+				const contract = newSliceContracts[prior.id]
+				if (!contract) {
+					if (!isDeepStrictEqual(next, prior)) throw new WorkflowRepositoryError('identity-change', 'Retired Slice history changed.')
+					continue
+				}
+				if (!next || next.title !== contract.title || next.body !== contract.body
+					|| !isDeepStrictEqual(next.blockedBy, contract.blockedBy) || next.readyForAgent !== contract.readyForAgent
+					|| next.id !== prior.id || next.changeId !== prior.changeId || next.createdAt !== prior.createdAt
+					|| next.sliceBranch !== prior.sliceBranch || next.closedAt !== prior.closedAt
+					|| next.implementedAt !== prior.implementedAt || next.auditedAt !== prior.auditedAt
+					|| !isDeepStrictEqual(next.materialization, prior.materialization))
+					throw new WorkflowRepositoryError('identity-change', 'Activated Slice projection changes history or differs from the approved contract.')
+			}
+
+			for (const id of addedIds) {
+				const contract = newSliceContracts[id]!
+				updatedSlices.push(this.#admit(sliceSchema, { id, changeId: args.changeId, title: contract.title, body: contract.body,
+					blockedBy: contract.blockedBy, readyForAgent: contract.readyForAgent, sliceBranch: null, createdAt: new Date().toISOString(),
+					closedAt: null, implementedAt: null, auditedAt: null, materialization: {} }))
+			}
+			const requests = (await this.list(shippingRequestSchema)).filter((row) => row.changeId === args.changeId)
+			const scopeChanged = !isDeepStrictEqual(oldRevision.contract, after.contract)
+			const updatedRequests = requests.map((row) => scopeChanged && (row.state === 'active' || row.state === 'waiting')
+				? this.#admit(shippingRequestSchema, { ...row, state: 'suspended' as const, updatedAt: new Date().toISOString() }) : row)
+			const requestsById = new Map(updatedRequests.map((row) => [row.id, row]))
+			for (const prior of requests) {
+				const next = requestsById.get(prior.id)
+				const suspend = scopeChanged && (prior.state === 'active' || prior.state === 'waiting')
+				if (!next || next.id !== prior.id || next.changeId !== prior.changeId || next.revisionId !== prior.revisionId
+					|| !isDeepStrictEqual(next.scope, prior.scope) || next.createdAt !== prior.createdAt
+					|| next.state !== (suspend ? 'suspended' : prior.state))
+					throw new WorkflowRepositoryError('identity-change', 'Revision activation must preserve request intent and suspend only active/waiting scope-bound requests.')
+			}
+
+			// Affected history requires exact cessation; unrelated writers require
+			// authenticated mapping through every intervening approved revision.
+			const operations = (await this.list(operationSchema)).filter((row) => row.changeId === args.changeId)
+			const [resources, executions, attempts] = await Promise.all([this.list(resourceSchema), this.list(executionSchema), this.list(attemptSchema)])
+			const receiptHistory = await this.readHistory(receiptSchema)
+			const affectedSlices = new Set(pending.impact.sliceIds)
+			const affectedOperations = operations.filter((row) => affectedSlices.size === 0 || row.sliceIds.length === 0
+				|| row.sliceIds.some((id) => affectedSlices.has(id)))
+			const affectedOperationIds = new Set(affectedOperations.map((row) => row.id))
+			const affectedHistory = resources.some((row) => row.changeId === args.changeId && affectedOperationIds.has(row.operationId))
+				|| executions.some((row) => row.changeId === args.changeId && affectedOperationIds.has(row.operationId))
+				|| attempts.some((row) => row.changeId === args.changeId && affectedOperationIds.has(row.operationId))
+				|| receiptHistory.some((row) => row.changeId === args.changeId && row.operationId !== null
+					&& affectedOperationIds.has(row.operationId) && (row.kind.startsWith('execution-') || row.kind === 'attempt-consumed'
+						|| row.kind === 'failure-attempt-planned'))
+			const { isCurrentOperationRevision } = await import('../work/revisions.ts')
+			const unchangedCandidates = operations.filter((row) => !affectedOperationIds.has(row.id)
+				&& row.sliceIds.length > 0 && isDeepStrictEqual(pending.before.contract.change, pending.after.contract.change)
+				&& row.sliceIds.every((id) => isDeepStrictEqual(pending.before.contract.slices[id], pending.after.contract.slices[id])))
+			const unchangedOperations: StoredRecord<typeof operationSchema>[] = []
+			for (const row of unchangedCandidates) if (await isCurrentOperationRevision(this, row, oldRevision.id)) unchangedOperations.push(row)
+			const mappedOperationIds = new Set(unchangedOperations.map((row) => row.id))
+			const activeUnmappedResource = resources.some((row) => row.changeId === args.changeId && !affectedOperationIds.has(row.operationId)
+				&& !mappedOperationIds.has(row.operationId) && row.state !== 'released')
+		const activeUnmappedExecution = executions.some((row) => row.changeId === args.changeId && !affectedOperationIds.has(row.operationId)
+			&& !mappedOperationIds.has(row.operationId))
+			const { isExactHumanConfirmationReceipt, isExactUnknownWriterCheckpoint, readWriterClaim } = await import('../work/ownership.ts')
+			const unknownUnmappedWriter = receiptHistory.some((row) => {
+				if (row.changeId !== args.changeId || row.kind !== 'execution-writer-unknown') return false
+				const resource = resources.find((resource) => resource.id === row.payload.resourceId && resource.changeId === args.changeId && resource.operationId === row.operationId)
+				const claim = resource ? readWriterClaim(resource) : null
+				const operation = operations.find((operation) => operation.id === row.operationId)
+				if (!resource || !claim || !operation || claim.phase !== 'stopped' || claim.humanStoppedConfirmed !== true
+					|| claim.executionId !== row.payload.executionId || claim.checkpointId !== row.id || !claim.humanConfirmationReceiptId) return true
+				const expected = { resourceId: resource.id, executionId: claim.executionId!, checkpointId: row.id, changeId: args.changeId,
+					operationId: operation.id, sourceId: operation.expectedSource, baseId: operation.expectedBase, revisionId: claim.revisionId,
+					invocationId: claim.invocationId, attemptId: claim.attemptId, workspacePath: resource.path, destinationKey: claim.destinationKey }
+				return !isExactUnknownWriterCheckpoint(row, expected) || !isExactHumanConfirmationReceipt(
+					receiptHistory.find((receipt) => receipt.id === claim.humanConfirmationReceiptId) ?? null, expected)
+			})
+			if (activeUnmappedResource || activeUnmappedExecution || unknownUnmappedWriter)
+				throw new WorkflowRepositoryError('stale-transition', 'Unmapped or unknown writers require exact unchanged-contract mapping; activation remains pending.')
+			let cessation: RevisionCessation | null = null
+			if (affectedHistory) {
+				const { readRevisionCessation } = await import('../work/revisions.ts')
+				cessation = await readRevisionCessation({ store: this, changeId: args.changeId, proposalId: args.proposalId,
+					expectedRevisionId: args.expectedRevisionId, digest: args.digest, decisionId: args.decisionId })
+			}
+
+			const newRevision = this.#admit(revisionSchema, { id: args.newRevisionId, changeId: args.changeId, revision: nextOrdinal,
+				parentRevisionId: oldRevision.id, contract: after.contract, blockerGraph: after.blockerGraph,
+				approvedAt: decision.createdAt, approvedBy: decision.decidedBy })
+			const activationReceipt = this.#admit(receiptSchema, { id: args.activationRequestId, changeId: args.changeId, operationId: null,
+				kind: 'revision-activated', sourceId: null, baseId: null,
+				payload: { proposalId: proposal.id, admissionId: admission.id, decisionId: decision.id, approvalReceiptId: approval.id,
+					expectedRevisionId: oldRevision.id, revisionId: newRevision.id, digest: proposal.digest, requestId: args.activationRequestId,
+					...(cessation ? { cessation } : {}) },
+				createdAt: new Date().toISOString() })
+
+			await this.insertImmutable(revisionSchema, newRevision)
+			for (const id of addedIds) await this.#createProjection(sliceSchema, updatedSlices.find((row) => row.id === id)!)
+			for (const prior of currentSlices) {
+				const next = updatedSlices.find((row) => row.id === prior.id)!
+				if (!isDeepStrictEqual(prior, next)) {
+					const updated = await this.#repo.on(sliceSchema).one().id(prior.id).update(this.#admit(sliceSchema, next)) as unknown as SliceRecord | null
+					if (!updated || !isDeepStrictEqual(updated, next)) throw new WorkflowRepositoryError('stale-transition', `Activated Slice '${prior.id}' readback differs.`)
+				}
+			}
+			for (const prior of requests) {
+				const next = requestsById.get(prior.id)!
+				if (!isDeepStrictEqual(prior, next)) {
+					const updated = await this.#repo.on(shippingRequestSchema).one().id(prior.id).update(this.#admit(shippingRequestSchema, next)) as unknown as ShippingRequestRecord | null
+					if (!updated || !isDeepStrictEqual(updated, next)) throw new WorkflowRepositoryError('stale-transition', `Shipping request '${prior.id}' readback differs.`)
+				}
+			}
+			const changed = await this.#repo.on(changeSchema).one().id(args.changeId).update(this.#admit(changeSchema, nextChange)) as unknown as ChangeRecord | null
+			if (!changed || !isDeepStrictEqual(changed, nextChange)) throw new WorkflowRepositoryError('stale-transition', 'Active Change Revision readback differs.')
+			await this.insertImmutable(receiptSchema, activationReceipt)
+			for (const operation of unchangedOperations) await this.insertImmutable(receiptSchema, this.#admit(receiptSchema, {
+				id: randomUUID(), changeId: args.changeId, operationId: operation.id, kind: 'revision-operation-unchanged',
+				sourceId: operation.expectedSource, baseId: operation.expectedBase, createdAt: activationReceipt.createdAt,
+				payload: { activationId: activationReceipt.id, revisionProposalId: proposal.id,
+					fromRevisionId: oldRevision.id, toRevisionId: newRevision.id, operation },
+			}))
+			if (!isDeepStrictEqual(await this.read(changeSchema, args.changeId), nextChange)
+				|| !isDeepStrictEqual(await this.read(revisionSchema, newRevision.id), newRevision)
+				|| !isDeepStrictEqual((await this.list(sliceSchema)).filter((row) => row.changeId === args.changeId), updatedSlices)
+				|| !isDeepStrictEqual((await this.list(shippingRequestSchema)).filter((row) => row.changeId === args.changeId), updatedRequests)
+				|| !isDeepStrictEqual(await this.read(receiptSchema, activationReceipt.id), activationReceipt))
+				throw new WorkflowRepositoryError('stale-transition', 'Revision activation transaction readback is incoherent.')
+			return { revision: newRevision, change: nextChange, slices: updatedSlices, receipt: activationReceipt, replayed: false }
+		})
+	}
+
 	async #transition<S extends ProjectionSchema>(schema: S, id: string, expected: Partial<StoredRecord<S>>, admit: (current: StoredRecord<S>) => StoredRecord<S>, failureEpisodeMutation?: 'grant' | 'consume' | 'close'): Promise<StoredRecord<S>> {
 		this.#assertOpen()
 		if (!projectionSchemaNames.has(schema.name)) throw new WorkflowRepositoryError('immutable-record', `Schema '${schema.name}' is immutable history and cannot be transitioned.`)
@@ -730,5 +950,8 @@ export class WorkflowStoreSession {
 
 	appendReceiptAndTransition<S extends ProjectionSchema>(schema: S, id: string, expected: Partial<StoredRecord<S>>, receipt: ReceiptRecord, admit: (current: StoredRecord<S>) => StoredRecord<S>): Promise<StoredRecord<S>> {
 		return this.store.appendReceiptAndTransition(schema, id, expected, receipt, admit)
+	}
+	activateApprovedRevision(args: Parameters<WorkflowStore['activateApprovedRevision']>[0]): ReturnType<WorkflowStore['activateApprovedRevision']> {
+		return this.store.activateApprovedRevision(args)
 	}
 }

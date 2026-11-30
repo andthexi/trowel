@@ -14,6 +14,7 @@ import { executionTransportOutputPipe, producerTransportExemptions, readStoppedA
 import { assertGateCommandHistory } from './gate-command-history.ts'
 import { assertStopAcknowledged, holdUnacknowledgedClaims, isExactHumanConfirmationReceipt, isExactUnknownWriterCheckpoint, newWriterClaim, readNeverLaunchedCessation, readNeverLaunchedCessationProof, readPhysicalTransport, readWriterClaim, type InvocationContext, type WriterClaim, withInvocationClaim } from './ownership.ts'
 import { readHistoricalFailedGate, readRecoveryReservation } from './recovery.ts'
+import { isCurrentOperationRevision } from './revisions.ts'
 import { parseExecutionReport, parseWorkflowReport, type ImplementationReport, type TurnOut } from './verdict.ts'
 import { ensureWorktree, explicitEmptyInputSnapshot, observeAppliedInputContents, parseInputApplicationSnapshot, type AppliedInputObservation, type InputApplicationSnapshot } from './worktrees.ts'
 import { loadConfig, pathForProject, resolveStoragePath } from '../config/config.ts'
@@ -113,6 +114,7 @@ function persistedWorkspaceBindingMatches(value: unknown, binding: ExecutionWork
 function candidateTerminalBindingsMatch(args: {
 	operation: OperationRecord | null
 	change: ChangeRecord | null
+	currentRevisionAdmitted: boolean
 	attempt: AttemptRecord | null
 	resource: ResourceRecord | null
 	claim: WriterClaim | null
@@ -149,7 +151,7 @@ function candidateTerminalBindingsMatch(args: {
 		&& currentOperation.kind === args.expectedOperation.kind && JSON.stringify(currentOperation.sliceIds) === JSON.stringify(args.expectedOperation.sliceIds)
 		&& JSON.stringify(currentOperation.metadata) === JSON.stringify(args.expectedOperation.metadata)
 		&& BigInt(currentOperation.attemptCount) >= BigInt(args.expectedAttemptOrdinal)
-		&& currentChange?.id === args.expectedOperation.changeId && currentChange.activeRevisionId === args.expectedOperation.revisionId && currentChange.closedAt === null
+		&& currentChange?.id === args.expectedOperation.changeId && args.currentRevisionAdmitted && currentChange.closedAt === null
 		&& currentAttempt?.id === args.expectedAttempt.id && currentAttempt.operationId === args.expectedOperation.id
 		&& currentAttempt.changeId === args.expectedOperation.changeId && currentAttempt.ordinal === args.expectedAttemptOrdinal
 		&& currentAttempt.consumedAt === args.expectedAttempt.consumedAt && currentAttempt.budget === args.expectedAttempt.budget
@@ -245,7 +247,7 @@ export async function prepareOwnedWorktree(args: {
 		if (!operation || JSON.stringify(operation) !== JSON.stringify(args.operation) || operation.desiredControl !== 'running')
 			throw new Error('Operation changed or stopped before worktree creation.')
 		const change = await args.store.read(changeSchema, operation.changeId)
-		if (!change || change.closedAt !== null || change.activeRevisionId !== operation.revisionId)
+		if (!change || change.closedAt !== null || !await isCurrentOperationRevision(args.store, operation, change.activeRevisionId))
 			throw new Error('Change/revision is not current for worktree creation.')
 		const root = await realpath(args.store.identity.projectRoot)
 		const git = createRepoGit(root)
@@ -632,6 +634,7 @@ async function executeWithinClaim(args: OwnedExecutionArgs, invocation: Invocati
 		// last durable read, and must not be rolled back with reservation refusal.
 		const additional = external && args.checkControl ? await args.checkControl() : 'running'
 		const currentOperation = await args.store.read(operationSchema, operation.id)
+		const currentChange = await args.store.read(changeSchema, operation.changeId)
 		const persisted = !currentOperation
 			|| currentOperation.changeId !== operation.changeId
 			|| currentOperation.revisionId !== operation.revisionId
@@ -641,6 +644,7 @@ async function executeWithinClaim(args: OwnedExecutionArgs, invocation: Invocati
 			|| currentOperation.expectedBase !== operation.expectedBase
 			|| currentOperation.desiredControl !== 'running'
 			|| currentOperation.status !== operation.status
+			|| !currentChange || currentChange.closedAt !== null || !await isCurrentOperationRevision(args.store, currentOperation, currentChange.activeRevisionId)
 		if (persisted || additional !== 'running') stopFlag.stopping = true
 		return stopFlag.stopping ? 'stopping' : 'running'
 	}
@@ -976,6 +980,7 @@ async function executeWithinClaim(args: OwnedExecutionArgs, invocation: Invocati
 		stopRequested ||= stopFlag.stopping
 		const initialCandidateBindingsMatch = !controlReadFailure && candidateTerminalBindingsMatch({
 			operation: finalOperation, change: currentChange, attempt: currentAttempt,
+			currentRevisionAdmitted: Boolean(finalOperation && currentChange && await isCurrentOperationRevision(args.store, finalOperation, currentChange.activeRevisionId)),
 			resource: activeResourceAtAdmission, claim: currentClaim,
 			transportPath: transport.path, expectedResourceId: resource.id, transportIdentity: transport.identity,
 			expectedOperation: operation, expectedAttempt: attempt,
@@ -1069,6 +1074,7 @@ async function executeWithinClaim(args: OwnedExecutionArgs, invocation: Invocati
 					throw new Error('Retained terminal admission lost the exact active Resource projection; preserving last durable state.')
 				const terminalBindingsMatch = candidateTerminalBindingsMatch({
 					operation: latestOperation, change: latestChange, attempt: latestAttempt,
+					currentRevisionAdmitted: Boolean(latestOperation && latestChange && await isCurrentOperationRevision(args.store, latestOperation, latestChange.activeRevisionId)),
 					resource: latestResource, claim: latestClaim,
 					transportPath: transport.path, expectedResourceId: resource.id, transportIdentity: transport.identity,
 					expectedOperation: operation, expectedAttempt: attempt,

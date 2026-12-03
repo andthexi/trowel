@@ -1,6 +1,12 @@
 /** Historical injected creation contracts retained only for regression coverage.
  * Not imported by production command modules; S10 removes obsolete seams. */
-import { changeCreationState, stashIfDirty, type ChangeCreationRuntime, type ChangeCreationState, type CreatedChange } from './change-creation.ts'
+import {
+	changeCreationState,
+	stashIfDirty,
+	type ChangeCreationRuntime,
+	type ChangeCreationState,
+	type CreatedChange,
+} from './change-creation.ts'
 import { resolveGrillSpec, type GrillSpecResult } from './grill-flow.ts'
 import type { ChangeMetadataPatch, Storage } from '../storages/types.ts'
 import type { GitOps } from '../utils/git-ops.ts'
@@ -25,7 +31,11 @@ type ChangeStartSpec = CreateChangeStartOut
 type ChangeStartGrillResult = GrillSpecResult<StartChangeOut>
 type CreatedChangeStart = CreatedChange
 
-export async function materialiseChange(rt: ChangeCreationRuntime, result: ChangeCreationState, spec: CreateChangeStartOut): Promise<CreatedChange> {
+export async function materialiseChange(
+	rt: ChangeCreationRuntime,
+	result: ChangeCreationState,
+	spec: CreateChangeStartOut,
+): Promise<CreatedChange> {
 	return withMutationLock(rt.projectRoot, async () => {
 		const created = await rt.storage.createChange(spec.change)
 		const changeId = created.id
@@ -51,7 +61,9 @@ export async function materialiseChange(rt: ChangeCreationRuntime, result: Chang
 function printPartialCreation(rt: ChangeCreationRuntime, created: CreatedChange): void {
 	rt.stdout(`\nPartial creation: Change ${created.changeId}; intended Change branch: ${created.changeBranch} (may not exist yet).\n`)
 	rt.stdout(`Created Slice ids: ${created.realIds.join(', ') || '(none confirmed)'}. Links/readiness may be incomplete.\n`)
-	rt.stdout('Inspect storage, `git status`, and `git stash list` before further action. No automatic rollback or retry; another creation invocation creates a new Change.\n')
+	rt.stdout(
+		'Inspect storage, `git status`, and `git stash list` before further action. No automatic rollback or retry; another creation invocation creates a new Change.\n',
+	)
 }
 
 function changeBranchName(changeId: string, title: string): string {
@@ -66,17 +78,31 @@ async function updateChangeMetadataOrThrow(rt: ChangeCreationRuntime, changeId: 
 	}
 }
 
-async function createChangeStartSlices(rt: ChangeCreationRuntime, changeId: string, spec: CreateChangeStartOut, realIds: string[]): Promise<void> {
+async function createChangeStartSlices(
+	rt: ChangeCreationRuntime,
+	changeId: string,
+	spec: CreateChangeStartOut,
+	realIds: string[],
+): Promise<void> {
 	for (const slice of spec.slices) {
 		const created = await rt.storage.createSlice(changeId, { title: slice.title, body: slice.body })
 		realIds.push(created.id)
 	}
 }
 
-async function updateChangeStartSliceLinks(rt: ChangeCreationRuntime, changeId: string, spec: CreateChangeStartOut, realIds: string[]): Promise<void> {
+async function updateChangeStartSliceLinks(
+	rt: ChangeCreationRuntime,
+	changeId: string,
+	spec: CreateChangeStartOut,
+	realIds: string[],
+): Promise<void> {
 	for (const [i, slice] of spec.slices.entries()) {
 		const sliceId = realIds[i]!
-		await rt.storage.setSliceBlockers(changeId, sliceId, slice.blockedBy.map((idx) => realIds[idx]!))
+		await rt.storage.setSliceBlockers(
+			changeId,
+			sliceId,
+			slice.blockedBy.map((idx) => realIds[idx]!),
+		)
 		await rt.storage.setSliceReadyForAgent(changeId, sliceId, slice.readyForAgent)
 	}
 }
@@ -102,8 +128,10 @@ function resolveChangeStartSpec(rt: ChangeStartRuntime): Promise<ChangeStartGril
 		confirm: rt.confirm,
 		parseOut: parseStartChangeOut,
 		printResumePreview: (spec) => printResumePreview(rt, spec),
-		runInteractive: () => rt.runInteractive({ promptText: rt.changeStartPromptText, cwd: rt.projectRoot, initialPrompt: rt.initialPrompt }),
-		missingOutMessage: 'Change not created. Working tree has grill changes; review with `git status`, then `git checkout .` to discard or stash/commit to keep.\n',
+		runInteractive: () =>
+			rt.runInteractive({ promptText: rt.changeStartPromptText, cwd: rt.projectRoot, initialPrompt: rt.initialPrompt }),
+		missingOutMessage:
+			'Change not created. Working tree has grill changes; review with `git status`, then `git checkout .` to discard or stash/commit to keep.\n',
 		missingOutError: 'start-change-out.json missing — grill aborted',
 		resumePrompt: 'Continue with the spec above? (no → discard and start a fresh grill)',
 		invalidPrompt: 'Discard the invalid file and start a fresh grill? (no → abort)',
@@ -128,7 +156,9 @@ function printCreatedChangeStart(rt: ChangeStartRuntime, created: CreatedChangeS
 	rt.stdout(`\nCreated Change ${created.changeId}\n`)
 	rt.stdout(`Change branch: ${created.changeBranch} (you are now on it)\n`)
 	printCreatedChangeStartSlices(rt, created)
-	rt.stdout('\nReview `git status` for uncommitted files (CONTEXT/ADR edits from the grill, and on file storage, the Change/slice artifacts). Commit at your discretion.\n')
+	rt.stdout(
+		'\nReview `git status` for uncommitted files (CONTEXT/ADR edits from the grill, and on file storage, the Change/slice artifacts). Commit at your discretion.\n',
+	)
 	rt.stdout(`\nNext: trowel change work ${created.changeId}\n`)
 }
 
@@ -181,7 +211,6 @@ function blockedBySuffix(slice: ChangeStartSpec['slices'][number]): string {
 	return slice.blockedBy.length > 0 ? ` blocked by [${slice.blockedBy.join(', ')}]` : ''
 }
 
-
 export async function runChangeCreate(rt: ChangeCreationRuntime, raw: string): Promise<void> {
 	await createChangeFromSpec(rt, parseCreateChangeInput(raw))
 }
@@ -202,6 +231,8 @@ function printCreatedChange(rt: Pick<ChangeCreationRuntime, 'stdout'>, created: 
 	rt.stdout(`Change branch: ${created.changeBranch} (you are now on it)\n`)
 	if (created.realIds.length > 0) rt.stdout('Slices:\n')
 	for (const [i, slice] of created.spec.slices.entries()) rt.stdout(`  - ${created.realIds[i]} ${slice.title}\n`)
-	rt.stdout('\nReview `git status` for uncommitted user work. Workflow data belongs to the selected Equipped Repo. Commit source at your discretion.\n')
+	rt.stdout(
+		'\nReview `git status` for uncommitted user work. Workflow data belongs to the selected Equipped Repo. Commit source at your discretion.\n',
+	)
 	rt.stdout(`\nNext: trowel change work ${created.changeId}\n`)
 }

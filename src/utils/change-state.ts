@@ -26,7 +26,9 @@ export type ChangeStateDeps = {
 }
 
 export async function classifyChange(change: Change, slices: ClassifiedSlice[], deps: ChangeStateDeps): Promise<ChangeState> {
-	return computeChangeState(change, slices, await collectChangeStateFacts(change, slices, deps), { needsRevisionLabel: deps.needsRevisionLabel })
+	return computeChangeState(change, slices, await collectChangeStateFacts(change, slices, deps), {
+		needsRevisionLabel: deps.needsRevisionLabel,
+	})
 }
 
 export async function collectChangeStateFacts(change: Change, slices: ClassifiedSlice[], deps: ChangeStateDeps): Promise<ChangeStateFacts> {
@@ -37,12 +39,18 @@ export async function collectChangeStateFacts(change: Change, slices: Classified
 	}
 }
 
-export function computeChangeState(change: Pick<Change, 'closedAt'>, slices: ClassifiedSlice[], facts: ChangeStateFacts, opts: { needsRevisionLabel?: string } = {}): ChangeState {
+export function computeChangeState(
+	change: Pick<Change, 'closedAt'>,
+	slices: ClassifiedSlice[],
+	facts: ChangeStateFacts,
+	opts: { needsRevisionLabel?: string } = {},
+): ChangeState {
 	const repositoryMerged = mergeFactApplies(change.closedAt, slices, facts)
 	if (change.closedAt !== null && repositoryMerged) return 'done'
 	if (change.closedAt === null && repositoryMerged) return 'landed'
 	if (change.closedAt !== null) return 'aborted'
-	if (facts.closeOutPr?.state === 'OPEN') return closeOutPrNeedsRevision(facts.closeOutPr, opts.needsRevisionLabel) ? 'needs-revision' : 'awaiting-review'
+	if (facts.closeOutPr?.state === 'OPEN')
+		return closeOutPrNeedsRevision(facts.closeOutPr, opts.needsRevisionLabel) ? 'needs-revision' : 'awaiting-review'
 	if (allSlicesDone(slices)) return 'ready'
 	return 'open'
 }
@@ -68,7 +76,12 @@ async function closeOutPrFor(change: Change, gh: GhOps): Promise<CloseOutPrFacts
 	}
 }
 
-async function repositoryMergeProven(change: Change, slices: ClassifiedSlice[], deps: ChangeStateDeps, closeOutPrState: CloseOutPrState): Promise<boolean> {
+async function repositoryMergeProven(
+	change: Change,
+	slices: ClassifiedSlice[],
+	deps: ChangeStateDeps,
+	closeOutPrState: CloseOutPrState,
+): Promise<boolean> {
 	if (closeOutPrState === 'MERGED') return true
 	if (!worthCheckingBranchMerge(change, slices)) return false
 	return await branchMergeProven(change.changeBranch, change.targetBranch, deps.git)
@@ -80,7 +93,9 @@ function worthCheckingBranchMerge(change: Change, slices: ClassifiedSlice[]): bo
 
 async function branchMergeProven(branch: string, targetBranch: string, git: ReadOnlyGitFacts): Promise<boolean> {
 	try {
-		return (await git.remoteBranchExists(branch)) ? await remoteBranchMerged(branch, targetBranch, git) : await localBranchMerged(branch, targetBranch, git)
+		return (await git.remoteBranchExists(branch))
+			? await remoteBranchMerged(branch, targetBranch, git)
+			: await localBranchMerged(branch, targetBranch, git)
 	} catch {
 		return false
 	}
@@ -130,17 +145,43 @@ if (import.meta.vitest) {
 
 	describe('computeChangeState', () => {
 		test('priority is done → landed → aborted → needs-revision → awaiting-review → ready → open', () => {
-			expect(computeChangeState(change({ closedAt: 'x' }), [doneSlice()], { closeOutPr: { number: 7, state: 'OPEN' }, repositoryMerged: true })).toBe('done')
-			expect(computeChangeState(change(), [doneSlice()], { closeOutPr: { number: 7, state: 'OPEN' }, repositoryMerged: true })).toBe('landed')
-			expect(computeChangeState(change({ closedAt: 'x' }), [doneSlice()], { closeOutPr: { number: 7, state: 'OPEN' }, repositoryMerged: false })).toBe('aborted')
-			expect(computeChangeState(change(), [doneSlice()], { closeOutPr: { number: 7, state: 'OPEN', reviewDecision: 'CHANGES_REQUESTED' }, repositoryMerged: false })).toBe('needs-revision')
-			expect(computeChangeState(change(), [doneSlice()], { closeOutPr: { number: 7, state: 'OPEN' }, repositoryMerged: false })).toBe('awaiting-review')
+			expect(
+				computeChangeState(change({ closedAt: 'x' }), [doneSlice()], {
+					closeOutPr: { number: 7, state: 'OPEN' },
+					repositoryMerged: true,
+				}),
+			).toBe('done')
+			expect(computeChangeState(change(), [doneSlice()], { closeOutPr: { number: 7, state: 'OPEN' }, repositoryMerged: true })).toBe(
+				'landed',
+			)
+			expect(
+				computeChangeState(change({ closedAt: 'x' }), [doneSlice()], {
+					closeOutPr: { number: 7, state: 'OPEN' },
+					repositoryMerged: false,
+				}),
+			).toBe('aborted')
+			expect(
+				computeChangeState(change(), [doneSlice()], {
+					closeOutPr: { number: 7, state: 'OPEN', reviewDecision: 'CHANGES_REQUESTED' },
+					repositoryMerged: false,
+				}),
+			).toBe('needs-revision')
+			expect(computeChangeState(change(), [doneSlice()], { closeOutPr: { number: 7, state: 'OPEN' }, repositoryMerged: false })).toBe(
+				'awaiting-review',
+			)
 			expect(computeChangeState(change(), [doneSlice()], { closeOutPr: null, repositoryMerged: false })).toBe('ready')
 			expect(computeChangeState(change(), [slice()], { closeOutPr: null, repositoryMerged: false })).toBe('open')
 		})
 
 		test('configured needs-revision label yields needs-revision', () => {
-			expect(computeChangeState(change(), [doneSlice()], { closeOutPr: { number: 7, state: 'OPEN', labels: [{ name: 'revise-me' }] }, repositoryMerged: false }, { needsRevisionLabel: 'revise-me' })).toBe('needs-revision')
+			expect(
+				computeChangeState(
+					change(),
+					[doneSlice()],
+					{ closeOutPr: { number: 7, state: 'OPEN', labels: [{ name: 'revise-me' }] }, repositoryMerged: false },
+					{ needsRevisionLabel: 'revise-me' },
+				),
+			).toBe('needs-revision')
 		})
 
 		test('merged branch fact only yields landed for a closeable Change', () => {
@@ -175,13 +216,17 @@ if (import.meta.vitest) {
 					calls.push(`remoteBranchExists(${branch})`)
 					return true
 				},
-				fetch: async (branch) => { calls.push(`fetch(${branch})`) },
+				fetch: async (branch) => {
+					calls.push(`fetch(${branch})`)
+				},
 				commitsAhead: async (branch, base) => {
 					calls.push(`commitsAhead(${branch},${base})`)
 					return 0
 				},
 			})
-			expect(await classifyChange(change({ changeBranch: 'stored/change', targetBranch: 'release/1.2' }), [doneSlice()], { gh, git })).toBe('landed')
+			expect(
+				await classifyChange(change({ changeBranch: 'stored/change', targetBranch: 'release/1.2' }), [doneSlice()], { gh, git }),
+			).toBe('landed')
 			expect(calls).toEqual([
 				'remoteBranchExists(stored/change)',
 				'fetch(stored/change)',

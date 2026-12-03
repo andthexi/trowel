@@ -13,12 +13,19 @@ export async function changeCreate(raw: string): Promise<void> {
 		const { getStorage } = await import('../storages/registry.ts')
 		const base = await loadCommandBase('change create')
 		const store = await getStorage(base.config.storage, base.projectRoot, base.projectRoot, true)
-		try { await runChangeCreate({
-			projectRoot: base.projectRoot,
-			git: createRepoGit(base.projectRoot),
-			store,
-			stdout: (s) => process.stdout.write(s),
-		}, JSON.stringify(spec)) } finally { await store.close() }
+		try {
+			await runChangeCreate(
+				{
+					projectRoot: base.projectRoot,
+					git: createRepoGit(base.projectRoot),
+					store,
+					stdout: (s) => process.stdout.write(s),
+				},
+				JSON.stringify(spec),
+			)
+		} finally {
+			await store.close()
+		}
 	} catch (error) {
 		process.stderr.write(`trowel change create: ${(error as Error).message}\n`)
 		process.exit(1)
@@ -30,6 +37,8 @@ function printCreatedChange(rt: Pick<RepoCreationRuntime, 'stdout'>, created: Cr
 	rt.stdout(`Change branch: ${created.changeBranch} (you are now on it)\n`)
 	if (created.realIds.length > 0) rt.stdout('Slices:\n')
 	for (const [i, slice] of created.spec.slices.entries()) rt.stdout(`  - ${created.realIds[i]} ${slice.title}\n`)
-	rt.stdout('\nReview `git status` for uncommitted user work. Workflow data belongs to the selected Equipped Repo. Commit source at your discretion.\n')
+	rt.stdout(
+		'\nReview `git status` for uncommitted user work. Workflow data belongs to the selected Equipped Repo. Commit source at your discretion.\n',
+	)
 	rt.stdout(`\nNext: trowel change work ${created.changeId}\n`)
 }

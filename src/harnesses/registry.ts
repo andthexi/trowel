@@ -26,7 +26,8 @@ export function getConfiguredHarness(config: { harness: HarnessConfig }): Config
 	return {
 		name: adapter.name,
 		spawnPrint: (args: HarnessRuntimePrintArgs) => adapter.spawnPrint({ ...args, model: binding.model, ...profileOption(binding) }),
-		spawnInteractive: (args: HarnessRuntimeInteractiveArgs) => adapter.spawnInteractive({ ...args, model: binding.model, ...profileOption(binding) }),
+		spawnInteractive: (args: HarnessRuntimeInteractiveArgs) =>
+			adapter.spawnInteractive({ ...args, model: binding.model, ...profileOption(binding) }),
 		detectVersion: () => adapter.detectVersion(),
 	}
 }

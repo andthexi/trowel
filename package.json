@@ -5,6 +5,7 @@
 	"private": true,
 	"description": "Personal CLI for orchestrating Change-driven repository work",
 	"type": "module",
+	"packageManager": "pnpm@12.19.0",
 	"engines": {
 		"node": ">=24.11.0"
 	},
@@ -14,9 +15,22 @@
 	"scripts": {
 		"prebuild": "tsc --noEmit",
 		"build": "tsc --noEmit",
-		"lint": "eslint --fix src",
-		"test": "vitest run",
+		"typecheck": "tsc --noEmit",
+		"lint": "eslint src test eslint.config.mjs vitest.config.ts",
+		"lint:fix": "eslint --fix src test eslint.config.mjs vitest.config.ts",
+		"format:check": "prettier --check src test package.json pnpm-lock.yaml tsconfig.json eslint.config.mjs .github/workflows",
+		"format:fix": "prettier --write src test package.json pnpm-lock.yaml tsconfig.json eslint.config.mjs .github/workflows",
+		"test:module": "vitest run --exclude '**/*.integration.test.ts' --exclude '**/*.e2e.test.ts' --exclude src/work/gates.ts --exclude src/work/worktrees.ts --exclude src/commands/init.ts --exclude src/commands/lane/index.ts",
+		"test:boundary": "vitest run .integration.test.ts src/work/gates.ts src/work/worktrees.ts src/commands/init.ts src/commands/lane/index.ts",
+		"test:e2e": "vitest run .e2e.test.ts",
+		"test:tooling": "node --test test/run-tests.test.mjs",
+		"lint-staged": "lint-staged --concurrent false",
+		"test": "node test/run-tests.mjs",
 		"prepare": "husky"
+	},
+	"lint-staged": {
+		"*.{js,mjs,cjs,ts,mts,cts}": "eslint --fix",
+		"*": "prettier --write --ignore-unknown"
 	},
 	"devDependencies": {
 		"@k11/configs": "^0.1.2",
@@ -24,6 +38,8 @@
 		"@types/proper-lockfile": "^4.1.4",
 		"eslint": "^9.39.2",
 		"husky": "^9.1.7",
+		"lint-staged": "17.6.0",
+		"prettier": "3.10.1",
 		"tsx": "^4.21.0",
 		"typescript": "^5.9.3",
 		"vitest": "5.1.0"

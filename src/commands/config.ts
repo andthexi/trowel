@@ -22,7 +22,9 @@ if (import.meta.vitest) {
 	const { describe, test, expect } = import.meta.vitest
 	describe('formatConfigReferenceEntry', () => {
 		test('renders project config path, defaults, descriptions and examples', () => {
-			expect(formatConfigReferenceEntry({ path: 'work.recovery.maxAttempts', default: 1, description: 'Attempts.', examples: [0, 1] })).toBe('work.recovery.maxAttempts  default=1\n  Attempts.\n  examples: 0, 1\n')
+			expect(
+				formatConfigReferenceEntry({ path: 'work.recovery.maxAttempts', default: 1, description: 'Attempts.', examples: [0, 1] }),
+			).toBe('work.recovery.maxAttempts  default=1\n  Attempts.\n  examples: 0, 1\n')
 		})
 	})
 }

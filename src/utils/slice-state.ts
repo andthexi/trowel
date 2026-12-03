@@ -69,20 +69,36 @@ export function classifySlices(slices: Array<Slice & Partial<Pick<ClassifiedSlic
 if (import.meta.vitest) {
 	const { describe, test, expect } = import.meta.vitest
 
-	const base: ClassifyInput = { closedAt: null, implementedAt: null, auditedAt: null, readyForAgent: false, needsRevision: false, prState: null }
+	const base: ClassifyInput = {
+		closedAt: null,
+		implementedAt: null,
+		auditedAt: null,
+		readyForAgent: false,
+		needsRevision: false,
+		prState: null,
+	}
 	const noCtx: ClassifyContext = { unmetDepIds: [] }
 
 	describe('classify', () => {
 		test('closedAt → done (regardless of other signals)', () => {
-			expect(classify({ ...base, closedAt: '2026-06-04T00:00:00.000Z', needsRevision: true, readyForAgent: true, prState: 'merged' }, { unmetDepIds: ['x'] })).toBe('done')
+			expect(
+				classify(
+					{ ...base, closedAt: '2026-06-04T00:00:00.000Z', needsRevision: true, readyForAgent: true, prState: 'merged' },
+					{ unmetDepIds: ['x'] },
+				),
+			).toBe('done')
 		})
 
 		test('merged PR without closedAt → landed', () => {
-			expect(classify({ ...base, prState: 'merged', needsRevision: true, readyForAgent: true }, { unmetDepIds: ['x'] })).toBe('landed')
+			expect(classify({ ...base, prState: 'merged', needsRevision: true, readyForAgent: true }, { unmetDepIds: ['x'] })).toBe(
+				'landed',
+			)
 		})
 
 		test('needsRevision → needs-revision (even with PR / deps / ready)', () => {
-			expect(classify({ ...base, needsRevision: true, readyForAgent: true, prState: 'ready' }, { unmetDepIds: ['x'] })).toBe('needs-revision')
+			expect(classify({ ...base, needsRevision: true, readyForAgent: true, prState: 'ready' }, { unmetDepIds: ['x'] })).toBe(
+				'needs-revision',
+			)
 		})
 
 		test('open non-draft PR (no needsRevision) → awaiting-review (even with deps / ready)', () => {
@@ -102,7 +118,12 @@ if (import.meta.vitest) {
 		})
 
 		test('auditedAt → audited when no stronger signal applies', () => {
-			expect(classify({ ...base, implementedAt: '2026-06-04T00:00:00.000Z', auditedAt: '2026-06-04T00:01:00.000Z', readyForAgent: true }, noCtx)).toBe('audited')
+			expect(
+				classify(
+					{ ...base, implementedAt: '2026-06-04T00:00:00.000Z', auditedAt: '2026-06-04T00:01:00.000Z', readyForAgent: true },
+					noCtx,
+				),
+			).toBe('audited')
 		})
 
 		test('implementedAt → implemented when no stronger signal applies', () => {

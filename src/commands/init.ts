@@ -36,29 +36,35 @@ async function runInit(options: RunInitOptions): Promise<RunInitResult> {
 	try {
 		existing = await loadPartialConfig(configPath)
 	} catch (error) {
-		throw new Error(`Existing project config is invalid at ${configPath}. Edit it manually; Trowel will not migrate it. ${(error as Error).message}`)
+		throw new Error(
+			`Existing project config is invalid at ${configPath}. Edit it manually; Trowel will not migrate it. ${(error as Error).message}`,
+		)
 	}
 
 	const previous = existing?.harness as CandidateHarness | undefined
 	const type = await options.prompts.harnessType(previous?.type ?? null)
 	const storagePath = await options.prompts.storagePath(existing?.storage?.path ?? null)
 	const sameHarness = previous?.type === type
-	const model = await options.prompts.harnessModel(sameHarness ? previous?.model ?? null : null)
-	const harness = type === 'hermes'
-		? { type, model, profile: await options.prompts.hermesProfile(sameHarness ? previous?.profile ?? null : null) }
-		: { type, model }
-	const proposed = parseConfigJson(JSON.stringify({
-		...(existing ?? {}),
-		$schema: './schema.json',
-		storage: { type: 'json', path: storagePath },
-		harness,
-	}), `Invalid proposed project config at ${configPath}`)
+	const model = await options.prompts.harnessModel(sameHarness ? (previous?.model ?? null) : null)
+	const harness =
+		type === 'hermes'
+			? { type, model, profile: await options.prompts.hermesProfile(sameHarness ? (previous?.profile ?? null) : null) }
+			: { type, model }
+	const proposed = parseConfigJson(
+		JSON.stringify({
+			...(existing ?? {}),
+			$schema: './schema.json',
+			storage: { type: 'json', path: storagePath },
+			harness,
+		}),
+		`Invalid proposed project config at ${configPath}`,
+	)
 	const schemaPath = path.join(path.dirname(configPath), 'schema.json')
 	const configText = `${JSON.stringify(proposed, null, 2)}\n`
 	const schemaText = `${JSON.stringify(emitConfigJsonSchema(), null, 2)}\n`
 	const message = `About to write project config and schema:\n${configPath}\n${schemaPath}\n\n${configText}\nWrite both files?`
-	if (!await options.prompts.confirm(message)) {
-		(options.stdout ?? ((text) => process.stdout.write(text)))('Aborted; no config or schema files changed.\n')
+	if (!(await options.prompts.confirm(message))) {
+		;(options.stdout ?? ((text) => process.stdout.write(text)))('Aborted; no config or schema files changed.\n')
 		return { wrote: false, path: configPath }
 	}
 	await mkdir(path.dirname(configPath), { recursive: true })
@@ -73,30 +79,42 @@ function optionalText(value: string): string | null {
 type InitPromptBoundary = {
 	confirm: (options: { message: string; default?: boolean }) => Promise<boolean>
 	input: (options: { message: string; default?: string }) => Promise<string>
-	select: (options: { message: string; choices: Array<{ name: string; value: HarnessKind }>; default?: HarnessKind }) => Promise<HarnessKind>
+	select: (options: {
+		message: string
+		choices: Array<{ name: string; value: HarnessKind }>
+		default?: HarnessKind
+	}) => Promise<HarnessKind>
 	cwd?: string
 	resolveRoot?: (cwd: string) => Promise<string | null>
 }
 
 export async function init(boundary: InitPromptBoundary = { confirm, input, select }): Promise<void> {
 	const prompts: InitPrompts = {
-		harnessType: async (current) => boundary.select({
-			message: 'Root harness type',
-			choices: harnessNames.map((name) => ({ name, value: name })),
-			default: current ?? undefined,
-		}),
-		storagePath: async (current) => boundary.input({
-			message: 'Equipped JSON storage path (required; relative to project root)',
-			default: current ?? undefined,
-		}),
-		harnessModel: async (current) => optionalText(await boundary.input({
-			message: 'Harness model override (blank uses harness defaults)',
-			default: current ?? '',
-		})),
-		hermesProfile: async (current) => optionalText(await boundary.input({
-			message: 'Hermes profile (blank uses active profile)',
-			default: current ?? '',
-		})),
+		harnessType: async (current) =>
+			boundary.select({
+				message: 'Root harness type',
+				choices: harnessNames.map((name) => ({ name, value: name })),
+				default: current ?? undefined,
+			}),
+		storagePath: async (current) =>
+			boundary.input({
+				message: 'Equipped JSON storage path (required; relative to project root)',
+				default: current ?? undefined,
+			}),
+		harnessModel: async (current) =>
+			optionalText(
+				await boundary.input({
+					message: 'Harness model override (blank uses harness defaults)',
+					default: current ?? '',
+				}),
+			),
+		hermesProfile: async (current) =>
+			optionalText(
+				await boundary.input({
+					message: 'Hermes profile (blank uses active profile)',
+					default: current ?? '',
+				}),
+			),
 		confirm: (message) => boundary.confirm({ message, default: true }),
 	}
 	try {
@@ -135,23 +153,32 @@ if (import.meta.vitest) {
 		let project: string
 		let prompt: InitPrompts
 		beforeEach(async () => {
-			({ root, project } = await fixture())
+			;({ root, project } = await fixture())
 			prompt = prompts()
 		})
 		afterEach(async () => rm(root, { recursive: true, force: true }))
 
 		test('validates and writes project config plus schema after exact confirmation', async () => {
 			let message = ''
-			prompt.confirm = async (value) => { message = value; return true }
+			prompt.confirm = async (value) => {
+				message = value
+				return true
+			}
 			const result = await runInit({ cwd: project, prompts: prompt })
 			expect(result.wrote).toBe(true)
 			expect(message).toContain(path.join(project, '.trowel', 'config.json'))
 			expect(message).toContain(path.join(project, '.trowel', 'schema.json'))
 			const raw = JSON.parse(await read(result.path, 'utf8'))
 			expect(parseConfigJson(JSON.stringify(raw), 'config').harness.type).toBe('claude')
-			expect(raw).toMatchObject({ $schema: './schema.json', storage: { type: 'json', path: '.trowel/workflow.json' }, harness: { type: 'claude', model: null } })
+			expect(raw).toMatchObject({
+				$schema: './schema.json',
+				storage: { type: 'json', path: '.trowel/workflow.json' },
+				harness: { type: 'claude', model: null },
+			})
 			const schema = JSON.parse(await read(path.join(project, '.trowel', 'schema.json'), 'utf8'))
-			expect(schema.properties.harnessOverrides.propertyNames.enum).toEqual((await import('../config/schema.ts')).harnessOperationNames)
+			expect(schema.properties.harnessOverrides.propertyNames.enum).toEqual(
+				(await import('../config/schema.ts')).harnessOperationNames,
+			)
 		})
 
 		test('decline leaves existing config and schema bytes unchanged', async () => {
@@ -172,8 +199,14 @@ if (import.meta.vitest) {
 			const boundary: InitPromptBoundary = {
 				cwd: project,
 				resolveRoot: async () => project,
-				select: async (options) => { selectCalls.push(options); return 'pi' },
-				input: async (options) => { inputCalls.push(options); return options.message.toLowerCase().includes('storage path') ? 'store.json' : '' },
+				select: async (options) => {
+					selectCalls.push(options)
+					return 'pi'
+				},
+				input: async (options) => {
+					inputCalls.push(options)
+					return options.message.toLowerCase().includes('storage path') ? 'store.json' : ''
+				},
 				confirm: async () => false,
 			}
 			await init(boundary)
@@ -184,15 +217,26 @@ if (import.meta.vitest) {
 		test('does not inherit prior harness model or profile when selection switches type', async () => {
 			const configPath = path.join(project, '.trowel', 'config.json')
 			await makeDir(path.dirname(configPath), { recursive: true })
-			await write(configPath, JSON.stringify({
-				storage: { type: 'json', path: 'old.json' }, harness: { type: 'hermes', model: 'old-model', profile: 'old-profile' },
-			}), 'utf8')
+			await write(
+				configPath,
+				JSON.stringify({
+					storage: { type: 'json', path: 'old.json' },
+					harness: { type: 'hermes', model: 'old-model', profile: 'old-profile' },
+				}),
+				'utf8',
+			)
 			let modelDefault: string | null | undefined
 			let profileDefault: string | null | undefined
 			prompt.harnessType = async () => 'codex'
 			prompt.storagePath = async () => 'new.json'
-			prompt.harnessModel = async (current) => { modelDefault = current; return null }
-			prompt.hermesProfile = async (current) => { profileDefault = current; return null }
+			prompt.harnessModel = async (current) => {
+				modelDefault = current
+				return null
+			}
+			prompt.hermesProfile = async (current) => {
+				profileDefault = current
+				return null
+			}
 			await runInit({ cwd: project, prompts: prompt })
 			expect(modelDefault).toBeNull()
 			expect(profileDefault).toBeUndefined()
@@ -204,7 +248,10 @@ if (import.meta.vitest) {
 			prompt.storagePath = async () => 42 as unknown as string
 			prompt.harnessType = async () => 'claude'
 			prompt.harnessModel = async () => null
-			prompt.confirm = async () => { confirmationCalled = true; return true }
+			prompt.confirm = async () => {
+				confirmationCalled = true
+				return true
+			}
 			await expect(runInit({ cwd: project, prompts: prompt })).rejects.toThrow(/Invalid proposed project config/)
 			expect(confirmationCalled).toBe(false)
 			expect(await read(configPath, 'utf8').catch(() => null)).toBeNull()

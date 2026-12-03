@@ -11,16 +11,7 @@ import type { Slice } from '../storages/types.ts'
 export type SlicePrState = 'draft' | 'ready' | 'merged' | null
 
 export type SliceState =
-	| 'draft'
-	| 'open'
-	| 'blocked'
-	| 'in-flight'
-	| 'implemented'
-	| 'audited'
-	| 'awaiting-review'
-	| 'needs-revision'
-	| 'landed'
-	| 'done'
+	'draft' | 'open' | 'blocked' | 'in-flight' | 'implemented' | 'audited' | 'awaiting-review' | 'needs-revision' | 'landed' | 'done'
 
 export type ClassifiedSlice = Slice & {
 	state: SliceState

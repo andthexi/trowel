@@ -13,19 +13,21 @@ export function newWorkflowId(): string {
 const singletonIdPipe: Pipe<string, string> = v.string().pipe(v.is('singleton' as const))
 const entityIdPipe = v.string().pipe(v.custom((value) => /^[1-9][0-9]*$/.test(value), 'must be a positive decimal identifier'))
 const nonnegativeCountPipe = v.string().pipe(v.custom((value) => /^(0|[1-9][0-9]*)$/.test(value), 'must be a non-negative decimal count'))
-const uuidPipe = v.string().pipe(v.custom((value) => /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value), 'must be a canonical UUID'))
+const uuidPipe = v
+	.string()
+	.pipe(
+		v.custom(
+			(value) => /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value),
+			'must be a canonical UUID',
+		),
+	)
 const nullableUuidPipe = v.nullable(uuidPipe)
-const timestampPipe = v.string().pipe(v.custom((value) => /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(value), 'must be an ISO UTC timestamp'))
+const timestampPipe = v
+	.string()
+	.pipe(v.custom((value) => /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(value), 'must be an ISO UTC timestamp'))
 const jsonValuePipe: Pipe<unknown, unknown> = v.lazy(() => jsonValueBranches)
 // Keep lazy node validation while reusing its compiled branch graph.
-const jsonValueBranches = v.or([
-	v.string(),
-	v.number(),
-	v.boolean(),
-	v.null(),
-	v.array(jsonValuePipe),
-	v.record(v.string(), jsonValuePipe),
-])
+const jsonValueBranches = v.or([v.string(), v.number(), v.boolean(), v.null(), v.array(jsonValuePipe), v.record(v.string(), jsonValuePipe)])
 const jsonObjectPipe = v.record(v.string(), jsonValuePipe)
 const stringArrayPipe = v.array(v.string())
 const nullableStringPipe = v.nullable(v.string())
@@ -591,7 +593,7 @@ const shippingRequestFields = {
 	changeId: entityIdPipe,
 	revisionId: uuidPipe,
 	scope: jsonObjectPipe,
-	state: v.in(['active', 'waiting', 'cancelled', 'complete', 'suspended'] as const),
+	state: v.in(['active', 'waiting', 'cancelling', 'cancelled', 'complete', 'suspended'] as const),
 	createdAt: timestampPipe,
 	updatedAt: timestampPipe,
 }
@@ -612,11 +614,25 @@ const outputChunkFields = {
 	executionId: uuidPipe,
 	stream: v.in(['stdout', 'stderr', 'system'] as const),
 	sequence: entityIdPipe,
-	payload: v.string().pipe(v.custom((value) => typeof value === 'string' && Buffer.byteLength(value, 'utf8') <= maximumOutputChunkBytes, 'exceeds maximum encoded chunk size')),
+	payload: v
+		.string()
+		.pipe(
+			v.custom(
+				(value) => typeof value === 'string' && Buffer.byteLength(value, 'utf8') <= maximumOutputChunkBytes,
+				'exceeds maximum encoded chunk size',
+			),
+		),
 	encodedBytes: v.number().pipe(v.int()).pipe(v.gte(0)).pipe(v.lte(maximumOutputChunkBytes)),
 	createdAt: timestampPipe,
 }
-export const outputChunkPipe = v.object(outputChunkFields).pipe(v.custom((value) => typeof value.payload === 'string' && value.encodedBytes === Buffer.byteLength(value.payload, 'utf8'), 'encoded byte count must match the UTF-8 payload length'))
+export const outputChunkPipe = v
+	.object(outputChunkFields)
+	.pipe(
+		v.custom(
+			(value) => typeof value.payload === 'string' && value.encodedBytes === Buffer.byteLength(value.payload, 'utf8'),
+			'encoded byte count must match the UTF-8 payload length',
+		),
+	)
 export const outputChunkSchema = Schema.from('trowelOutputChunk')
 	.pk('id', outputChunkFields.id, newWorkflowId)
 	.field('changeId', outputChunkFields.changeId)
@@ -685,14 +701,30 @@ export type StoredRecord<S extends StorageSchema> = SchemaOutput<S>
 export type RecordFor<Name extends StorageSchema['name']> = StoredRecord<Extract<StorageSchema, { readonly name: Name }>>
 
 export type ImmutableSchema =
-	| typeof revisionSchema | typeof proposalSchema | typeof executionSchema | typeof attemptSchema
-	| typeof grantSchema | typeof candidateSchema | typeof gateSchema | typeof assessmentSchema
-	| typeof feedbackSchema | typeof replySchema | typeof receiptSchema
-	| typeof decisionSchema | typeof outputChunkSchema
+	| typeof revisionSchema
+	| typeof proposalSchema
+	| typeof executionSchema
+	| typeof attemptSchema
+	| typeof grantSchema
+	| typeof candidateSchema
+	| typeof gateSchema
+	| typeof assessmentSchema
+	| typeof feedbackSchema
+	| typeof replySchema
+	| typeof receiptSchema
+	| typeof decisionSchema
+	| typeof outputChunkSchema
 
 export type ProjectionSchema =
-	| typeof changeSchema | typeof sliceSchema | typeof laneSchema | typeof grillSchema | typeof pullRequestSchema
-	| typeof operationSchema | typeof resourceSchema | typeof failureEpisodeSchema | typeof findingSchema
+	| typeof changeSchema
+	| typeof sliceSchema
+	| typeof laneSchema
+	| typeof grillSchema
+	| typeof pullRequestSchema
+	| typeof operationSchema
+	| typeof resourceSchema
+	| typeof failureEpisodeSchema
+	| typeof findingSchema
 	| typeof shippingRequestSchema
 
 const compiledReadPipes = new Map<StorageSchema, ReturnType<typeof v.compile>>()
@@ -704,7 +736,11 @@ function storedRecordPipe(schema: StorageSchema) {
 }
 
 function expectedObservationPipe(schema: StorageSchema, keys: string[]) {
-	const fields = Object.fromEntries(Object.entries(schema.fields).filter(([name]) => keys.includes(name)).map(([name, field]) => [name, v.optional(field.pipe).pipe(v.ne(undefined))]))
+	const fields = Object.fromEntries(
+		Object.entries(schema.fields)
+			.filter(([name]) => keys.includes(name))
+			.map(([name, field]) => [name, v.optional(field.pipe).pipe(v.ne(undefined))]),
+	)
 	const selected = v.object(fields)
 	return v.merge(v.record(v.in(Object.keys(schema.fields)), v.any()), selected)
 }
@@ -712,22 +748,46 @@ function expectedObservationPipe(schema: StorageSchema, keys: string[]) {
 export function validateExpectedObservations<S extends StorageSchema>(schema: S, value: unknown, id: string): Partial<StoredRecord<S>> {
 	const record = value as Record<string, unknown>
 	const keys = [...new Set([...Object.keys(record), schema.pkField.name])]
-	if (!keys.some((key) => key !== schema.pkField.name)) throw new Error(`Invalid expected '${schema.name}' observations: at least one non-key current field is required.`)
+	if (!keys.some((key) => key !== schema.pkField.name))
+		throw new Error(`Invalid expected '${schema.name}' observations: at least one non-key current field is required.`)
 	let byKeys = compiledObservationPipes.get(schema)
-	if (!byKeys) compiledObservationPipes.set(schema, byKeys = new Map())
+	if (!byKeys) compiledObservationPipes.set(schema, (byKeys = new Map()))
 	const cacheKey = JSON.stringify(keys)
 	let pipe = byKeys.get(cacheKey)
-	if (!pipe) byKeys.set(cacheKey, pipe = v.compile(expectedObservationPipe(schema, keys), { allErrors: true }))
+	if (!pipe) byKeys.set(cacheKey, (pipe = v.compile(expectedObservationPipe(schema, keys), { allErrors: true })))
 	const candidate = { ...record, [schema.pkField.name]: schema.pkField.name in record ? record[schema.pkField.name] : id }
 	const result = pipe(candidate)
-	if (result instanceof PipeError) throw new Error(`Invalid expected '${schema.name}' observations: ${result.messages.map((message) => message.message ?? JSON.stringify(message)).join('; ')}`)
+	if (result instanceof PipeError)
+		throw new Error(
+			`Invalid expected '${schema.name}' observations: ${result.messages.map((message) => message.message ?? JSON.stringify(message)).join('; ')}`,
+		)
 	return candidate as unknown as Partial<StoredRecord<S>>
 }
 export type WorkflowRecord =
-	| StoreRecord | ChangeRecord | SliceRecord | LaneRecord | GrillRecord | RevisionRecord | ProposalRecord
-	| OperationRecord | ResourceRecord | ExecutionRecord | AttemptRecord | FailureEpisodeRecord | GrantRecord
-	| CandidateRecord | GateRecord | AssessmentRecord | FindingRecord | FeedbackRecord | ReplyRecord
-	| PullRequestRecord | ReceiptRecord | DecisionRecord | ShippingRequestRecord | OutputChunkRecord
+	| StoreRecord
+	| ChangeRecord
+	| SliceRecord
+	| LaneRecord
+	| GrillRecord
+	| RevisionRecord
+	| ProposalRecord
+	| OperationRecord
+	| ResourceRecord
+	| ExecutionRecord
+	| AttemptRecord
+	| FailureEpisodeRecord
+	| GrantRecord
+	| CandidateRecord
+	| GateRecord
+	| AssessmentRecord
+	| FindingRecord
+	| FeedbackRecord
+	| ReplyRecord
+	| PullRequestRecord
+	| ReceiptRecord
+	| DecisionRecord
+	| ShippingRequestRecord
+	| OutputChunkRecord
 
 export function validateStoredRecord<S extends StorageSchema>(schema: S, value: unknown): StoredRecord<S> {
 	let pipe = compiledReadPipes.get(schema)
@@ -736,7 +796,10 @@ export function validateStoredRecord<S extends StorageSchema>(schema: S, value: 
 		compiledReadPipes.set(schema, pipe)
 	}
 	const result = pipe(value)
-	if (result instanceof PipeError) throw new Error(`Invalid persisted '${schema.name}' record: ${result.messages.map((message) => message.message ?? JSON.stringify(message)).join('; ')}`)
+	if (result instanceof PipeError)
+		throw new Error(
+			`Invalid persisted '${schema.name}' record: ${result.messages.map((message) => message.message ?? JSON.stringify(message)).join('; ')}`,
+		)
 	return result as StoredRecord<S>
 }
 
@@ -746,29 +809,72 @@ if (import.meta.vitest) {
 	describe('Equipped workflow schemas', () => {
 		test('declares one complete family schema for each runtime record family', () => {
 			expect(storageSchemas.map((schema) => schema.name)).toEqual([
-				'trowelStore', 'trowelChange', 'trowelSlice', 'trowelLane', 'trowelGrill', 'trowelRevision',
-				'trowelProposal', 'trowelOperation', 'trowelResource', 'trowelExecution', 'trowelAttempt',
-				'trowelFailureEpisode', 'trowelGrant', 'trowelCandidate', 'trowelGate', 'trowelAssessment',
-				'trowelFinding', 'trowelFeedback', 'trowelReply', 'trowelPullRequest', 'trowelReceipt',
-				'trowelDecision', 'trowelShippingRequest', 'trowelOutputChunk',
+				'trowelStore',
+				'trowelChange',
+				'trowelSlice',
+				'trowelLane',
+				'trowelGrill',
+				'trowelRevision',
+				'trowelProposal',
+				'trowelOperation',
+				'trowelResource',
+				'trowelExecution',
+				'trowelAttempt',
+				'trowelFailureEpisode',
+				'trowelGrant',
+				'trowelCandidate',
+				'trowelGate',
+				'trowelAssessment',
+				'trowelFinding',
+				'trowelFeedback',
+				'trowelReply',
+				'trowelPullRequest',
+				'trowelReceipt',
+				'trowelDecision',
+				'trowelShippingRequest',
+				'trowelOutputChunk',
 			])
 		})
 
 		test('rejects malformed persisted workflow records through their source schema', () => {
-			expect(validateStoredRecord(storeSchema, {
-				id: 'singleton', formatVersion: storageFormatVersion, projectRoot: '/p', projectId: 'p',
-				nextEntityId: '1', nextLaneId: '1', createdAt: '2026-11-24T00:00:00.000Z',
-			})).toMatchObject({ nextEntityId: '1' })
-			expect(() => validateStoredRecord(storeSchema, {
-				id: 'singleton', formatVersion: storageFormatVersion, projectRoot: '/p', projectId: 'p',
-				nextEntityId: '01', nextLaneId: '1', createdAt: '2026-11-24T00:00:00.000Z',
-			})).toThrow(/Invalid persisted 'trowelStore'/)
+			expect(
+				validateStoredRecord(storeSchema, {
+					id: 'singleton',
+					formatVersion: storageFormatVersion,
+					projectRoot: '/p',
+					projectId: 'p',
+					nextEntityId: '1',
+					nextLaneId: '1',
+					createdAt: '2026-11-24T00:00:00.000Z',
+				}),
+			).toMatchObject({ nextEntityId: '1' })
+			expect(() =>
+				validateStoredRecord(storeSchema, {
+					id: 'singleton',
+					formatVersion: storageFormatVersion,
+					projectRoot: '/p',
+					projectId: 'p',
+					nextEntityId: '01',
+					nextLaneId: '1',
+					createdAt: '2026-11-24T00:00:00.000Z',
+				}),
+			).toThrow(/Invalid persisted 'trowelStore'/)
 			const schemaKeys = Object.keys(changeSchema.fields)
 			const unknownRecordPipe = v.merge(v.record(v.in(schemaKeys), v.any()), changePipe)
-			expect(v.compile(unknownRecordPipe, { allErrors: true })({
-				id: '1', title: 'Change', body: '', targetBranch: 'main', changeBranch: null,
-				createdAt: '2026-11-24T00:00:00.000Z', closedAt: null, activeRevisionId: null, materialization: {}, invented: undefined,
-			})).toBeInstanceOf(PipeError)
+			expect(
+				v.compile(unknownRecordPipe, { allErrors: true })({
+					id: '1',
+					title: 'Change',
+					body: '',
+					targetBranch: 'main',
+					changeBranch: null,
+					createdAt: '2026-11-24T00:00:00.000Z',
+					closedAt: null,
+					activeRevisionId: null,
+					materialization: {},
+					invented: undefined,
+				}),
+			).toBeInstanceOf(PipeError)
 		})
 
 		test('infers JSON-record types for downstream repositories', () => {
@@ -779,8 +885,15 @@ if (import.meta.vitest) {
 
 		test('zero-valued budgets validate but entity identifiers remain positive and opaque IDs remain UUIDs', () => {
 			const episode = {
-				id: '10000000-0000-4000-8000-000000000041', changeId: '1', operationId: '10000000-0000-4000-8000-000000000042',
-				kind: 'recovery', used: '0', limit: '0', open: true, createdAt: '2026-11-24T00:00:00.000Z', closedAt: null,
+				id: '10000000-0000-4000-8000-000000000041',
+				changeId: '1',
+				operationId: '10000000-0000-4000-8000-000000000042',
+				kind: 'recovery',
+				used: '0',
+				limit: '0',
+				open: true,
+				createdAt: '2026-11-24T00:00:00.000Z',
+				closedAt: null,
 			}
 			expect(validateStoredRecord(failureEpisodeSchema, episode)).toEqual(episode)
 			expect(() => validateStoredRecord(failureEpisodeSchema, { ...episode, changeId: '0' })).toThrow(/Invalid persisted/)
@@ -789,11 +902,18 @@ if (import.meta.vitest) {
 
 		test('rejects output payloads larger than the encoded chunk bound', () => {
 			const payload = 'a'.repeat(maximumOutputChunkBytes + 1)
-			expect(() => validateStoredRecord(outputChunkSchema, {
-				id: 'chunk', changeId: '1', executionId: 'e', stream: 'stdout', sequence: '1', payload,
-				encodedBytes: Buffer.byteLength(payload), createdAt: '2026-11-24T00:00:00.000Z',
-			})).toThrow(/maximum encoded chunk size/)
+			expect(() =>
+				validateStoredRecord(outputChunkSchema, {
+					id: 'chunk',
+					changeId: '1',
+					executionId: 'e',
+					stream: 'stdout',
+					sequence: '1',
+					payload,
+					encodedBytes: Buffer.byteLength(payload),
+					createdAt: '2026-11-24T00:00:00.000Z',
+				}),
+			).toThrow(/maximum encoded chunk size/)
 		})
 	})
 }
-

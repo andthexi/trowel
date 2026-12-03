@@ -1,10 +1,7 @@
-import { tmpdir } from 'node:os'
-import path from 'node:path'
-
 import type { ChangeStartRuntime } from './legacy-creation.test-utils.ts'
 import type { ChangeMetadataPatch, CreateChange, CreateSlice, SliceMetadataPatch } from '../storages/types.ts'
 import { noopGitOps } from '../test-utils/git-ops-fixtures.ts'
-import { fakeSliceStorage } from '../test-utils/storage-fixtures.ts'
+import { setupWorkflowStore } from '../test-utils/workflow-store-fixture.ts'
 
 export type FakeCalls = {
 	createChange: CreateChange[]
@@ -26,8 +23,6 @@ export type FakeGitState = {
 
 export type MakeFakesOpts = {
 	startChangeOut: string | null
-	createChangeResult?: { id: string; title?: string; changeBranch?: string }
-	createSliceIds?: string[]
 	currentBranch?: string
 	cleanTree?: boolean
 	preflightFailures?: string[]
@@ -37,7 +32,7 @@ export type MakeFakesOpts = {
 	updateSliceMetadataThrows?: Error
 }
 
-export function makeFakes(opts: MakeFakesOpts): { rt: ChangeStartRuntime; calls: FakeCalls; gitState: FakeGitState } {
+export async function makeFakes(opts: MakeFakesOpts) {
 	const calls: FakeCalls = {
 		createChange: [],
 		createSlice: [],
@@ -54,39 +49,47 @@ export function makeFakes(opts: MakeFakesOpts): { rt: ChangeStartRuntime; calls:
 		clean: opts.cleanTree ?? true,
 		stashStack: 0,
 	}
-	let sliceCursor = 0
-	const createSliceIds = opts.createSliceIds ?? []
-
-	const storage = fakeSliceStorage([], null, {
-		createChange: async (spec) => {
+	const fixture = await setupWorkflowStore()
+	const storage = fixture.storage
+	const createChange = storage.createChange.bind(storage)
+	const createSlice = storage.createSlice.bind(storage)
+	const updateChangeMetadata = storage.updateChangeMetadata.bind(storage)
+	const updateSliceMetadata = storage.updateSliceMetadata.bind(storage)
+	const setSliceBlockers = storage.setSliceBlockers.bind(storage)
+	const setSliceReadyForAgent = storage.setSliceReadyForAgent.bind(storage)
+	Object.assign(storage, {
+		createChange: async (spec: Parameters<typeof storage.createChange>[0]) => {
 			calls.createChange.push(spec)
 			calls.order.push(`createChange(${spec.title})`)
 			if (opts.createChangeThrows) throw opts.createChangeThrows
-			return { id: opts.createChangeResult?.id ?? 'pid', title: opts.createChangeResult?.title ?? spec.title }
+			return createChange({ ...spec, targetBranch: spec.targetBranch ?? gitState.current })
 		},
-		updateChangeMetadata: async (changeId, patch) => {
+		updateChangeMetadata: async (changeId: string, patch: ChangeMetadataPatch) => {
 			calls.updateChangeMetadata.push({ changeId, patch })
 			calls.order.push(`updateChangeMetadata(${changeId},${patch.targetBranch ?? ''},${patch.changeBranch ?? ''})`)
 			if (opts.updateChangeMetadataThrows) throw opts.updateChangeMetadataThrows
+			await updateChangeMetadata(changeId, patch)
 		},
-		createSlice: async (changeId, spec) => {
+		createSlice: async (changeId: string, spec: CreateSlice) => {
 			calls.createSlice.push({ changeId, spec })
 			calls.order.push(`createSlice(${changeId},${spec.title})`)
-			const id = createSliceIds[sliceCursor++] ?? `s${sliceCursor}`
-			return { id, title: spec.title }
+			return createSlice(changeId, spec)
 		},
-		setSliceBlockers: async (changeId, sliceId, blockedBy) => {
+		setSliceBlockers: async (changeId: string, sliceId: string, blockedBy: string[]) => {
 			calls.setSliceBlockers.push({ changeId, sliceId, blockedBy })
 			calls.order.push(`setSliceBlockers(${changeId},${sliceId})`)
+			await setSliceBlockers(changeId, sliceId, blockedBy)
 		},
-		setSliceReadyForAgent: async (changeId, sliceId, ready) => {
+		setSliceReadyForAgent: async (changeId: string, sliceId: string, ready: boolean) => {
 			calls.setSliceReadyForAgent.push({ changeId, sliceId, ready })
 			calls.order.push(`setSliceReadyForAgent(${changeId},${sliceId})`)
+			await setSliceReadyForAgent(changeId, sliceId, ready)
 		},
-		updateSliceMetadata: async (changeId, sliceId, patch) => {
+		updateSliceMetadata: async (changeId: string, sliceId: string, patch: SliceMetadataPatch) => {
 			calls.updateSliceMetadata.push({ changeId, sliceId, patch })
 			calls.order.push(`updateSliceMetadata(${changeId},${sliceId},${patch.sliceBranch ?? ''})`)
 			if (opts.updateSliceMetadataThrows) throw opts.updateSliceMetadataThrows
+			await updateSliceMetadata(changeId, sliceId, patch)
 		},
 	})
 
@@ -121,7 +124,7 @@ export function makeFakes(opts: MakeFakesOpts): { rt: ChangeStartRuntime; calls:
 	})
 
 	const rt: ChangeStartRuntime = {
-		projectRoot: path.join(tmpdir(), 'trowel-change-start-fake'),
+		projectRoot: fixture.root,
 		storage,
 		git,
 		changeStartPromptText: '<prompt>',
@@ -135,5 +138,5 @@ export function makeFakes(opts: MakeFakesOpts): { rt: ChangeStartRuntime; calls:
 		confirm: async () => false,
 	}
 
-	return { rt, calls, gitState }
+	return { rt, calls, gitState, fixture, cleanup: fixture.cleanup }
 }

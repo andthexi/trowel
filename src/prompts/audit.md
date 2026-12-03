@@ -7,7 +7,7 @@ Inspect the supplied diff and relevant evidence; do not edit, stage, commit, rev
 Write `report.json` with exactly this shape:
 
 ```json
-{"result":"pass","summary":"Assessment summary.","findings":[]}
+{ "result": "pass", "summary": "Assessment summary.", "findings": [] }
 ```
 
 `result` is `pass` or `findings`. Each finding has `title`, `detail`, `severity` (`blocker`, `issue`, or `note`), and `paths` (array). The host independently binds the report to the observed source and decides admission and follow-up.

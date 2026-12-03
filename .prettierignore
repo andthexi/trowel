@@ -1,0 +1,10 @@
+node_modules/
+.trowel/
+.vitest/
+U2b/
+*.tar.gz
+*.diff
+S3-*.md
+S4-*.md
+docs/adr/
+vitest.config.ts

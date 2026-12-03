@@ -32,10 +32,12 @@ export type Node<Store> = {
 export async function allocateNextId(changesDir: string): Promise<number> {
 	const changes = await loadChanges(changesDir)
 	const ids: number[] = []
-	await Promise.all((changes.map(async (change) => {
-		const node = await loadNode(changesDir, { type: 'change', id: change.store.id })
-		ids.push(change.store.id, ...node.slices.map((slice) => slice.store.id))
-	})))
+	await Promise.all(
+		changes.map(async (change) => {
+			const node = await loadNode(changesDir, { type: 'change', id: change.store.id })
+			ids.push(change.store.id, ...node.slices.map((slice) => slice.store.id))
+		}),
+	)
 	return ids.length === 0 ? 1 : Math.max(...ids) + 1
 }
 
@@ -73,8 +75,7 @@ async function listAllNodesInDir<T extends { id: number }>(dir: string) {
 		const fullPath = path.join(dir, contentPath)
 		const node = await readNodeDir<T>(fullPath)
 		if (!node) return []
-		if (contentPath !== String(node.store.id))
-		assertDeterministicNodeId(contentPath, node.store.id)
+		if (contentPath !== String(node.store.id)) assertDeterministicNodeId(contentPath, node.store.id)
 		return [node]
 	})
 	return (await Promise.all(nodes)).flat()
@@ -106,97 +107,4 @@ export async function loadNode<T extends NodeType>(changesDir: string, node: T):
 
 export async function loadChanges(changesDir: string): Promise<Node<ChangeStoreDraft>[]> {
 	return await listAllNodesInDir<ChangeStoreDraft>(changesDir)
-}
-
-if (import.meta.vitest) {
-	const { describe, test, expect } = import.meta.vitest
-	const { mkdtemp, rm } = await import('node:fs/promises')
-	const { tmpdir } = await import('node:os')
-
-	describe('file storage tree', () => {
-		test('writes and loads Change and Slice stores and bodies', async () => {
-			const work = await mkdtemp(path.join(tmpdir(), 'trowel-file-tree-'))
-			try {
-				const changesDir = path.join(work, 'docs', 'changes')
-				await writeNode(
-					changesDir,
-					{ type: 'change', id: 4 },
-					{
-						body: 'change body',
-						store: {
-							id: 4,
-							title: 'Change',
-							createdAt: '2026-05-11T00:00:00.000Z',
-							closedAt: null,
-							targetBranch: 'main',
-							changeBranch: '4-change',
-						},
-					},
-				)
-				await writeNode(
-					changesDir,
-					{ type: 'slice', changeId: 4, id: 5 },
-					{
-						body: 'slice body',
-						store: {
-							id: 5,
-							title: 'Slice',
-							createdAt: '2026-05-11T00:00:00.000Z',
-							closedAt: null,
-							implementedAt: null,
-							auditedAt: null,
-							sliceBranch: null,
-							readyForAgent: false,
-							blockedBy: [],
-						},
-					},
-				)
-				expect(await exists(path.join(changesDir, '4', 'README.md'))).toBe(true)
-				expect(await exists(path.join(changesDir, '4', 'store.json'))).toBe(true)
-				expect(await exists(path.join(changesDir, '4', 'slices', '5', 'README.md'))).toBe(true)
-				expect(await exists(path.join(changesDir, '4', 'slices', '5', 'store.json'))).toBe(true)
-
-				const changes = await loadChanges(changesDir)
-				expect(changes.length).toBe(1)
-				expect(changes[0].store.id).toBe(4)
-
-				const changeNode = await loadNode(changesDir, { type: 'change', id: 4 })
-				expect(changeNode).toMatchObject({
-					body: 'change body',
-					store: {
-						id: 4,
-						title: 'Change',
-						createdAt: '2026-05-11T00:00:00.000Z',
-						closedAt: null,
-						targetBranch: 'main',
-						changeBranch: '4-change',
-					},
-				})
-
-				const slices = changeNode.slices
-				expect(slices.length).toBe(1)
-				expect(slices[0].store.id).toBe(5)
-
-				const sliceNode = await loadNode(changesDir, { type: 'slice', changeId: 4, id: 5 })
-				expect(sliceNode).toMatchObject({
-					body: 'slice body',
-					store: {
-						id: 5,
-						title: 'Slice',
-						createdAt: '2026-05-11T00:00:00.000Z',
-						closedAt: null,
-						implementedAt: null,
-						auditedAt: null,
-						sliceBranch: null,
-						readyForAgent: false,
-						blockedBy: [],
-					},
-				})
-
-				expect(await allocateNextId(changesDir)).toBe(6)
-			} finally {
-				await rm(work, { recursive: true, force: true })
-			}
-		})
-	})
 }

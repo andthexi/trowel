@@ -38,7 +38,12 @@ if (import.meta.vitest) {
 		test('kind is pi', () => expect(piHarness.name).toBe('pi'))
 		test('defaultModel uses a provider prefix', () => expect(piHarness.defaultModel.startsWith('anthropic/')).toBe(true))
 		test('preserves an explicit empty model in interactive argv', () => {
-			expect(piInteractiveArgs({ model: '', systemPrompt: 's', cwd: '/tmp/x' })).toEqual(['--append-system-prompt', 's', '--model', ''])
+			expect(piInteractiveArgs({ model: '', systemPrompt: 's', cwd: '/tmp/x' })).toEqual([
+				'--append-system-prompt',
+				's',
+				'--model',
+				'',
+			])
 		})
 	})
 }

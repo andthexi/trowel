@@ -1,5 +1,3 @@
-import path from 'node:path'
-
 import { renderStatus } from './render.ts'
 import { loadConfig } from '../../config'
 import type { Change, Slice, Storage } from '../../storages/types.ts'
@@ -47,7 +45,14 @@ async function runStatus(changeId: string, rt: StatusRuntime): Promise<void> {
 	writeStatusText(rt.stdout, renderStatus({ ...change, state, closeOutPr: facts.closeOutPr }, slices))
 }
 
-async function buildStatusStorage(): Promise<{ storage: Storage; projectRoot: string; gh: GhOps; git: ReadOnlyGitFacts; pr: boolean; needsRevisionLabel?: string }> {
+async function buildStatusStorage(): Promise<{
+	storage: Storage
+	projectRoot: string
+	gh: GhOps
+	git: ReadOnlyGitFacts
+	pr: boolean
+	needsRevisionLabel?: string
+}> {
 	const { config, projectRoot } = await loadConfig()
 	if (!projectRoot) {
 		process.stderr.write('trowel status: no project root found\n')
@@ -96,8 +101,12 @@ function writeStatusText(stdout: (s: string) => void, text: string): void {
 }
 
 if (import.meta.vitest) {
-	const { describe, test, expect } = import.meta.vitest
-	const { mkdir, mkdtemp, rm } = await import('node:fs/promises')
+	const { afterEach, describe, test, expect } = import.meta.vitest
+	const { admitWorkflowCallerChange, setupWorkflowStore } = await import('../../test-utils/workflow-store-fixture.ts')
+	const fixtures: Awaited<ReturnType<typeof setupWorkflowStore>>[] = []
+	afterEach(async () => {
+		await Promise.all(fixtures.splice(0).map((fixture) => fixture.cleanup()))
+	})
 	const { recordingGhOps } = await import('../../test-utils/gh-ops-recorder.ts')
 	const { noopGitOps } = await import('../../test-utils/git-ops-fixtures.ts')
 	const { withMutationLock } = await import('../../utils/mutation-lock.ts')
@@ -107,35 +116,17 @@ if (import.meta.vitest) {
 		rawSlices: Slice[]
 	}
 
-	function fakeStorage(state: FakeStorageState): Storage {
-		return {
-			createChange: async () => {
-				throw new Error('nyi')
-			},
-			findChange: async (id) => {
-				if (!state.change || state.change.id !== id) return null
-				return state.change
-			},
-			listChanges: async () => [],
-			finalizeChange: async () => {},
-			abortChange: async () => {},
-			updateChangeMetadata: async () => {},
-			createSlice: async () => {
-				throw new Error('nyi')
-			},
-			findSlices: async () => state.rawSlices,
-			setSliceReadyForAgent: async () => {},
-			setSliceBlockers: async () => {},
-			markSliceImplemented: async () => {},
-			markSliceAudited: async () => {},
-			finalizeSlice: async () => {},
-			abortSlice: async () => {},
-			updateSliceMetadata: async () => {},
-		}
+	async function statusStorage(state: FakeStorageState): Promise<Storage> {
+		const fixture = await setupWorkflowStore()
+		fixtures.push(fixture)
+		if (!state.change)
+			return workflowStorage({ type: 'json', path: 'absent-workflow.json' }, fixture.root, { currentBranch: async () => 'main' })
+		await admitWorkflowCallerChange(fixture.store, state.change, state.rawSlices)
+		return fixture.storage
 	}
 
 	const change: Change = {
-		id: 'ab12cd',
+		id: '123',
 		title: 'Add SSO',
 		body: '',
 		createdAt: '2026-01-01T00:00:00.000Z',
@@ -162,9 +153,9 @@ if (import.meta.vitest) {
 	})
 
 	async function expectCompletesWhileMutationLockHeld(action: (projectRoot: string) => Promise<void>): Promise<void> {
-		const testTmpRoot = path.join(process.cwd(), '.trowel')
-		await mkdir(testTmpRoot, { recursive: true })
-		const projectRoot = await mkdtemp(path.join(testTmpRoot, 'status-lock-'))
+		const fixture = await setupWorkflowStore()
+		fixtures.push(fixture)
+		const projectRoot = fixture.root
 		let releaseHeldLock: (() => void) | undefined
 		let held: Promise<void> | undefined
 		const lockAcquired = new Promise<void>((resolve) => {
@@ -185,7 +176,6 @@ if (import.meta.vitest) {
 		} finally {
 			releaseHeldLock?.()
 			await held?.catch(() => undefined)
-			await rm(projectRoot, { recursive: true, force: true })
 		}
 	}
 
@@ -243,41 +233,35 @@ if (import.meta.vitest) {
 
 	describe('status commands are entity reads', () => {
 		test('change status completes while the Mutation lock is held elsewhere', async () => {
-			const storage = fakeStorage({ change, rawSlices: [] })
+			const storage = await statusStorage({ change, rawSlices: [] })
 			const { gh } = recordingGhOps()
 			let buf = ''
 			await expectCompletesWhileMutationLockHeld(async (projectRoot) => {
-				await statusChange(
-					change.id,
-					{
-						buildStatusStorage: async () => ({ storage, projectRoot, gh, git: unmergedGit(), pr: false }),
-						stdout: (s) => (buf += s),
-					},
-				)
+				await statusChange(change.id, {
+					buildStatusStorage: async () => ({ storage, projectRoot, gh, git: unmergedGit(), pr: false }),
+					stdout: (s) => (buf += s),
+				})
 			})
 			expect(buf).toContain('State:               open')
 		})
 
 		test('change status uses branch-stable git facts without mutating the checkout', async () => {
 			const doneSlice = rawStatusSlice({ state: 'done', closedAt: '2026-06-04T00:00:00.000Z', readyForAgent: false })
-			const storage = fakeStorage({ change, rawSlices: [doneSlice] })
+			const storage = await statusStorage({ change, rawSlices: [doneSlice] })
 			const { gh } = recordingGhOps({ findAnyPrByHead: async () => null })
 			const gitCalls: string[] = []
 			let buf = ''
 
-			await statusChange(
-				change.id,
-				{
-					buildStatusStorage: async () => ({
-						storage,
-						projectRoot: process.cwd(),
-						gh,
-						git: branchStableGitFacts(branchSensitiveGit(gitCalls)),
-						pr: false,
-					}),
-					stdout: (s) => (buf += s),
-				},
-			)
+			await statusChange(change.id, {
+				buildStatusStorage: async () => ({
+					storage,
+					projectRoot: process.cwd(),
+					gh,
+					git: branchStableGitFacts(branchSensitiveGit(gitCalls)),
+					pr: false,
+				}),
+				stdout: (s) => (buf += s),
+			})
 
 			expect(buf).toContain('State:               landed')
 			expect(gitCalls).toContain(`remoteBranchExists(${change.changeBranch})`)
@@ -288,21 +272,20 @@ if (import.meta.vitest) {
 		})
 
 		test('change status shows landed for a merged Close-out PR without finalizing the Change', async () => {
-			const storage = fakeStorage({ change, rawSlices: [] })
+			const storage = await statusStorage({ change, rawSlices: [] })
 			const closed: string[] = []
+			const finalize = storage.finalizeChange.bind(storage)
 			storage.finalizeChange = async (id) => {
+				await finalize(id)
 				closed.push(id)
 			}
 			const { gh } = recordingGhOps({ findAnyPrByHead: async () => ({ number: 7, state: 'MERGED' }) })
 			let buf = ''
 
-			await statusChange(
-				change.id,
-				{
-					buildStatusStorage: async () => ({ storage, projectRoot: process.cwd(), gh, git: unmergedGit(), pr: false }),
-					stdout: (s) => (buf += s),
-				},
-			)
+			await statusChange(change.id, {
+				buildStatusStorage: async () => ({ storage, projectRoot: process.cwd(), gh, git: unmergedGit(), pr: false }),
+				stdout: (s) => (buf += s),
+			})
 
 			expect(buf).toContain('State:               landed')
 			expect(buf).toContain(`Guidance:            merged to Target branch but not finalized; run trowel change ship ${change.id}`)
@@ -312,11 +295,11 @@ if (import.meta.vitest) {
 
 	describe('status: tracer (no slices)', () => {
 		test('renders header + "(no slices)" summary', async () => {
-			const storage = fakeStorage({ change, rawSlices: [] })
+			const storage = await statusStorage({ change, rawSlices: [] })
 			const { gh } = recordingGhOps()
 			let buf = ''
-			await runStatus('ab12cd', { storage, gh, git: unmergedGit(), pr: false, stdout: (s) => (buf += s) })
-			expect(buf).toContain('Change ab12cd  Add SSO')
+			await runStatus('123', { storage, gh, git: unmergedGit(), pr: false, stdout: (s) => (buf += s) })
+			expect(buf).toContain('Change 123  Add SSO')
 			expect(buf).toContain('State:               open')
 			expect(buf).toContain('Target branch:       main')
 			expect(buf).toContain('Change branch:       change/ab12cd-feature')
@@ -325,7 +308,7 @@ if (import.meta.vitest) {
 		})
 
 		test('error when Change not found', async () => {
-			const storage = fakeStorage({ change: null, rawSlices: [] })
+			const storage = await statusStorage({ change: null, rawSlices: [] })
 			const { gh } = recordingGhOps()
 			await expect(runStatus('zzzzzz', { storage, gh, git: unmergedGit(), pr: false, stdout: () => {} })).rejects.toThrow(
 				/'zzzzzz' not found/,
@@ -333,7 +316,7 @@ if (import.meta.vitest) {
 		})
 
 		test('pr:true renders a ready storage slice with an open non-draft PR as awaiting-review', async () => {
-			const storage = fakeStorage({
+			const storage = await statusStorage({
 				change,
 				rawSlices: [
 					{

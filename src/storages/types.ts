@@ -75,10 +75,32 @@ export interface Storage {
 export type StorageFactory = (deps: StorageDeps) => Storage
 
 export type {
-	AttemptRecord, AssessmentRecord, CandidateRecord, DecisionRecord, ExecutionRecord, FailureEpisodeRecord,
-	FeedbackRecord, FindingRecord, GateRecord, GrantRecord, GrillRecord, LaneRecord, OperationRecord,
-	OutputChunkRecord, ProposalRecord, PullRequestRecord, ReceiptRecord, ReplyRecord, ResourceRecord,
-	RevisionRecord, ShippingRequestRecord, SliceRecord, StoreRecord, StorageSchema, StoredRecord, WorkflowRecord,
+	AttemptRecord,
+	AssessmentRecord,
+	CandidateRecord,
+	DecisionRecord,
+	ExecutionRecord,
+	FailureEpisodeRecord,
+	FeedbackRecord,
+	FindingRecord,
+	GateRecord,
+	GrantRecord,
+	GrillRecord,
+	LaneRecord,
+	OperationRecord,
+	OutputChunkRecord,
+	ProposalRecord,
+	PullRequestRecord,
+	ReceiptRecord,
+	ReplyRecord,
+	ResourceRecord,
+	RevisionRecord,
+	ShippingRequestRecord,
+	SliceRecord,
+	StoreRecord,
+	StorageSchema,
+	StoredRecord,
+	WorkflowRecord,
 } from './models.ts'
 export { maximumOutputChunkBytes, storageFormatVersion, storageSchemas, validateStoredRecord } from './models.ts'
 export { createWorkflowStore, workflowStorePath } from './implementations/json/index.ts'

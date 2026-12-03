@@ -9,8 +9,12 @@ import { exec } from './shell.ts'
 import { setupTestRepo } from '../test-utils/git-repo.ts'
 
 let repo: Awaited<ReturnType<typeof setupTestRepo>>
-beforeEach(async () => { repo = await setupTestRepo({ prefix: 'source-observation-' }) })
-afterEach(async () => { await repo?.cleanup() })
+beforeEach(async () => {
+	repo = await setupTestRepo({ prefix: 'source-observation-' })
+})
+afterEach(async () => {
+	await repo?.cleanup()
+})
 
 // Independent Git commands retain the original observation contract as an oracle.
 test.each(['branch', 'detached', 'rename', 'index-flags'])('source snapshot retains exact HEAD/ref and tracked paths: %s', async (mode) => {
@@ -21,7 +25,10 @@ test.each(['branch', 'detached', 'rename', 'index-flags'])('source snapshot reta
 	if (mode === 'rename') await exec('git', ['-C', repo.root, 'mv', 'README.md', 'renamed README.md'])
 	if (mode === 'index-flags') await exec('git', ['-C', repo.root, 'update-index', '--assume-unchanged', 'README.md'])
 	const head = (await exec('git', ['-C', repo.root, 'rev-parse', '--verify', 'HEAD'])).stdout.trimEnd()
-	const headRef = await exec('git', ['-C', repo.root, 'symbolic-ref', '-q', 'HEAD']).then((result) => result.stdout.trimEnd(), () => 'HEAD')
+	const headRef = await exec('git', ['-C', repo.root, 'symbolic-ref', '-q', 'HEAD']).then(
+		(result) => result.stdout.trimEnd(),
+		() => 'HEAD',
+	)
 	const tracked = (await exec('git', ['-C', repo.root, 'ls-files', '-z'])).stdout.split('\0').filter(Boolean).sort()
 	const snapshot = await observeGitSourceState(repo.root)
 	expect(snapshot.head).toBe(head)
@@ -50,7 +57,8 @@ test('batched source metadata preserves exact independent command bytes with unu
 		['rev-parse', 'HEAD', 'HEAD^{tree}', '--symbolic-full-name', 'HEAD'],
 		['for-each-ref', '--format=%(refname)%00%(objectname)%00%(symref)'],
 		['status', '--porcelain', '-z', '--untracked-files=all'],
-		['ls-files', '--stage', '-z'], ['ls-files', '-v', '-z'],
+		['ls-files', '--stage', '-z'],
+		['ls-files', '-v', '-z'],
 		['ls-files', '--others', '--exclude-standard', '-z'],
 		['ls-files', '--others', '--ignored', '--exclude-standard', '-z'],
 	]

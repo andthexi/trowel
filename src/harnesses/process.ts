@@ -43,7 +43,11 @@ export function waitForChildClose(child: ChildProcess): Promise<ChildCloseStatus
 	return retainProcessWaits(child).close
 }
 
-export function spawnHarness(command: string, args: string[], opts: { cwd: string; stdio: 'inherit' | ['pipe', 'pipe', 'pipe']; env?: Record<string, string | undefined> }): ChildProcess {
+export function spawnHarness(
+	command: string,
+	args: string[],
+	opts: { cwd: string; stdio: 'inherit' | ['pipe', 'pipe', 'pipe']; env?: Record<string, string | undefined> },
+): ChildProcess {
 	const child = spawn(command, args, { cwd: opts.cwd, env: opts.env ?? process.env, stdio: opts.stdio })
 	retainProcessWaits(child)
 	return child
@@ -92,7 +96,11 @@ function printSpawnHandle(child: ChildProcess, logStream: Writable, prompt?: str
 	return { child, waitForExit }
 }
 
-export function spawnPrintCommand(command: string, commandArgs: string[], opts: { cwd: string; prompt?: string; logStream: Writable }): HarnessSpawnHandle {
+export function spawnPrintCommand(
+	command: string,
+	commandArgs: string[],
+	opts: { cwd: string; prompt?: string; logStream: Writable },
+): HarnessSpawnHandle {
 	const child = spawnHarness(command, commandArgs, { cwd: opts.cwd, stdio: ['pipe', 'pipe', 'pipe'] })
 	pipeHarnessOutput(child, opts.logStream)
 	return printSpawnHandle(child, opts.logStream, opts.prompt)

@@ -13,15 +13,27 @@ function original<T>(pipe: Parameters<typeof validateJson<T>>[0], json: string, 
 }
 
 function outcome(run: () => unknown) {
-	try { return { value: run() } }
-	catch (error) { return { error: error instanceof Error ? error.message : String(error) } }
+	try {
+		return { value: run() }
+	} catch (error) {
+		return { error: error instanceof Error ? error.message : String(error) }
+	}
 }
 
 test('JSON parsing revalidates every current value and retains exact transformations and error labels', () => {
-	const pipe = v.object({ count: v.number().pipe(v.int()).pipe(v.gte(0)), optional: v.optional(v.string()),
-		items: v.array(v.object({ name: v.string(), enabled: v.defaults(v.boolean(), true) })) })
-	for (const [index, raw] of ['{"count":1,"items":[{"name":"a"}]}', '{bad', '{"count":-1,"items":[]}',
-		'{"count":2,"items":[{"name":1}]}', '{"count":3,"items":[]}', 'null'].entries()) {
+	const pipe = v.object({
+		count: v.number().pipe(v.int()).pipe(v.gte(0)),
+		optional: v.optional(v.string()),
+		items: v.array(v.object({ name: v.string(), enabled: v.defaults(v.boolean(), true) })),
+	})
+	for (const [index, raw] of [
+		'{"count":1,"items":[{"name":"a"}]}',
+		'{bad',
+		'{"count":-1,"items":[]}',
+		'{"count":2,"items":[{"name":1}]}',
+		'{"count":3,"items":[]}',
+		'null',
+	].entries()) {
 		const label = `Parse ${index}`
 		expect(outcome(() => validateJson(pipe, raw, label))).toEqual(outcome(() => original(pipe, raw, label)))
 	}
@@ -29,7 +41,14 @@ test('JSON parsing revalidates every current value and retains exact transformat
 
 test('parser wrapper compilation is reused without caching values or validation results', () => {
 	let validated = 0
-	const pipe = v.object({ name: v.string().pipe(v.define((value: string) => { validated++; return value })) })
+	const pipe = v.object({
+		name: v.string().pipe(
+			v.define((value: string) => {
+				validated++
+				return value
+			}),
+		),
+	})
 	const compilation = vi.spyOn(pipe, 'compile')
 	expect(validateJson(pipe, '{"name":"first"}', 'first')).toEqual({ name: 'first' })
 	const firstCompilationCount = compilation.mock.calls.length

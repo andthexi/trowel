@@ -6,7 +6,10 @@ export function slug(title: string): string {
 		.replace(/[^a-z0-9]+/g, '-')
 		.replace(/^-|-$/g, '')
 	if (normalised.length <= MAX_LEN) return normalised
-	return normalised.slice(0, MAX_LEN).replace(/-+[^-]*$/, '').replace(/-+$/, '')
+	return normalised
+		.slice(0, MAX_LEN)
+		.replace(/-+[^-]*$/, '')
+		.replace(/-+$/, '')
 }
 
 if (import.meta.vitest) {

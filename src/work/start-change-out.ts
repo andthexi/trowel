@@ -18,13 +18,14 @@ const createChangePipe = v.object({
 	slices: v.array(slicePipe).pipe((slices) => {
 		const issue = validateBlockerGraphDomain(slices.map((slice, id) => ({ id, blockedBy: slice.blockedBy })))
 		if (!issue) return slices
-		const message = issue.kind === 'unknown-reference'
-			? `slice ${issue.id} blockedBy references out-of-range index ${issue.reference} (valid range: 0..${slices.length - 1})`
-			: issue.kind === 'self-reference'
-				? `slice ${issue.id} blockedBy contains a self-reference`
-				: issue.kind === 'cycle'
-					? `blockedBy cycle detected: ${issue.path.join(' → ')}`
-					: `duplicate blocker graph node id ${issue.id}`
+		const message =
+			issue.kind === 'unknown-reference'
+				? `slice ${issue.id} blockedBy references out-of-range index ${issue.reference} (valid range: 0..${slices.length - 1})`
+				: issue.kind === 'self-reference'
+					? `slice ${issue.id} blockedBy contains a self-reference`
+					: issue.kind === 'cycle'
+						? `blockedBy cycle detected: ${issue.path.join(' → ')}`
+						: `duplicate blocker graph node id ${issue.id}`
 		return PipeError.root(message, slices)
 	}),
 })
@@ -62,13 +63,15 @@ export function parseStartChangeOut(raw: string): StartChangeOut {
 function validateBlockerJson<T>(pipe: Pipe<any, T>, raw: string, label: string): T {
 	const result = v.validate(v.fromJson(pipe), raw)
 	if (!result.valid) {
-		const messages = result.error.messages.map((error) => {
-			const path = error.path?.match(/^slices\.(\d+)\.blockedBy\.\d+$/)
-			if (path && typeof error.value === 'number') {
-				return `  · slice ${path[1]} blockedBy index ${error.value} ${error.message}`
-			}
-			return `  · ${error.message ?? JSON.stringify(error)}`
-		}).join('\n')
+		const messages = result.error.messages
+			.map((error) => {
+				const path = error.path?.match(/^slices\.(\d+)\.blockedBy\.\d+$/)
+				if (path && typeof error.value === 'number') {
+					return `  · slice ${path[1]} blockedBy index ${error.value} ${error.message}`
+				}
+				return `  · ${error.message ?? JSON.stringify(error)}`
+			})
+			.join('\n')
 		throw new Error(`${label}:\n${messages}`)
 	}
 	return result.value

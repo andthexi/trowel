@@ -28,7 +28,11 @@ import {
 	type Lane,
 	type LaneState,
 } from '../../work/lanes.ts'
-import { formatMergeConflictPreflightError, runMergeConflictPreflight, type MergeConflictSummary } from '../../work/merge-conflict-preflight.ts'
+import {
+	formatMergeConflictPreflightError,
+	runMergeConflictPreflight,
+	type MergeConflictSummary,
+} from '../../work/merge-conflict-preflight.ts'
 import { copyWorktreeEntries } from '../../work/worktrees.ts'
 import { exitOnCommandError, loadCommandBase } from '../runtime.ts'
 
@@ -72,7 +76,8 @@ async function createLane(title: string, rt: LaneRuntime): Promise<Lane> {
 
 async function laneTargetBranch(rt: LaneRuntime): Promise<string> {
 	const targetBranch = await rt.cwdGit.currentBranch()
-	if (!targetBranch || targetBranch === 'HEAD') throw new Error('lane start requires a checked-out local target branch; currently detached')
+	if (!targetBranch || targetBranch === 'HEAD')
+		throw new Error('lane start requires a checked-out local target branch; currently detached')
 	return targetBranch
 }
 
@@ -117,7 +122,8 @@ async function assertLaneBranchAvailable(branch: string, rt: LaneRuntime): Promi
 }
 
 async function assertLaneWorktreePathAvailable(worktreePath: string): Promise<void> {
-	if (await pathExists(worktreePath)) throw new Error(`lane worktree path '${worktreePath}' already exists; move it aside before retrying`)
+	if (await pathExists(worktreePath))
+		throw new Error(`lane worktree path '${worktreePath}' already exists; move it aside before retrying`)
 }
 
 function printStartedLane(lane: Lane, rt: LaneRuntime): void {
@@ -144,7 +150,9 @@ export async function runLaneList(rt: LaneRuntime): Promise<void> {
 		rt.stdout('No Lanes found.\n')
 		return
 	}
-	const rows = await Promise.all(lanes.map(async (lane) => laneListRow(rt, lane, await computeLaneState(rt.projectRoot, lane, rt.repoGit))))
+	const rows = await Promise.all(
+		lanes.map(async (lane) => laneListRow(rt, lane, await computeLaneState(rt.projectRoot, lane, rt.repoGit))),
+	)
 	printLaneRows(rt, rows)
 }
 
@@ -170,7 +178,10 @@ function printLaneRows(rt: LaneRuntime, rows: LaneListRow[]): void {
 		branch: maxWidth(all.map((r) => r.branch)),
 		target: maxWidth(all.map((r) => r.target)),
 	}
-	for (const row of all) rt.stdout(`${row.id.padEnd(widths.id)}  ${row.state.padEnd(widths.state)}  ${row.title.padEnd(widths.title)}  ${row.branch.padEnd(widths.branch)}  ${row.target.padEnd(widths.target)}  ${row.worktree}\n`)
+	for (const row of all)
+		rt.stdout(
+			`${row.id.padEnd(widths.id)}  ${row.state.padEnd(widths.state)}  ${row.title.padEnd(widths.title)}  ${row.branch.padEnd(widths.branch)}  ${row.target.padEnd(widths.target)}  ${row.worktree}\n`,
+		)
 }
 
 function maxWidth(values: string[]): number {
@@ -202,7 +213,8 @@ async function closeLane(id: string, rt: LaneRuntime): Promise<void> {
 async function requireClosableLane(id: string, rt: LaneRuntime): Promise<Lane> {
 	const lane = await requireExistingLane(rt.projectRoot, id)
 	if (lane.closedAt !== null) throw new Error(`Lane ${id} is closed`)
-	if (isInside(lane.worktreePath, rt.invocationCwd)) throw new Error(`Lane ${id} cleanup may remove the current worktree. Switch directories first, then retry.`)
+	if (isInside(lane.worktreePath, rt.invocationCwd))
+		throw new Error(`Lane ${id} cleanup may remove the current worktree. Switch directories first, then retry.`)
 	await requireLocalBranch(lane.branch, rt.repoGit, `Lane ${id} branch '${lane.branch}' is missing`)
 	await requireLocalBranch(lane.targetBranch, rt.repoGit, `Lane ${id} target branch '${lane.targetBranch}' is missing`)
 	return lane
@@ -248,8 +260,12 @@ async function requireLocalBranch(branch: string, git: GitOps, message: string):
 
 async function requireRegisteredWorktree(lane: Lane, git: GitOps): Promise<void> {
 	const registered = (await git.worktreeList()).find((w) => pathsEqual(w.path, lane.worktreePath))
-	if (!registered) throw new Error(`Lane ${lane.id} worktree is missing. If the branch was already integrated, run: trowel lane close ${lane.id}`)
-	if (registered.branch !== lane.branch) throw new Error(`Lane ${lane.id} worktree is registered for branch '${registered.branch ?? '(detached)'}', expected '${lane.branch}'`)
+	if (!registered)
+		throw new Error(`Lane ${lane.id} worktree is missing. If the branch was already integrated, run: trowel lane close ${lane.id}`)
+	if (registered.branch !== lane.branch)
+		throw new Error(
+			`Lane ${lane.id} worktree is registered for branch '${registered.branch ?? '(detached)'}', expected '${lane.branch}'`,
+		)
 }
 
 async function requireLaneCloseConfirmation(lane: Lane, plan: LaneClosePlan, rt: LaneRuntime): Promise<void> {
@@ -285,13 +301,14 @@ async function assertLaneWorktreeCleanOrAlreadyMerged(lane: Lane, alreadyMerged:
 	}
 }
 
-type LaneMergePlan =
-	| { kind: 'target-worktree'; path: string }
-	| { kind: 'detached-worktree'; path: string }
+type LaneMergePlan = { kind: 'target-worktree'; path: string } | { kind: 'detached-worktree'; path: string }
 
 async function planLaneMerge(lane: Lane, rt: LaneRuntime): Promise<LaneMergePlan> {
 	const targetWorktrees = (await rt.repoGit.worktreeList()).filter((w) => w.branch === lane.targetBranch)
-	if (targetWorktrees.length > 1) throw new Error(`Target branch '${lane.targetBranch}' is checked out in multiple worktrees:\n${targetWorktrees.map((w) => `  ${w.path}`).join('\n')}`)
+	if (targetWorktrees.length > 1)
+		throw new Error(
+			`Target branch '${lane.targetBranch}' is checked out in multiple worktrees:\n${targetWorktrees.map((w) => `  ${w.path}`).join('\n')}`,
+		)
 	if (targetWorktrees.length === 1) return { kind: 'target-worktree', path: targetWorktrees[0]!.path }
 	return { kind: 'detached-worktree', path: laneMergeWorktreePath(rt.projectRoot, lane.id) }
 }
@@ -309,11 +326,17 @@ async function preflightLaneMerge(lane: Lane, mergePlan: LaneMergePlan, rt: Lane
 
 async function squashLaneIntoTarget(lane: Lane, closePlan: LaneClosePlan, rt: LaneRuntime): Promise<LaneCloseIntegration> {
 	if (!closePlan.mergePlan) return 'already-integrated'
-	if (closePlan.mergePlan.kind === 'target-worktree') return squashInTargetWorktree(lane, closePlan.mergePlan.path, closePlan.commitSubjects, rt)
+	if (closePlan.mergePlan.kind === 'target-worktree')
+		return squashInTargetWorktree(lane, closePlan.mergePlan.path, closePlan.commitSubjects, rt)
 	return squashInDetachedWorktree(lane, closePlan.mergePlan.path, closePlan.commitSubjects, rt)
 }
 
-async function squashInTargetWorktree(lane: Lane, targetPath: string, commitSubjects: string[], rt: LaneRuntime): Promise<LaneCloseIntegration> {
+async function squashInTargetWorktree(
+	lane: Lane,
+	targetPath: string,
+	commitSubjects: string[],
+	rt: LaneRuntime,
+): Promise<LaneCloseIntegration> {
 	if (!(await rt.repoGit.isWorkingTreeCleanIn(targetPath))) {
 		const status = (await rt.repoGit.statusShortIn(targetPath)).trimEnd()
 		throw new Error(`target worktree is dirty; commit, stash, or discard before closing Lane ${lane.id}.\n${status}`)
@@ -329,7 +352,12 @@ async function squashInTargetWorktree(lane: Lane, targetPath: string, commitSubj
 	}
 }
 
-async function squashInDetachedWorktree(lane: Lane, mergePath: string, commitSubjects: string[], rt: LaneRuntime): Promise<LaneCloseIntegration> {
+async function squashInDetachedWorktree(
+	lane: Lane,
+	mergePath: string,
+	commitSubjects: string[],
+	rt: LaneRuntime,
+): Promise<LaneCloseIntegration> {
 	try {
 		await prepareLaneMergeWorktree(mergePath, lane, rt)
 		await rt.repoGit.mergeSquashIn(mergePath, lane.branch)
@@ -392,7 +420,10 @@ async function prepareLaneMergeWorktree(mergePath: string, lane: Lane, rt: LaneR
 		await rt.repoGit.cleanAll(mergePath)
 		return
 	}
-	if (await pathExists(mergePath)) throw new Error(`Lane merge worktree path '${mergePath}' already exists but is not a registered git worktree; move it aside before retrying`)
+	if (await pathExists(mergePath))
+		throw new Error(
+			`Lane merge worktree path '${mergePath}' already exists but is not a registered git worktree; move it aside before retrying`,
+		)
 	await mkdir(path.dirname(mergePath), { recursive: true })
 	await rt.repoGit.worktreeAdd(mergePath, lane.targetBranch)
 	await rt.repoGit.checkoutDetached(mergePath, lane.targetBranch)
@@ -432,7 +463,9 @@ async function confirmPromptBranchDeletion(lane: Lane, rt: LaneRuntime): Promise
 		rt.stdout(`Skipping local branch deletion for Lane ${lane.id}; prompt policy requires an interactive terminal.\n`)
 		return false
 	}
-	return rt.confirm(`Delete local branch for Lane ${lane.id}?\n  ${lane.branch}\nThe Lane was integrated by squash, so Git may not consider this branch merged even though its net diff was closed.\n[y/N]`)
+	return rt.confirm(
+		`Delete local branch for Lane ${lane.id}?\n  ${lane.branch}\nThe Lane was integrated by squash, so Git may not consider this branch merged even though its net diff was closed.\n[y/N]`,
+	)
 }
 
 function isInside(root: string, candidate: string): boolean {
@@ -463,10 +496,12 @@ export async function buildLaneRuntime(commandName: string): Promise<LaneRuntime
 			const code = await waitForExit
 			if (code !== 0) throw new Error(`${harness.name} exited with code ${code}`)
 		},
-		copyToWorktree: async (worktreePath) => copyWorktreeEntries(base.projectRoot, worktreePath, base.config.turn.copyToWorktree, (s) => process.stdout.write(s)),
+		copyToWorktree: async (worktreePath) =>
+			copyWorktreeEntries(base.projectRoot, worktreePath, base.config.turn.copyToWorktree, (s) => process.stdout.write(s)),
 		assertHarnessInstalled: async () => {
 			const version = await harness.detectVersion()
-			if (!version.installed) throw new Error(`${harness.name} CLI not found on PATH (required for trowel lane with harness.type=${harness.name})`)
+			if (!version.installed)
+				throw new Error(`${harness.name} CLI not found on PATH (required for trowel lane with harness.type=${harness.name})`)
 		},
 	}
 }
@@ -474,16 +509,26 @@ export async function buildLaneRuntime(commandName: string): Promise<LaneRuntime
 export async function laneStart(title: string): Promise<void> {
 	await exitOnCommandError('lane start', () => {
 		const value = parseRepoLaneTitle(title)
-		return withRepoLaneRuntime('lane start', async (rt) => { await startRepoLane(rt, value) })
+		return withRepoLaneRuntime('lane start', async (rt) => {
+			await startRepoLane(rt, value)
+		})
 	})
 }
 
 export async function laneContinue(id: string): Promise<void> {
-	await exitOnCommandError('lane continue', () => withRepoLaneRuntime('lane continue', async (rt) => { await continueRepoLane(rt, id) }))
+	await exitOnCommandError('lane continue', () =>
+		withRepoLaneRuntime('lane continue', async (rt) => {
+			await continueRepoLane(rt, id)
+		}),
+	)
 }
 
 export async function laneClose(id: string): Promise<void> {
-	await exitOnCommandError('lane close', () => withRepoLaneRuntime('lane close', async (rt) => { await closeRepoLane(rt, id) }))
+	await exitOnCommandError('lane close', () =>
+		withRepoLaneRuntime('lane close', async (rt) => {
+			await closeRepoLane(rt, id)
+		}),
+	)
 }
 
 export async function laneList(): Promise<void> {
@@ -493,27 +538,50 @@ export async function laneList(): Promise<void> {
 export async function runRepoLaneList(rt: Pick<RepoLaneRuntime, 'store' | 'stdout'>): Promise<void> {
 	const lanes = await rt.store.list(laneSchema)
 	for (const lane of lanes) {
-		const state = lane.closedAt ? 'closed' : lane.metadata.state !== 'ready' || lane.metadata.outputFailed
-			|| lane.metadata.writerState === 'unknown' || lane.metadata.writerState === 'running' ? 'held' : 'open'
+		const state = lane.closedAt
+			? 'closed'
+			: lane.metadata.state !== 'ready' ||
+				  lane.metadata.outputFailed ||
+				  lane.metadata.writerState === 'unknown' ||
+				  lane.metadata.writerState === 'running'
+				? 'held'
+				: 'open'
 		rt.stdout(`${lane.id}	${state}	${lane.title}	${lane.branch}	${lane.targetBranch}\n`)
 	}
 	if (!lanes.length) rt.stdout('No Lanes found.\n')
 }
 
 async function withRepoLaneRuntime(command: string, fn: (rt: RepoLaneRuntime) => Promise<void>): Promise<void> {
-	const base = await loadCommandBase(command), store = await getStorage(base.config.storage, base.projectRoot, base.projectRoot, command === 'lane start')
+	const base = await loadCommandBase(command),
+		store = await getStorage(base.config.storage, base.projectRoot, base.projectRoot, command === 'lane start')
 	const { confirm } = await import('@inquirer/prompts')
 	const harness = getConfiguredHarness({ harness: resolveHarnessForOperation(base.config, 'lane') })
 	try {
-		await fn({ store, projectRoot: base.projectRoot, invocationCwd: process.cwd(), git: createRepoGit(base.projectRoot), cwdGit: createRepoGit(process.cwd()),
-			stdout: (s) => { process.stdout.write(s) }, promptText: await loadPrompt('lane'),
-			confirm: async (message) => { if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error('Lane confirmation/commit editor requires an interactive terminal.'); return confirm({ message, default: false }) },
+		await fn({
+			store,
+			projectRoot: base.projectRoot,
+			invocationCwd: process.cwd(),
+			git: createRepoGit(base.projectRoot),
+			cwdGit: createRepoGit(process.cwd()),
+			stdout: (s) => {
+				process.stdout.write(s)
+			},
+			promptText: await loadPrompt('lane'),
+			confirm: async (message) => {
+				if (!process.stdin.isTTY || !process.stdout.isTTY)
+					throw new Error('Lane confirmation/commit editor requires an interactive terminal.')
+				return confirm({ message, default: false })
+			},
 			launch: async ({ cwd, promptText, initialPrompt }) => {
 				if (!(await harness.detectVersion()).installed) throw new Error(`${harness.name} CLI not found`)
 				return harness.spawnInteractive({ cwd, systemPrompt: promptText, initialPrompt })
-			}, copyToWorktree: (worktree) => copyWorktreeEntries(base.projectRoot, worktree, base.config.turn.copyToWorktree, (s) => process.stdout.write(s)),
+			},
+			copyToWorktree: (worktree) =>
+				copyWorktreeEntries(base.projectRoot, worktree, base.config.turn.copyToWorktree, (s) => process.stdout.write(s)),
 		})
-	} finally { await store.close() }
+	} finally {
+		await store.close()
+	}
 }
 
 if (import.meta.vitest) {
@@ -521,10 +589,17 @@ if (import.meta.vitest) {
 	const { mkdtemp } = await import('node:fs/promises')
 	const { tmpdir } = await import('node:os')
 	const { parseConfigJson } = await import('../../config')
-	const defaultConfig = parseConfigJson(JSON.stringify({ storage: { type: 'json', path: '.trowel/workflow.json' }, harness: { type: 'claude' } }), 'Lane fixture config')
+	const defaultConfig = parseConfigJson(
+		JSON.stringify({ storage: { type: 'json', path: '.trowel/workflow.json' }, harness: { type: 'claude' } }),
+		'Lane fixture config',
+	)
 	const { noopGitOps } = await import('../../test-utils/git-ops-fixtures.ts')
 
-	function makeRt(overrides: Partial<LaneRuntime> = {}): { rt: LaneRuntime; out: string[]; interactiveCalls: Array<{ cwd: string; initialPrompt?: string }> } {
+	function makeRt(overrides: Partial<LaneRuntime> = {}): {
+		rt: LaneRuntime
+		out: string[]
+		interactiveCalls: Array<{ cwd: string; initialPrompt?: string }>
+	} {
 		const out: string[] = []
 		const interactiveCalls: Array<{ cwd: string; initialPrompt?: string }> = []
 		const defaults: LaneRuntime = {
@@ -537,7 +612,9 @@ if (import.meta.vitest) {
 			confirm: async () => true,
 			stdout: (s) => out.push(s),
 			now: () => new Date('2026-01-01T00:00:00.000Z'),
-			runInteractive: async (args) => { interactiveCalls.push({ cwd: args.cwd, initialPrompt: args.initialPrompt }) },
+			runInteractive: async (args) => {
+				interactiveCalls.push({ cwd: args.cwd, initialPrompt: args.initialPrompt })
+			},
 			copyToWorktree: async () => undefined,
 			assertHarnessInstalled: async () => undefined,
 		}
@@ -550,14 +627,20 @@ if (import.meta.vitest) {
 		beforeEach(async () => {
 			root = await mkdtemp(path.join(tmpdir(), 'trowel-lane-command-'))
 			await mkdir(path.join(root, '.trowel'))
-			await writeFile(path.join(root, '.trowel/config.json'), JSON.stringify({ storage: { type: 'json', path: 'state.json' }, harness: { type: 'claude' } }))
+			await writeFile(
+				path.join(root, '.trowel/config.json'),
+				JSON.stringify({ storage: { type: 'json', path: 'state.json' }, harness: { type: 'claude' } }),
+			)
 		})
 
 		afterEach(async () => {
 			await rm(root, { recursive: true, force: true })
 		})
 
-		function startGit(overrides: Partial<GitOps> = {}): { git: GitOps; added: () => { worktreePath: string; branch: string; baseBranch: string } | null } {
+		function startGit(overrides: Partial<GitOps> = {}): {
+			git: GitOps
+			added: () => { worktreePath: string; branch: string; baseBranch: string } | null
+		} {
 			const branches = new Set<string>()
 			let added: { worktreePath: string; branch: string; baseBranch: string } | null = null
 			const git = noopGitOps({
@@ -580,8 +663,17 @@ if (import.meta.vitest) {
 
 			await runLaneStart('Add cache invalidation', rt)
 
-			expect(added()).toEqual({ worktreePath: laneWorktreePath(root, '1'), branch: 'lane-1-add-cache-invalidation', baseBranch: 'main' })
-			expect(await readLane(root, '1')).toMatchObject({ id: '1', title: 'Add cache invalidation', branch: 'lane-1-add-cache-invalidation', targetBranch: 'main' })
+			expect(added()).toEqual({
+				worktreePath: laneWorktreePath(root, '1'),
+				branch: 'lane-1-add-cache-invalidation',
+				baseBranch: 'main',
+			})
+			expect(await readLane(root, '1')).toMatchObject({
+				id: '1',
+				title: 'Add cache invalidation',
+				branch: 'lane-1-add-cache-invalidation',
+				targetBranch: 'main',
+			})
 			expect(interactiveCalls).toEqual([{ cwd: laneWorktreePath(root, '1'), initialPrompt: 'Add cache invalidation' }])
 		})
 
@@ -671,7 +763,11 @@ if (import.meta.vitest) {
 			return lane
 		}
 
-		function laneCloseGit(lane: ReturnType<typeof testLane>, calls: string[], opts: { squashProducesDiff?: boolean; commitFails?: boolean; targetCheckedOut?: boolean } = {}): GitOps {
+		function laneCloseGit(
+			lane: ReturnType<typeof testLane>,
+			calls: string[],
+			opts: { squashProducesDiff?: boolean; commitFails?: boolean; targetCheckedOut?: boolean } = {},
+		): GitOps {
 			let squashed = false
 			let worktrees = [
 				{ path: lane.worktreePath, branch: lane.branch, head: '1' },
@@ -687,7 +783,9 @@ if (import.meta.vitest) {
 					squashed = true
 				},
 				commitWithTemplateIn: async (worktreePath, templatePath, commitOpts) => {
-					calls.push(`commitWithTemplateIn(${worktreePath},${path.basename(templatePath)},noVerify=${String(commitOpts?.noVerify)})`)
+					calls.push(
+						`commitWithTemplateIn(${worktreePath},${path.basename(templatePath)},noVerify=${String(commitOpts?.noVerify)})`,
+					)
 					if (opts.commitFails) throw new Error('commit editor aborted')
 					squashed = false
 				},
@@ -696,18 +794,24 @@ if (import.meta.vitest) {
 					calls.push(`resolveRef(${ref},${worktreePath})`)
 					return 'squashed-head'
 				},
-				updateLocalBranchRef: async (branch, ref) => { calls.push(`updateLocalBranchRef(${branch},${ref})`) },
+				updateLocalBranchRef: async (branch, ref) => {
+					calls.push(`updateLocalBranchRef(${branch},${ref})`)
+				},
 				worktreeAdd: async (worktreePath, branch) => {
 					calls.push(`worktreeAdd(${worktreePath},${branch})`)
 					worktrees = [...worktrees, { path: worktreePath, branch, head: 'merge' }]
 					await mkdir(worktreePath, { recursive: true })
 				},
-				checkoutDetached: async (worktreePath, ref) => { calls.push(`checkoutDetached(${worktreePath},${ref})`) },
+				checkoutDetached: async (worktreePath, ref) => {
+					calls.push(`checkoutDetached(${worktreePath},${ref})`)
+				},
 				worktreeRemove: async (worktreePath) => {
 					calls.push(`worktreeRemove(${worktreePath})`)
 					worktrees = worktrees.filter((w) => w.path !== worktreePath)
 				},
-				deleteBranch: async (branch) => { calls.push(`deleteBranch(${branch})`) },
+				deleteBranch: async (branch) => {
+					calls.push(`deleteBranch(${branch})`)
+				},
 			})
 		}
 
@@ -715,7 +819,12 @@ if (import.meta.vitest) {
 			const lane = await writeTestLane()
 			const calls: string[] = []
 			const config = { ...defaultConfig, ship: { ...defaultConfig.ship, deleteBranch: 'always' as const } }
-			const { rt } = makeRt({ projectRoot: root, invocationCwd: root, repoGit: laneCloseGit(lane, calls, { squashProducesDiff: true }), config })
+			const { rt } = makeRt({
+				projectRoot: root,
+				invocationCwd: root,
+				repoGit: laneCloseGit(lane, calls, { squashProducesDiff: true }),
+				config,
+			})
 
 			await runLaneClose('1', rt)
 
@@ -794,7 +903,12 @@ if (import.meta.vitest) {
 			const lane = await writeTestLane()
 			const calls: string[] = []
 			const config = { ...defaultConfig, ship: { ...defaultConfig.ship, deleteBranch: 'always' as const } }
-			const { rt } = makeRt({ projectRoot: root, invocationCwd: root, repoGit: laneCloseGit(lane, calls, { squashProducesDiff: true, commitFails: true }), config })
+			const { rt } = makeRt({
+				projectRoot: root,
+				invocationCwd: root,
+				repoGit: laneCloseGit(lane, calls, { squashProducesDiff: true, commitFails: true }),
+				config,
+			})
 
 			await expect(runLaneClose('1', rt)).rejects.toThrow(/Squash close state preserved/)
 

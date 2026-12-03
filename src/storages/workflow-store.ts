@@ -2,7 +2,8 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 
-import { Repo, type RepoSurface } from 'equipped/orm'
+import { Field, Repo, type OrmAdapter, type RepoSurface } from 'equipped/orm'
+import type { InMemoryAdapter } from 'equipped/orm/adapters/in-memory'
 import { JsonAdapter } from 'equipped/orm/adapters/json'
 import { PipeError, v } from 'valleyed'
 
@@ -62,12 +63,30 @@ export type WorkflowStoreIdentity = {
 
 export type WorkflowStoreOptions = WorkflowStoreIdentity & {
 	initialize?: boolean
+	adapter?: WorkflowAdapter
 }
 
-export type RepositoryErrorCode = 'not-initialized' | 'foreign-store' | 'unsupported-format' | 'record-not-found' | 'record-conflict' | 'immutable-record' | 'identity-change' | 'stale-transition' | 'invalid-record' | 'closed'
+type WorkflowAdapter = (JsonAdapter | InMemoryAdapter) & Pick<OrmAdapter, 'connect' | 'disconnect'>
+
+export type RepositoryErrorCode =
+	| 'not-initialized'
+	| 'foreign-store'
+	| 'unsupported-format'
+	| 'record-not-found'
+	| 'record-conflict'
+	| 'immutable-record'
+	| 'identity-change'
+	| 'stale-transition'
+	| 'invalid-record'
+	| 'closed'
 
 export type ProjectView = { changes: ChangeRecord[]; lanes: Array<StoredRecord<typeof laneSchema>> }
-export type ChangeView = { change: ChangeRecord; slices: SliceRecord[]; activeRevision: RevisionRecord | null; operations: OperationRecord[] }
+export type ChangeView = {
+	change: ChangeRecord
+	slices: SliceRecord[]
+	activeRevision: RevisionRecord | null
+	operations: OperationRecord[]
+}
 export type OperationView = {
 	operation: OperationRecord
 	resources: ResourceRecord[]
@@ -82,7 +101,16 @@ export type OperationView = {
 	output: OutputChunkRecord[]
 }
 
-type OperationChildSchema = typeof resourceSchema | typeof executionSchema | typeof attemptSchema | typeof failureEpisodeSchema | typeof grantSchema | typeof candidateSchema | typeof gateSchema | typeof assessmentSchema | typeof receiptSchema
+type OperationChildSchema =
+	| typeof resourceSchema
+	| typeof executionSchema
+	| typeof attemptSchema
+	| typeof failureEpisodeSchema
+	| typeof grantSchema
+	| typeof candidateSchema
+	| typeof gateSchema
+	| typeof assessmentSchema
+	| typeof receiptSchema
 type OperationChildRecord<S extends OperationChildSchema> = StoredRecord<S> & { operationId: string }
 
 // Imported storage schemas have fixed fields/pipe graphs; compile metadata may change.
@@ -96,7 +124,11 @@ function validateLookupId(schema: StorageSchema, id: string, label: string): voi
 		if (storageSchemas.includes(schema)) compiledLookupPipes.set(schema, pipe)
 	}
 	const result = pipe(id)
-	if (result instanceof PipeError) throw new WorkflowRepositoryError('invalid-record', `Invalid ${label} identifier: ${result.messages.map((message) => message.message ?? JSON.stringify(message)).join('; ')}`)
+	if (result instanceof PipeError)
+		throw new WorkflowRepositoryError(
+			'invalid-record',
+			`Invalid ${label} identifier: ${result.messages.map((message) => message.message ?? JSON.stringify(message)).join('; ')}`,
+		)
 }
 
 function assertKnownFields(schema: StorageSchema, value: unknown): void {
@@ -106,7 +138,11 @@ function assertKnownFields(schema: StorageSchema, value: unknown): void {
 		if (storageSchemas.includes(schema)) compiledKnownFieldPipes.set(schema, pipe)
 	}
 	const result = pipe(value)
-	if (result instanceof PipeError) throw new WorkflowRepositoryError('invalid-record', `Invalid '${schema.name}' record: ${result.messages.map((message) => message.message ?? JSON.stringify(message)).join('; ')}`)
+	if (result instanceof PipeError)
+		throw new WorkflowRepositoryError(
+			'invalid-record',
+			`Invalid '${schema.name}' record: ${result.messages.map((message) => message.message ?? JSON.stringify(message)).join('; ')}`,
+		)
 }
 
 export class WorkflowRepositoryError extends Error {
@@ -121,25 +157,27 @@ export class WorkflowRepositoryError extends Error {
 export class WorkflowStore {
 	#sessionReads = new AsyncLocalStorage<{ open: boolean }>()
 	readonly identity: WorkflowStoreIdentity
-	#repo: RepoSurface<JsonAdapter>
-	#adapter: JsonAdapter
+	#repo: RepoSurface<WorkflowAdapter>
+	#adapter: WorkflowAdapter
 	#closed = false
 	#connected = false
 
-	private constructor(adapter: JsonAdapter, identity: WorkflowStoreIdentity) {
+	private constructor(adapter: WorkflowAdapter, identity: WorkflowStoreIdentity) {
 		this.#adapter = adapter
-		this.#repo = Repo.from(adapter).resolve((name: string) => ({ table: name })).build()
+		this.#repo = Repo.from(adapter)
+			.resolve((name: string) => ({ table: name }))
+			.build()
 		this.identity = identity
 	}
 
 	static async open(options: WorkflowStoreOptions): Promise<WorkflowStore> {
-		const store = new WorkflowStore(JsonAdapter.create({ filePath: options.filePath }), {
+		const store = new WorkflowStore(options.adapter ?? JsonAdapter.create({ filePath: options.filePath }), {
 			projectRoot: options.projectRoot,
 			projectId: options.projectId,
 			filePath: options.filePath,
 		})
 		try {
-			await store.#adapter.connect()
+			await store.#adapter.connect?.()
 			store.#connected = true
 			await store.#validateAllRecords()
 			const marker = await store.readMarkerOrNull()
@@ -164,7 +202,10 @@ export class WorkflowStore {
 			for (const schema of storageSchemas) {
 				if (schema.name === storeSchema.name) continue
 				if ((await this.#repo.on(schema).all().count()) !== 0)
-					throw new WorkflowRepositoryError('foreign-store', `Cannot initialize workflow store: non-empty table '${schema.name}' has no store marker.`)
+					throw new WorkflowRepositoryError(
+						'foreign-store',
+						`Cannot initialize workflow store: non-empty table '${schema.name}' has no store marker.`,
+					)
 			}
 			const marker: StoreRecord = {
 				id: 'singleton',
@@ -181,7 +222,11 @@ export class WorkflowStore {
 
 	async readMarker(): Promise<StoreRecord> {
 		const marker = await this.readMarkerOrNull()
-		if (!marker) throw new WorkflowRepositoryError('not-initialized', `Workflow store is not initialized at '${this.identity.filePath}'; initialize it with a valid mutating request first.`)
+		if (!marker)
+			throw new WorkflowRepositoryError(
+				'not-initialized',
+				`Workflow store is not initialized at '${this.identity.filePath}'; initialize it with a valid mutating request first.`,
+			)
 		this.#assertIdentity(marker)
 		return marker
 	}
@@ -205,7 +250,11 @@ export class WorkflowStore {
 			const row = this.#adapter.stores.get(schema.name)?.get(id)
 			return row ? this.#admit(schema, row) : null
 		}
-		const row = await this.#repo.on(schema).one().id(id as never).find()
+		const row = await this.#repo
+			.on(schema)
+			.one()
+			.id(id as never)
+			.find()
 		return row ? this.#admit(schema, row) : null
 	}
 
@@ -230,53 +279,114 @@ export class WorkflowStore {
 
 	async insertImmutable<S extends ImmutableSchema>(schema: S, record: StoredRecord<S>): Promise<StoredRecord<S>> {
 		this.#assertOpen()
-		if (!immutableSchemaNames.has(schema.name)) throw new WorkflowRepositoryError('immutable-record', `Schema '${schema.name}' is not append-only history.`)
-		if (schema === outputChunkSchema) throw new WorkflowRepositoryError('immutable-record', 'Output chunks must use appendOutputChunk to enforce stream sequence admission.')
+		if (!immutableSchemaNames.has(schema.name))
+			throw new WorkflowRepositoryError('immutable-record', `Schema '${schema.name}' is not append-only history.`)
+		if (schema === outputChunkSchema)
+			throw new WorkflowRepositoryError(
+				'immutable-record',
+				'Output chunks must use appendOutputChunk to enforce stream sequence admission.',
+			)
 		return this.#withSession(async () => {
 			await this.readMarker()
 			const recordId = (record as StoredRecord<StorageSchema>).id
-			const currentRaw = await this.#repo.on(schema).one().id(recordId as never).find()
+			const currentRaw = await this.#repo
+				.on(schema)
+				.one()
+				.id(recordId as never)
+				.find()
 			const current = currentRaw ? this.#admit(schema, currentRaw) : null
-			if (current) throw new WorkflowRepositoryError('record-conflict', `Cannot insert '${schema.name}' record '${recordId}': the identifier is already in use.`)
+			if (current)
+				throw new WorkflowRepositoryError(
+					'record-conflict',
+					`Cannot insert '${schema.name}' record '${recordId}': the identifier is already in use.`,
+				)
 			const admitted = this.#admit(schema, record)
-			return this.#repo.on(schema).one().create(admitted as never) as unknown as StoredRecord<S>
+			return this.#repo
+				.on(schema)
+				.one()
+				.create(admitted as never) as unknown as StoredRecord<S>
 		})
 	}
 
 	async insertProjection<S extends ProjectionSchema>(schema: S, record: StoredRecord<S>): Promise<StoredRecord<S>> {
-		if (!projectionSchemaNames.has(schema.name)) throw new WorkflowRepositoryError('immutable-record', `Schema '${schema.name}' is not a mutable projection.`)
-		if (schema === changeSchema || schema === sliceSchema || schema === operationSchema || schema === resourceSchema || schema === failureEpisodeSchema)
+		if (!projectionSchemaNames.has(schema.name))
+			throw new WorkflowRepositoryError('immutable-record', `Schema '${schema.name}' is not a mutable projection.`)
+		if (
+			schema === changeSchema ||
+			schema === sliceSchema ||
+			schema === operationSchema ||
+			schema === resourceSchema ||
+			schema === failureEpisodeSchema
+		)
 			throw new WorkflowRepositoryError('immutable-record', `Schema '${schema.name}' requires its named domain admission path.`)
 		return this.#insertProjection(schema, record)
 	}
 
-	async insertLane(record: StoredRecord<typeof laneSchema>): Promise<StoredRecord<typeof laneSchema>> { return this.insertProjection(laneSchema, record) }
-	async insertGrill(record: StoredRecord<typeof grillSchema>): Promise<StoredRecord<typeof grillSchema>> { return this.insertProjection(grillSchema, record) }
-	async transitionGrill(expected: StoredRecord<typeof grillSchema>, next: StoredRecord<typeof grillSchema>, event: Record<string, unknown>): Promise<StoredRecord<typeof grillSchema>> {
+	async insertLane(record: StoredRecord<typeof laneSchema>): Promise<StoredRecord<typeof laneSchema>> {
+		return this.insertProjection(laneSchema, record)
+	}
+	async insertGrill(record: StoredRecord<typeof grillSchema>): Promise<StoredRecord<typeof grillSchema>> {
+		return this.insertProjection(grillSchema, record)
+	}
+	async transitionGrill(
+		expected: StoredRecord<typeof grillSchema>,
+		next: StoredRecord<typeof grillSchema>,
+		event: Record<string, unknown>,
+	): Promise<StoredRecord<typeof grillSchema>> {
 		const admitted = this.#admit(grillSchema, next)
-		if (expected.initialRequest !== admitted.initialRequest || expected.createdAt !== admitted.createdAt
-			|| expected.materializedChangeId !== null && admitted.materializedChangeId !== expected.materializedChangeId
-			|| expected.acceptedOutcome !== null && admitted.acceptedOutcome !== expected.acceptedOutcome
-			|| expected.resumeDisposition !== 'pending' && admitted.resumeDisposition !== expected.resumeDisposition)
+		if (
+			expected.initialRequest !== admitted.initialRequest ||
+			expected.createdAt !== admitted.createdAt ||
+			(expected.materializedChangeId !== null && admitted.materializedChangeId !== expected.materializedChangeId) ||
+			(expected.acceptedOutcome !== null && admitted.acceptedOutcome !== expected.acceptedOutcome) ||
+			(expected.resumeDisposition !== 'pending' && admitted.resumeDisposition !== expected.resumeDisposition)
+		)
 			throw new WorkflowRepositoryError('identity-change', 'Grill original request/outcome/disposition history cannot be rewritten.')
-		return this.#transition(grillSchema, expected.id, expected, () => ({ ...admitted,
-			snapshot: { ...admitted.snapshot, history: [...(expected.snapshot.history as unknown[] ?? []), { ...event, at: admitted.updatedAt }] } }))
+		return this.#transition(grillSchema, expected.id, expected, () => ({
+			...admitted,
+			snapshot: {
+				...admitted.snapshot,
+				history: [...((expected.snapshot.history as unknown[]) ?? []), { ...event, at: admitted.updatedAt }],
+			},
+		}))
 	}
-	async transitionLane(expected: StoredRecord<typeof laneSchema>, next: StoredRecord<typeof laneSchema>, event: Record<string, unknown>): Promise<StoredRecord<typeof laneSchema>> {
+	async transitionLane(
+		expected: StoredRecord<typeof laneSchema>,
+		next: StoredRecord<typeof laneSchema>,
+		event: Record<string, unknown>,
+	): Promise<StoredRecord<typeof laneSchema>> {
 		const admitted = this.#admit(laneSchema, next)
-		if (expected.targetBranch !== admitted.targetBranch || expected.branch !== admitted.branch || expected.worktreePath !== admitted.worktreePath
-			|| expected.createdAt !== admitted.createdAt || expected.closedAt !== null && admitted.closedAt !== expected.closedAt)
+		if (
+			expected.targetBranch !== admitted.targetBranch ||
+			expected.branch !== admitted.branch ||
+			expected.worktreePath !== admitted.worktreePath ||
+			expected.createdAt !== admitted.createdAt ||
+			(expected.closedAt !== null && admitted.closedAt !== expected.closedAt)
+		)
 			throw new WorkflowRepositoryError('identity-change', 'Lane local identity/closed history cannot be rewritten.')
-		return this.#transition(laneSchema, expected.id, expected, () => ({ ...admitted,
-			metadata: { ...admitted.metadata, history: [...(expected.metadata.history as unknown[] ?? []), { ...event, at: new Date().toISOString() }] } }))
+		return this.#transition(laneSchema, expected.id, expected, () => ({
+			...admitted,
+			metadata: {
+				...admitted.metadata,
+				history: [...((expected.metadata.history as unknown[]) ?? []), { ...event, at: new Date().toISOString() }],
+			},
+		}))
 	}
-	async insertFinding(record: StoredRecord<typeof findingSchema>): Promise<StoredRecord<typeof findingSchema>> { return this.insertProjection(findingSchema, record) }
-	async insertShippingRequest(record: StoredRecord<typeof shippingRequestSchema>): Promise<StoredRecord<typeof shippingRequestSchema>> { return this.insertProjection(shippingRequestSchema, record) }
+	async insertFinding(record: StoredRecord<typeof findingSchema>): Promise<StoredRecord<typeof findingSchema>> {
+		return this.insertProjection(findingSchema, record)
+	}
+	async insertShippingRequest(record: StoredRecord<typeof shippingRequestSchema>): Promise<StoredRecord<typeof shippingRequestSchema>> {
+		return this.insertProjection(shippingRequestSchema, record)
+	}
 	async insertInitialSlice(record: SliceRecord): Promise<SliceRecord> {
 		return this.#repo.session(async () => {
 			await this.readMarker()
 			const sliceChangeId = record.changeId
-			if (!await this.read(changeSchema, sliceChangeId)) throw new WorkflowRepositoryError('record-not-found', `Cannot admit Slice '${record.id}' for missing Change '${sliceChangeId}'.`)
+			if (!(await this.read(changeSchema, sliceChangeId)))
+				throw new WorkflowRepositoryError(
+					'record-not-found',
+					`Cannot admit Slice '${record.id}' for missing Change '${sliceChangeId}'.`,
+				)
 			const admitted = this.#admit(sliceSchema, record)
 			return this.#createProjection(sliceSchema, admitted)
 		})
@@ -288,10 +398,22 @@ export class WorkflowStore {
 		return this.#withSession(async () => {
 			await this.readMarker()
 			const persisted = this.#admit(failureEpisodeSchema, record)
-			if (!await this.read(changeSchema, persisted.changeId)) throw new WorkflowRepositoryError('record-not-found', `Cannot admit FailureEpisode '${persisted.id}' for missing Change '${persisted.changeId}'.`)
+			if (!(await this.read(changeSchema, persisted.changeId)))
+				throw new WorkflowRepositoryError(
+					'record-not-found',
+					`Cannot admit FailureEpisode '${persisted.id}' for missing Change '${persisted.changeId}'.`,
+				)
 			const operation = await this.read(operationSchema, persisted.operationId)
-			if (!operation || operation.changeId !== persisted.changeId) throw new WorkflowRepositoryError('identity-change', `FailureEpisode '${persisted.id}' must match an existing Operation and Change.`)
-			if (await this.read(failureEpisodeSchema, persisted.id)) throw new WorkflowRepositoryError('record-conflict', `Cannot insert FailureEpisode '${persisted.id}': the identifier is already in use.`)
+			if (!operation || operation.changeId !== persisted.changeId)
+				throw new WorkflowRepositoryError(
+					'identity-change',
+					`FailureEpisode '${persisted.id}' must match an existing Operation and Change.`,
+				)
+			if (await this.read(failureEpisodeSchema, persisted.id))
+				throw new WorkflowRepositoryError(
+					'record-conflict',
+					`Cannot insert FailureEpisode '${persisted.id}': the identifier is already in use.`,
+				)
 			await this.#appendReceipt(receipt)
 			return this.#createProjection(failureEpisodeSchema, persisted)
 		})
@@ -302,7 +424,11 @@ export class WorkflowStore {
 		return this.#repo.session(async () => {
 			await this.readMarker()
 			const admitted = this.#admit(changeSchema, record)
-			if (await this.read(changeSchema, admitted.id)) throw new WorkflowRepositoryError('record-conflict', `Cannot insert Change '${admitted.id}': the identifier is already in use.`)
+			if (await this.read(changeSchema, admitted.id))
+				throw new WorkflowRepositoryError(
+					'record-conflict',
+					`Cannot insert Change '${admitted.id}': the identifier is already in use.`,
+				)
 			await this.insertImmutable(receiptSchema, this.#admit(receiptSchema, receipt))
 			return this.#createProjection(changeSchema, admitted)
 		})
@@ -312,11 +438,29 @@ export class WorkflowStore {
 		this.#assertBinding(record.changeId, null, receipt)
 		return this.#repo.session(async () => {
 			await this.readMarker()
-			if (!await this.read(changeSchema, record.changeId)) throw new WorkflowRepositoryError('record-not-found', `Cannot admit Slice '${record.id}' for missing Change '${record.changeId}'.`)
+			if (!(await this.read(changeSchema, record.changeId)))
+				throw new WorkflowRepositoryError(
+					'record-not-found',
+					`Cannot admit Slice '${record.id}' for missing Change '${record.changeId}'.`,
+				)
 			const admitted = this.#admit(sliceSchema, record)
-			if (await this.read(sliceSchema, admitted.id)) throw new WorkflowRepositoryError('record-conflict', `Cannot insert Slice '${admitted.id}': the identifier is already in use.`)
+			if (await this.read(sliceSchema, admitted.id))
+				throw new WorkflowRepositoryError(
+					'record-conflict',
+					`Cannot insert Slice '${admitted.id}': the identifier is already in use.`,
+				)
 			await this.insertImmutable(receiptSchema, this.#admit(receiptSchema, receipt))
 			return this.#createProjection(sliceSchema, admitted)
+		})
+	}
+
+	async assertChangeDispatchable(changeId: string): Promise<ChangeRecord> {
+		return this.#withSession(async () => {
+			const change = await this.read(changeSchema, changeId),
+				history = await this.readReceiptKinds(['change-abort-requested'])
+			if (!change || change.closedAt !== null || history.some((r) => r.changeId === changeId && r.kind === 'change-abort-requested'))
+				throw new WorkflowRepositoryError('stale-transition', 'Change is closed or Abort requested; no new work dispatch.')
+			return change
 		})
 	}
 
@@ -327,32 +471,64 @@ export class WorkflowStore {
 			await this.readMarker()
 			const admitted = this.#admit(operationSchema, record)
 			const change = await this.read(changeSchema, admitted.changeId)
-			if (!change) throw new WorkflowRepositoryError('record-not-found', `Cannot admit Operation '${admitted.id}' for missing Change '${admitted.changeId}'.`)
-			if (change.activeRevisionId !== null && change.activeRevisionId !== admitted.revisionId) throw new WorkflowRepositoryError('stale-transition', `Operation '${admitted.id}' revision does not match the current Change revision.`)
+			if (!change)
+				throw new WorkflowRepositoryError(
+					'record-not-found',
+					`Cannot admit Operation '${admitted.id}' for missing Change '${admitted.changeId}'.`,
+				)
+			await this.assertChangeDispatchable(admitted.changeId)
+			if (change.activeRevisionId !== null && change.activeRevisionId !== admitted.revisionId)
+				throw new WorkflowRepositoryError(
+					'stale-transition',
+					`Operation '${admitted.id}' revision does not match the current Change revision.`,
+				)
 			const revision = await this.read(revisionSchema, admitted.revisionId)
-			if (!revision || revision.changeId !== admitted.changeId) throw new WorkflowRepositoryError('identity-change', `Operation '${admitted.id}' must use a Revision belonging to its Change.`)
-			if (await this.read(operationSchema, admitted.id)) throw new WorkflowRepositoryError('record-conflict', `Cannot insert Operation '${admitted.id}': the identifier is already in use.`)
+			if (!revision || revision.changeId !== admitted.changeId)
+				throw new WorkflowRepositoryError(
+					'identity-change',
+					`Operation '${admitted.id}' must use a Revision belonging to its Change.`,
+				)
+			if (await this.read(operationSchema, admitted.id))
+				throw new WorkflowRepositoryError(
+					'record-conflict',
+					`Cannot insert Operation '${admitted.id}': the identifier is already in use.`,
+				)
 			await this.insertImmutable(receiptSchema, this.#admit(receiptSchema, receipt))
 			return this.#createProjection(operationSchema, admitted)
 		})
 	}
-
 
 	async admitResource(record: ResourceRecord, receipt: ReceiptRecord): Promise<ResourceRecord> {
 		this.#assertBinding(record.changeId, record.operationId, receipt)
 		return this.#withSession(async () => {
 			await this.readMarker()
 			const operation = await this.read(operationSchema, record.operationId)
-			if (!operation) throw new WorkflowRepositoryError('record-not-found', `Cannot admit Resource for missing Operation '${record.operationId}'.`)
-			if (operation.changeId !== record.changeId) throw new WorkflowRepositoryError('identity-change', 'Resource and Operation belong to different Changes.')
+			if (!operation)
+				throw new WorkflowRepositoryError(
+					'record-not-found',
+					`Cannot admit Resource for missing Operation '${record.operationId}'.`,
+				)
+			if (operation.changeId !== record.changeId)
+				throw new WorkflowRepositoryError('identity-change', 'Resource and Operation belong to different Changes.')
 			if (record.executionId !== null) {
 				const execution = await this.read(executionSchema, record.executionId)
-				if (!execution) throw new WorkflowRepositoryError('record-not-found', `Cannot admit Resource for missing Execution '${record.executionId}'.`)
+				if (!execution)
+					throw new WorkflowRepositoryError(
+						'record-not-found',
+						`Cannot admit Resource for missing Execution '${record.executionId}'.`,
+					)
 				if (execution.changeId !== record.changeId || execution.operationId !== record.operationId)
-					throw new WorkflowRepositoryError('identity-change', 'Resource and Execution must belong to the same Change and Operation.')
+					throw new WorkflowRepositoryError(
+						'identity-change',
+						'Resource and Execution must belong to the same Change and Operation.',
+					)
 			}
 			const admitted = this.#admit(resourceSchema, record)
-			if (await this.read(resourceSchema, admitted.id)) throw new WorkflowRepositoryError('record-conflict', `Cannot insert Resource '${admitted.id}': the identifier is already in use.`)
+			if (await this.read(resourceSchema, admitted.id))
+				throw new WorkflowRepositoryError(
+					'record-conflict',
+					`Cannot insert Resource '${admitted.id}': the identifier is already in use.`,
+				)
 			await this.insertImmutable(receiptSchema, this.#admit(receiptSchema, receipt))
 			return this.#createProjection(resourceSchema, admitted)
 		})
@@ -361,20 +537,38 @@ export class WorkflowStore {
 	async recordFailureGrant(grant: GrantRecord, expectedLimit: string): Promise<FailureEpisodeRecord> {
 		this.#assertOpen()
 		const admitted = this.#admit(grantSchema, grant)
-		try { validateExpectedObservations(failureEpisodeSchema, { limit: expectedLimit }, admitted.episodeId) }
-		catch (error) { throw new WorkflowRepositoryError('invalid-record', error instanceof Error ? error.message : String(error)) }
+		try {
+			validateExpectedObservations(failureEpisodeSchema, { limit: expectedLimit }, admitted.episodeId)
+		} catch (error) {
+			throw new WorkflowRepositoryError('invalid-record', error instanceof Error ? error.message : String(error))
+		}
 		return this.#withSession(async () => {
 			await this.readMarker()
 			const episode = await this.read(failureEpisodeSchema, admitted.episodeId)
-			if (!episode) throw new WorkflowRepositoryError('record-not-found', `Cannot grant allowance for missing failure episode '${admitted.episodeId}'.`)
+			if (!episode)
+				throw new WorkflowRepositoryError(
+					'record-not-found',
+					`Cannot grant allowance for missing failure episode '${admitted.episodeId}'.`,
+				)
 			if (admitted.changeId !== episode.changeId || admitted.operationId !== episode.operationId)
-				throw new WorkflowRepositoryError('identity-change', `Grant '${admitted.id}' must match failure episode Change and Operation identity.`)
-			if (admitted.kind === 'recovery' && episode.kind !== 'recovery' || admitted.kind === 'rework' && episode.kind !== 'rework')
+				throw new WorkflowRepositoryError(
+					'identity-change',
+					`Grant '${admitted.id}' must match failure episode Change and Operation identity.`,
+				)
+			if ((admitted.kind === 'recovery' && episode.kind !== 'recovery') || (admitted.kind === 'rework' && episode.kind !== 'rework'))
 				throw new WorkflowRepositoryError('identity-change', `Grant kind must match failure episode '${episode.id}'.`)
-			if (!episode.open) throw new WorkflowRepositoryError('stale-transition', `Cannot add allowance to closed failure episode '${episode.id}'.`)
-			if (episode.limit !== expectedLimit) throw new WorkflowRepositoryError('stale-transition', `Failure episode '${episode.id}' allowance changed.`)
+			if (!episode.open)
+				throw new WorkflowRepositoryError('stale-transition', `Cannot add allowance to closed failure episode '${episode.id}'.`)
+			if (episode.limit !== expectedLimit)
+				throw new WorkflowRepositoryError('stale-transition', `Failure episode '${episode.id}' allowance changed.`)
 			const nextLimit = (BigInt(episode.limit) + BigInt(admitted.count)).toString()
-			const updated = await this.#transition(failureEpisodeSchema, episode.id, { limit: expectedLimit, open: true }, (current) => ({ ...current, limit: nextLimit }), 'grant')
+			const updated = await this.#transition(
+				failureEpisodeSchema,
+				episode.id,
+				{ limit: expectedLimit, open: true },
+				(current) => ({ ...current, limit: nextLimit }),
+				'grant',
+			)
 			await this.insertImmutable(grantSchema, admitted)
 			return updated
 		})
@@ -382,37 +576,68 @@ export class WorkflowStore {
 
 	async admitFailureAttempt(episodeId: string, expectedUsed: string, receipt: ReceiptRecord): Promise<FailureEpisodeRecord> {
 		this.#assertOpen()
-		try { validateExpectedObservations(failureEpisodeSchema, { used: expectedUsed }, episodeId) }
-		catch (error) { throw new WorkflowRepositoryError('invalid-record', error instanceof Error ? error.message : String(error)) }
+		try {
+			validateExpectedObservations(failureEpisodeSchema, { used: expectedUsed }, episodeId)
+		} catch (error) {
+			throw new WorkflowRepositoryError('invalid-record', error instanceof Error ? error.message : String(error))
+		}
 		validateLookupId(failureEpisodeSchema, episodeId, 'failure episode')
 		return this.#withSession(async () => {
 			await this.readMarker()
 			const episode = await this.read(failureEpisodeSchema, episodeId)
 			if (!episode) throw new WorkflowRepositoryError('record-not-found', `Cannot consume missing failure episode '${episodeId}'.`)
 			if (!episode.open || episode.used !== expectedUsed)
-				throw new WorkflowRepositoryError('stale-transition', `Failure episode '${episodeId}' is closed or its consumed count changed.`)
+				throw new WorkflowRepositoryError(
+					'stale-transition',
+					`Failure episode '${episodeId}' is closed or its consumed count changed.`,
+				)
 			if (receipt.changeId !== episode.changeId || receipt.operationId !== episode.operationId)
-				throw new WorkflowRepositoryError('identity-change', `Attempt receipt must match failure episode '${episodeId}' Change and Operation identity.`)
+				throw new WorkflowRepositoryError(
+					'identity-change',
+					`Attempt receipt must match failure episode '${episodeId}' Change and Operation identity.`,
+				)
 			if (BigInt(episode.used) >= BigInt(episode.limit))
 				throw new WorkflowRepositoryError('stale-transition', `Failure episode '${episodeId}' has no remaining allowance.`)
 			const nextUsed = (BigInt(episode.used) + 1n).toString()
-			const updated = await this.#transition(failureEpisodeSchema, episodeId, { used: expectedUsed, limit: episode.limit, open: true }, (current) => ({ ...current, used: nextUsed }), 'consume')
+			const updated = await this.#transition(
+				failureEpisodeSchema,
+				episodeId,
+				{ used: expectedUsed, limit: episode.limit, open: true },
+				(current) => ({ ...current, used: nextUsed }),
+				'consume',
+			)
 			await this.#appendReceipt(receipt)
 			return updated
 		})
 	}
 
-	async closeFailureEpisode(episodeId: string, expectedUsed: string, closedAt: string, receipt: ReceiptRecord): Promise<FailureEpisodeRecord> {
+	async closeFailureEpisode(
+		episodeId: string,
+		expectedUsed: string,
+		closedAt: string,
+		receipt: ReceiptRecord,
+	): Promise<FailureEpisodeRecord> {
 		this.#assertOpen()
-		try { validateExpectedObservations(failureEpisodeSchema, { used: expectedUsed }, episodeId) }
-		catch (error) { throw new WorkflowRepositoryError('invalid-record', error instanceof Error ? error.message : String(error)) }
+		try {
+			validateExpectedObservations(failureEpisodeSchema, { used: expectedUsed }, episodeId)
+		} catch (error) {
+			throw new WorkflowRepositoryError('invalid-record', error instanceof Error ? error.message : String(error))
+		}
 		validateLookupId(failureEpisodeSchema, episodeId, 'failure episode')
 		return this.#withSession(async () => {
 			await this.readMarker()
 			const episode = await this.read(failureEpisodeSchema, episodeId)
 			if (!episode) throw new WorkflowRepositoryError('record-not-found', `Cannot close missing failure episode '${episodeId}'.`)
-			if (!episode.open || episode.used !== expectedUsed) throw new WorkflowRepositoryError('stale-transition', `Failure episode '${episodeId}' is closed or its consumed count changed.`)
-			if (receipt.changeId !== episode.changeId || receipt.operationId !== episode.operationId) throw new WorkflowRepositoryError('identity-change', `Closure receipt must match failure episode '${episodeId}' Change and Operation identity.`)
+			if (!episode.open || episode.used !== expectedUsed)
+				throw new WorkflowRepositoryError(
+					'stale-transition',
+					`Failure episode '${episodeId}' is closed or its consumed count changed.`,
+				)
+			if (receipt.changeId !== episode.changeId || receipt.operationId !== episode.operationId)
+				throw new WorkflowRepositoryError(
+					'identity-change',
+					`Closure receipt must match failure episode '${episodeId}' Change and Operation identity.`,
+				)
 			// Bind closure admission to already-published host Gate history, not a caller's
 			// invented createdAt cutoff. The historical reader repeats this join at the
 			// immutable closure's insertion position; future Gates do not revoke it.
@@ -422,14 +647,31 @@ export class WorkflowStore {
 				const gate = await this.read(gateSchema, gateId)
 				if (gate?.status === 'passed') {
 					const history = await this.readReceiptPublicationHistory()
-					const phaseIds = new Set((await this.list(gateSchema)).filter((row) => row.changeId === gate.changeId && row.candidateId === gate.candidateId && row.step === gate.step).map((row) => row.id))
-					const terminals = history.filter((row) => row.kind === 'verification-gate-terminal' && phaseIds.has(String(row.payload.gateId)))
+					const phaseIds = new Set(
+						(await this.list(gateSchema))
+							.filter(
+								(row) => row.changeId === gate.changeId && row.candidateId === gate.candidateId && row.step === gate.step,
+							)
+							.map((row) => row.id),
+					)
+					const terminals = history.filter(
+						(row) => row.kind === 'verification-gate-terminal' && phaseIds.has(String(row.payload.gateId)),
+					)
 					const latest = terminals.at(-1)
 					if (!latest || latest.payload.gateId !== gate.id || latest.payload.outcome !== 'passed')
-						throw new WorkflowRepositoryError('stale-transition', 'Closure publication requires the latest already-published successful Gate terminal.')
+						throw new WorkflowRepositoryError(
+							'stale-transition',
+							'Closure publication requires the latest already-published successful Gate terminal.',
+						)
 				}
 			}
-			const updated = await this.#transition(failureEpisodeSchema, episodeId, { used: expectedUsed, limit: episode.limit, open: true }, (current) => ({ ...current, open: false, closedAt }), 'close')
+			const updated = await this.#transition(
+				failureEpisodeSchema,
+				episodeId,
+				{ used: expectedUsed, limit: episode.limit, open: true },
+				(current) => ({ ...current, open: false, closedAt }),
+				'close',
+			)
 			await this.#appendReceipt(receipt)
 			return updated
 		})
@@ -444,18 +686,37 @@ export class WorkflowStore {
 	): Promise<StoredRecord<S>> {
 		this.#assertOpen()
 		const shape = v.compile(v.object({}), { allErrors: true })(expected)
-		if (shape instanceof PipeError) throw new WorkflowRepositoryError('invalid-record', `Invalid expected '${schema.name}' observations: ${shape.messages.map((message) => message.message ?? JSON.stringify(message)).join('; ')}`)
+		if (shape instanceof PipeError)
+			throw new WorkflowRepositoryError(
+				'invalid-record',
+				`Invalid expected '${schema.name}' observations: ${shape.messages.map((message) => message.message ?? JSON.stringify(message)).join('; ')}`,
+			)
 		const expectedKeys = Object.keys(expected)
-		if (expectedKeys.length === 0) throw new WorkflowRepositoryError('stale-transition', `Refused '${schema.name}' transition without expected observations.`)
-		try { validateExpectedObservations(schema, expected, id) }
-		catch (error) { throw new WorkflowRepositoryError('invalid-record', error instanceof Error ? error.message : String(error)) }
-		if ('id' in expected && !isDeepStrictEqual(expected.id, id)) throw new WorkflowRepositoryError('identity-change', `Expected '${schema.name}' primary key does not match lookup identifier '${id}'.`)
+		if (expectedKeys.length === 0)
+			throw new WorkflowRepositoryError('stale-transition', `Refused '${schema.name}' transition without expected observations.`)
+		try {
+			validateExpectedObservations(schema, expected, id)
+		} catch (error) {
+			throw new WorkflowRepositoryError('invalid-record', error instanceof Error ? error.message : String(error))
+		}
+		if ('id' in expected && !isDeepStrictEqual(expected.id, id))
+			throw new WorkflowRepositoryError(
+				'identity-change',
+				`Expected '${schema.name}' primary key does not match lookup identifier '${id}'.`,
+			)
 		validateLookupId(schema, id, `${schema.name} row`)
-		if (schema === changeSchema && receipt.changeId !== id) throw new WorkflowRepositoryError('identity-change', 'Receipt and Change identity differ.')
+		if (schema === changeSchema && receipt.changeId !== id)
+			throw new WorkflowRepositoryError('identity-change', 'Receipt and Change identity differ.')
 		return this.#withSession(async () => {
 			const current = await this.read(schema, id)
-			if (!current) throw new WorkflowRepositoryError('record-not-found', `Cannot transition missing '${schema.name}' record '${id}'.`)
-			const currentOperationId = schema === operationSchema ? (current as OperationRecord).id : schema === resourceSchema || schema === failureEpisodeSchema || schema === findingSchema ? (current as { operationId: string }).operationId : null
+			if (!current)
+				throw new WorkflowRepositoryError('record-not-found', `Cannot transition missing '${schema.name}' record '${id}'.`)
+			const currentOperationId =
+				schema === operationSchema
+					? (current as OperationRecord).id
+					: schema === resourceSchema || schema === failureEpisodeSchema || schema === findingSchema
+						? (current as { operationId: string }).operationId
+						: null
 			this.#assertBinding((current as { changeId?: string }).changeId, currentOperationId, receipt)
 			if (schema === operationSchema) this.#assertOperationReceipt(current as OperationRecord, receipt)
 			const expectedForTransition = { ...expected, id } as Partial<StoredRecord<S>>
@@ -464,283 +725,673 @@ export class WorkflowStore {
 		})
 	}
 
-	async updateChangeBranch(record: ChangeRecord, expected: Pick<ChangeRecord, 'changeBranch'>, receipt: ReceiptRecord): Promise<ChangeRecord> {
-		return this.appendReceiptAndTransition(changeSchema, record.id, expected, receipt, (current) => ({ ...current, changeBranch: record.changeBranch }))
+	async updateChangeBranch(
+		record: ChangeRecord,
+		expected: Pick<ChangeRecord, 'changeBranch'>,
+		receipt: ReceiptRecord,
+	): Promise<ChangeRecord> {
+		return this.appendReceiptAndTransition(changeSchema, record.id, expected, receipt, (current) => ({
+			...current,
+			changeBranch: record.changeBranch,
+		}))
 	}
 
 	/** Complete a reserved creation exactly once. No generic transition can
 	 * activate a Revision; initial admission requires the full reserved graph. */
-	async completeInitialCreation(args: { change: ChangeRecord; slices: SliceRecord[]; revision: RevisionRecord; receipt: ReceiptRecord }): Promise<ChangeRecord> {
+	async completeInitialCreation(args: {
+		change: ChangeRecord
+		slices: SliceRecord[]
+		revision: RevisionRecord
+		receipt: ReceiptRecord
+	}): Promise<ChangeRecord> {
 		const change = this.#admit(changeSchema, args.change)
 		const slices = args.slices.map((slice) => this.#admit(sliceSchema, slice))
 		const revision = this.#admit(revisionSchema, args.revision)
 		const completion = this.#admit(receiptSchema, args.receipt)
 		this.#assertBinding(change.id, null, completion)
 		return this.#withSession(async () => {
+			await this.assertChangeDispatchable(change.id)
 			const current = await this.read(changeSchema, change.id)
 			const existingSlices = (await this.list(sliceSchema)).filter((s) => s.changeId === change.id)
-			const planned = (await this.readHistory(receiptSchema)).filter((r) => r.changeId === change.id && r.kind === 'creation-reserved')
-			if (!current || current.activeRevisionId !== null || current.closedAt !== null || current.materialization.state !== 'pending'
-				|| !isDeepStrictEqual(current, change) || !isDeepStrictEqual(existingSlices, slices) || planned.length !== 1
-				|| planned[0]!.payload.revisionId !== revision.id || !isDeepStrictEqual(planned[0]!.payload.change, change)
-				|| !isDeepStrictEqual(planned[0]!.payload.slices, slices) || completion.kind !== 'creation-completed'
-				|| completion.payload.reservationId !== planned[0]!.id || completion.payload.revisionId !== revision.id)
+			const planned = (await this.readHistory(receiptSchema)).filter(
+				(r) => r.changeId === change.id && r.kind === 'creation-reserved',
+			)
+			if (
+				!current ||
+				current.activeRevisionId !== null ||
+				current.closedAt !== null ||
+				current.materialization.state !== 'pending' ||
+				!isDeepStrictEqual(current, change) ||
+				!isDeepStrictEqual(existingSlices, slices) ||
+				planned.length !== 1 ||
+				planned[0]!.payload.revisionId !== revision.id ||
+				!isDeepStrictEqual(planned[0]!.payload.change, change) ||
+				!isDeepStrictEqual(planned[0]!.payload.slices, slices) ||
+				completion.kind !== 'creation-completed' ||
+				completion.payload.reservationId !== planned[0]!.id ||
+				completion.payload.revisionId !== revision.id
+			)
 				throw new WorkflowRepositoryError('stale-transition', 'Initial creation must match its exact complete reserved snapshot.')
-			if (!change.changeBranch || slices.some((s) => !s.sliceBranch) || revision.changeId !== change.id || revision.parentRevisionId !== null || revision.revision !== '1')
+			if (
+				!change.changeBranch ||
+				slices.some((s) => !s.sliceBranch) ||
+				revision.changeId !== change.id ||
+				revision.parentRevisionId !== null ||
+				revision.revision !== '1'
+			)
 				throw new WorkflowRepositoryError('identity-change', 'Initial creation branch/revision ownership is incomplete.')
 			const snapshot = createRevisionSnapshot(change, slices)
-			const confirmations = (await this.readHistory(receiptSchema)).filter((r) => r.changeId === change.id && r.kind === 'creation-branch-confirmed')
+			const confirmations = (await this.readHistory(receiptSchema)).filter(
+				(r) => r.changeId === change.id && r.kind === 'creation-branch-confirmed',
+			)
 			for (const branch of [change.changeBranch, ...slices.map((s) => s.sliceBranch)]) {
-				if (confirmations.filter((r) => r.payload.branch === branch && r.payload.commit === change.materialization.base).length !== 1)
+				if (
+					confirmations.filter((r) => r.payload.branch === branch && r.payload.commit === change.materialization.base).length !==
+					1
+				)
 					throw new WorkflowRepositoryError('stale-transition', 'Initial creation lacks exact confirmed branch materialization.')
 			}
-			if (!isDeepStrictEqual(snapshot.contract, revision.contract) || !isDeepStrictEqual(snapshot.blockerGraph, revision.blockerGraph)
-				|| (await this.list(operationSchema)).some((op) => op.changeId === change.id))
-				throw new WorkflowRepositoryError('stale-transition', 'Initial Revision differs from the reserved contract or already has Operations.')
+			if (
+				!isDeepStrictEqual(snapshot.contract, revision.contract) ||
+				!isDeepStrictEqual(snapshot.blockerGraph, revision.blockerGraph) ||
+				(await this.list(operationSchema)).some((op) => op.changeId === change.id)
+			)
+				throw new WorkflowRepositoryError(
+					'stale-transition',
+					'Initial Revision differs from the reserved contract or already has Operations.',
+				)
 			await this.insertImmutable(revisionSchema, revision)
 			await this.insertImmutable(receiptSchema, completion)
-			const next = { ...change, activeRevisionId: revision.id, materialization: { ...change.materialization, state: 'complete', completedAt: completion.createdAt } }
+			const next = {
+				...change,
+				activeRevisionId: revision.id,
+				materialization: { ...change.materialization, state: 'complete', completedAt: completion.createdAt },
+			}
 			await this.#repo.on(changeSchema).one().id(change.id).update(next)
-			if (!isDeepStrictEqual(await this.read(changeSchema, change.id), next)) throw new WorkflowRepositoryError('stale-transition', 'Initial creation readback differs.')
+			if (!isDeepStrictEqual(await this.read(changeSchema, change.id), next))
+				throw new WorkflowRepositoryError('stale-transition', 'Initial creation readback differs.')
 			return next
 		})
 	}
 
 	/** Revision replacement requires approved proposal; generic bindings stay immutable. */
 	async activateApprovedRevision(args: {
-		changeId: string; expectedRevisionId: string; proposalId: string; digest: string; decisionId: string
-		activationRequestId: string; newRevisionId: string
+		changeId: string
+		expectedRevisionId: string
+		proposalId: string
+		digest: string
+		decisionId: string
+		activationRequestId: string
+		newRevisionId: string
 	}): Promise<{ revision: RevisionRecord; change: ChangeRecord; slices: SliceRecord[]; receipt: ReceiptRecord; replayed: boolean }> {
 		this.#assertOpen()
-		const entry = v.compile(v.merge(
-			v.record(v.in(['changeId', 'expectedRevisionId', 'proposalId', 'digest', 'decisionId', 'activationRequestId', 'newRevisionId'] as const), v.any()),
-			v.object({ changeId: changeSchema.pkField.pipe, expectedRevisionId: revisionSchema.pkField.pipe, proposalId: proposalSchema.pkField.pipe,
-				digest: proposalSchema.fields.digest.pipe, decisionId: decisionSchema.pkField.pipe,
-				activationRequestId: receiptSchema.pkField.pipe, newRevisionId: revisionSchema.pkField.pipe }),
-		), { allErrors: true })(args)
-		if (entry instanceof PipeError) throw new WorkflowRepositoryError('invalid-record', `Invalid named revision activation request: ${entry.messages.map((message) => message.message ?? JSON.stringify(message)).join('; ')}`)
+		const entry = v.compile(
+			v.merge(
+				v.record(
+					v.in([
+						'changeId',
+						'expectedRevisionId',
+						'proposalId',
+						'digest',
+						'decisionId',
+						'activationRequestId',
+						'newRevisionId',
+					] as const),
+					v.any(),
+				),
+				v.object({
+					changeId: changeSchema.pkField.pipe,
+					expectedRevisionId: revisionSchema.pkField.pipe,
+					proposalId: proposalSchema.pkField.pipe,
+					digest: proposalSchema.fields.digest.pipe,
+					decisionId: decisionSchema.pkField.pipe,
+					activationRequestId: receiptSchema.pkField.pipe,
+					newRevisionId: revisionSchema.pkField.pipe,
+				}),
+			),
+			{ allErrors: true },
+		)(args)
+		if (entry instanceof PipeError)
+			throw new WorkflowRepositoryError(
+				'invalid-record',
+				`Invalid named revision activation request: ${entry.messages.map((message) => message.message ?? JSON.stringify(message)).join('; ')}`,
+			)
 		return this.#withSession(async () => {
 			await this.readMarker()
 			const currentChange = await this.read(changeSchema, args.changeId)
 			const priorActivation = await this.read(receiptSchema, args.activationRequestId)
 			if (priorActivation) {
-				const priorRevision = typeof priorActivation.payload.revisionId === 'string'
-					? await this.read(revisionSchema, priorActivation.payload.revisionId) : null
-				const currentRevision = currentChange?.activeRevisionId ? await this.read(revisionSchema, currentChange.activeRevisionId) : null
+				const priorRevision =
+					typeof priorActivation.payload.revisionId === 'string'
+						? await this.read(revisionSchema, priorActivation.payload.revisionId)
+						: null
+				const currentRevision = currentChange?.activeRevisionId
+					? await this.read(revisionSchema, currentChange.activeRevisionId)
+					: null
 				const revisions = await this.list(revisionSchema)
 				const history = await this.readHistory(receiptSchema)
 				const decisions = await this.readHistory(decisionSchema)
 				const proposal = await this.read(proposalSchema, args.proposalId)
-				const authority = proposal && currentChange && currentRevision && currentChange.closedAt === null
-					? authenticateRevisionProposal({ proposal, currentRevision, revisions, proposals: await this.list(proposalSchema), currentRevisionId: currentChange.activeRevisionId,
-						currentSnapshot: createRevisionSnapshot(currentChange, (await this.list(sliceSchema)).filter((row) => row.changeId === args.changeId), currentRevision),
-						receipts: history, decisions }) : null
-			if (!currentChange || currentChange.closedAt !== null || !proposal || !priorRevision || !currentRevision || priorActivation.kind !== 'revision-activated'
-					|| priorActivation.changeId !== args.changeId || priorActivation.operationId !== null || priorActivation.sourceId !== null || priorActivation.baseId !== null
-					|| priorActivation.payload.proposalId !== args.proposalId || priorActivation.payload.expectedRevisionId !== args.expectedRevisionId
-					|| priorActivation.payload.digest !== args.digest || priorActivation.payload.decisionId !== args.decisionId
-					|| priorActivation.payload.revisionId !== args.newRevisionId || priorActivation.payload.requestId !== args.activationRequestId
-					|| priorRevision.parentRevisionId !== args.expectedRevisionId || authority?.state !== 'activated'
-					|| authority.activation?.receiptId !== priorActivation.id || authority.activation.revisionId !== priorRevision.id)
-					throw new WorkflowRepositoryError('record-conflict', 'Revision activation request ID is already bound to conflicting or unauthenticated history.')
+				const authority =
+					proposal && currentChange && currentRevision && currentChange.closedAt === null
+						? authenticateRevisionProposal({
+								proposal,
+								currentRevision,
+								revisions,
+								proposals: await this.list(proposalSchema),
+								currentRevisionId: currentChange.activeRevisionId,
+								currentSnapshot: createRevisionSnapshot(
+									currentChange,
+									(await this.list(sliceSchema)).filter((row) => row.changeId === args.changeId),
+									currentRevision,
+								),
+								receipts: history,
+								decisions,
+							})
+						: null
+				if (
+					!currentChange ||
+					currentChange.closedAt !== null ||
+					!proposal ||
+					!priorRevision ||
+					!currentRevision ||
+					priorActivation.kind !== 'revision-activated' ||
+					priorActivation.changeId !== args.changeId ||
+					priorActivation.operationId !== null ||
+					priorActivation.sourceId !== null ||
+					priorActivation.baseId !== null ||
+					priorActivation.payload.proposalId !== args.proposalId ||
+					priorActivation.payload.expectedRevisionId !== args.expectedRevisionId ||
+					priorActivation.payload.digest !== args.digest ||
+					priorActivation.payload.decisionId !== args.decisionId ||
+					priorActivation.payload.revisionId !== args.newRevisionId ||
+					priorActivation.payload.requestId !== args.activationRequestId ||
+					priorRevision.parentRevisionId !== args.expectedRevisionId ||
+					authority?.state !== 'activated' ||
+					authority.activation?.receiptId !== priorActivation.id ||
+					authority.activation.revisionId !== priorRevision.id
+				)
+					throw new WorkflowRepositoryError(
+						'record-conflict',
+						'Revision activation request ID is already bound to conflicting or unauthenticated history.',
+					)
 				const currentSlices = (await this.list(sliceSchema)).filter((row) => row.changeId === args.changeId)
-				if (!isDeepStrictEqual(currentChange.activeRevisionId, currentRevision.id)
-					|| !isDeepStrictEqual(createRevisionSnapshot(currentChange, currentSlices, currentRevision), {
-						contract: currentRevision.contract, blockerGraph: currentRevision.blockerGraph,
-					})) throw new WorkflowRepositoryError('stale-transition', 'Current Revision projection is not coherent for activation replay.')
+				if (
+					!isDeepStrictEqual(currentChange.activeRevisionId, currentRevision.id) ||
+					!isDeepStrictEqual(createRevisionSnapshot(currentChange, currentSlices, currentRevision), {
+						contract: currentRevision.contract,
+						blockerGraph: currentRevision.blockerGraph,
+					})
+				)
+					throw new WorkflowRepositoryError(
+						'stale-transition',
+						'Current Revision projection is not coherent for activation replay.',
+					)
 				return { revision: priorRevision, change: currentChange, slices: currentSlices, receipt: priorActivation, replayed: true }
 			}
 			if (!currentChange || currentChange.closedAt !== null || currentChange.activeRevisionId !== args.expectedRevisionId)
-				throw new WorkflowRepositoryError('stale-transition', 'Revision activation Change is missing, closed, or no longer on the expected active Revision.')
+				throw new WorkflowRepositoryError(
+					'stale-transition',
+					'Revision activation Change is missing, closed, or no longer on the expected active Revision.',
+				)
 			const proposal = await this.read(proposalSchema, args.proposalId)
-			const [revisions, slices, receipts, decisions] = await Promise.all([this.list(revisionSchema), this.list(sliceSchema),
-				this.readHistory(receiptSchema), this.readHistory(decisionSchema)])
+			const [revisions, slices, receipts, decisions] = await Promise.all([
+				this.list(revisionSchema),
+				this.list(sliceSchema),
+				this.readHistory(receiptSchema),
+				this.readHistory(decisionSchema),
+			])
 			const oldRevision = await this.read(revisionSchema, args.expectedRevisionId)
 			const currentSlices = slices.filter((row) => row.changeId === args.changeId)
-			const proposalAuthority = proposal && authenticateRevisionProposal({ proposal, currentRevision: oldRevision, revisions,
-				currentRevisionId: currentChange.activeRevisionId, currentSnapshot: createRevisionSnapshot(currentChange, currentSlices, oldRevision ?? undefined), receipts, decisions })
-			if (!proposal || proposal.changeId !== args.changeId || proposal.expectedRevisionId !== args.expectedRevisionId
-				|| proposal.digest !== args.digest || !oldRevision || oldRevision.changeId !== args.changeId
-				|| proposalAuthority?.state !== 'approved-pending-activation' || !proposalAuthority.pendingActivation
-				|| proposalAuthority.pendingActivation.decisionId !== args.decisionId)
-				throw new WorkflowRepositoryError('stale-transition', 'Revision activation lacks the exact authenticated approved pending binding.')
+			const proposalAuthority =
+				proposal &&
+				authenticateRevisionProposal({
+					proposal,
+					currentRevision: oldRevision,
+					revisions,
+					currentRevisionId: currentChange.activeRevisionId,
+					currentSnapshot: createRevisionSnapshot(currentChange, currentSlices, oldRevision ?? undefined),
+					receipts,
+					decisions,
+				})
+			if (
+				!proposal ||
+				proposal.changeId !== args.changeId ||
+				proposal.expectedRevisionId !== args.expectedRevisionId ||
+				proposal.digest !== args.digest ||
+				!oldRevision ||
+				oldRevision.changeId !== args.changeId ||
+				proposalAuthority?.state !== 'approved-pending-activation' ||
+				!proposalAuthority.pendingActivation ||
+				proposalAuthority.pendingActivation.decisionId !== args.decisionId
+			)
+				throw new WorkflowRepositoryError(
+					'stale-transition',
+					'Revision activation lacks the exact authenticated approved pending binding.',
+				)
 			const pending = proposalAuthority.pendingActivation
 			const decision = decisions.find((row) => row.id === pending.decisionId)
-			const approval = receipts.find((row) => row.kind === 'revision-proposal-approved' && row.payload.proposalId === proposal.id
-				&& row.payload.decisionId === pending.decisionId)
+			const approval = receipts.find(
+				(row) =>
+					row.kind === 'revision-proposal-approved' &&
+					row.payload.proposalId === proposal.id &&
+					row.payload.decisionId === pending.decisionId,
+			)
 			const admission = receipts.find((row) => row.id === pending.admissionId)
-			if (!decision || !approval || !admission) throw new WorkflowRepositoryError('stale-transition', 'Revision activation approval chain disappeared during admission.')
+			if (!decision || !approval || !admission)
+				throw new WorkflowRepositoryError('stale-transition', 'Revision activation approval chain disappeared during admission.')
 			const after = pending.after
 			const changeRevisions = revisions.filter((row) => row.changeId === args.changeId)
-			const nextOrdinal = (changeRevisions.reduce((max, row) => BigInt(row.revision) > max ? BigInt(row.revision) : max, 0n) + 1n).toString()
+			const nextOrdinal = (
+				changeRevisions.reduce((max, row) => (BigInt(row.revision) > max ? BigInt(row.revision) : max), 0n) + 1n
+			).toString()
 			if (changeRevisions.some((row) => row.id === args.newRevisionId))
-				throw new WorkflowRepositoryError('record-conflict', 'New Revision ID or monotonic ordinal conflicts with stored Revision history.')
+				throw new WorkflowRepositoryError(
+					'record-conflict',
+					'New Revision ID or monotonic ordinal conflicts with stored Revision history.',
+				)
 			const afterContract = after.contract as Record<string, unknown>
 			const oldContract = oldRevision.contract as Record<string, unknown>
 			if ((afterContract.change as Record<string, unknown>).targetBranch !== currentChange.targetBranch)
-				throw new WorkflowRepositoryError('identity-change', 'Revision activation cannot change immutable Change Target branch identity.')
+				throw new WorkflowRepositoryError(
+					'identity-change',
+					'Revision activation cannot change immutable Change Target branch identity.',
+				)
 			const oldSliceContracts = oldContract.slices as Record<string, Record<string, unknown>>
 			const newSliceContracts = afterContract.slices as Record<string, Record<string, unknown>>
 			const addedIds = Object.keys(newSliceContracts).filter((id) => !Object.hasOwn(oldSliceContracts, id))
-			if (addedIds.some((id) => slices.some((row) => row.id === id))) throw new WorkflowRepositoryError('record-conflict', 'Added Slice ID is already used; preserved historical Slice IDs cannot be recycled.')
-			const nextChange = this.#admit(changeSchema, { ...currentChange, title: (afterContract.change as Record<string, unknown>).title as string,
-				body: (afterContract.change as Record<string, unknown>).body as string, activeRevisionId: args.newRevisionId })
+			if (addedIds.some((id) => slices.some((row) => row.id === id)))
+				throw new WorkflowRepositoryError(
+					'record-conflict',
+					'Added Slice ID is already used; preserved historical Slice IDs cannot be recycled.',
+				)
+			const nextChange = this.#admit(changeSchema, {
+				...currentChange,
+				title: (afterContract.change as Record<string, unknown>).title as string,
+				body: (afterContract.change as Record<string, unknown>).body as string,
+				activeRevisionId: args.newRevisionId,
+			})
 			const updatedSlices = currentSlices.map((prior) => {
 				const contract = newSliceContracts[prior.id]
 				if (!contract) return prior
-				return this.#admit(sliceSchema, { ...prior, title: contract.title, body: contract.body, blockedBy: contract.blockedBy,
-					readyForAgent: contract.readyForAgent })
+				return this.#admit(sliceSchema, {
+					...prior,
+					title: contract.title,
+					body: contract.body,
+					blockedBy: contract.blockedBy,
+					readyForAgent: contract.readyForAgent,
+				})
 			})
 			for (const prior of currentSlices) {
 				const next = updatedSlices.find((row) => row.id === prior.id)
 				const contract = newSliceContracts[prior.id]
 				if (!contract) {
-					if (!isDeepStrictEqual(next, prior)) throw new WorkflowRepositoryError('identity-change', 'Retired Slice history changed.')
+					if (!isDeepStrictEqual(next, prior))
+						throw new WorkflowRepositoryError('identity-change', 'Retired Slice history changed.')
 					continue
 				}
-				if (!next || next.title !== contract.title || next.body !== contract.body
-					|| !isDeepStrictEqual(next.blockedBy, contract.blockedBy) || next.readyForAgent !== contract.readyForAgent
-					|| next.id !== prior.id || next.changeId !== prior.changeId || next.createdAt !== prior.createdAt
-					|| next.sliceBranch !== prior.sliceBranch || next.closedAt !== prior.closedAt
-					|| next.implementedAt !== prior.implementedAt || next.auditedAt !== prior.auditedAt
-					|| !isDeepStrictEqual(next.materialization, prior.materialization))
-					throw new WorkflowRepositoryError('identity-change', 'Activated Slice projection changes history or differs from the approved contract.')
+				if (
+					!next ||
+					next.title !== contract.title ||
+					next.body !== contract.body ||
+					!isDeepStrictEqual(next.blockedBy, contract.blockedBy) ||
+					next.readyForAgent !== contract.readyForAgent ||
+					next.id !== prior.id ||
+					next.changeId !== prior.changeId ||
+					next.createdAt !== prior.createdAt ||
+					next.sliceBranch !== prior.sliceBranch ||
+					next.closedAt !== prior.closedAt ||
+					next.implementedAt !== prior.implementedAt ||
+					next.auditedAt !== prior.auditedAt ||
+					!isDeepStrictEqual(next.materialization, prior.materialization)
+				)
+					throw new WorkflowRepositoryError(
+						'identity-change',
+						'Activated Slice projection changes history or differs from the approved contract.',
+					)
 			}
 
 			for (const id of addedIds) {
 				const contract = newSliceContracts[id]!
-				updatedSlices.push(this.#admit(sliceSchema, { id, changeId: args.changeId, title: contract.title, body: contract.body,
-					blockedBy: contract.blockedBy, readyForAgent: contract.readyForAgent, sliceBranch: null, createdAt: new Date().toISOString(),
-					closedAt: null, implementedAt: null, auditedAt: null, materialization: {} }))
+				updatedSlices.push(
+					this.#admit(sliceSchema, {
+						id,
+						changeId: args.changeId,
+						title: contract.title,
+						body: contract.body,
+						blockedBy: contract.blockedBy,
+						readyForAgent: contract.readyForAgent,
+						sliceBranch: null,
+						createdAt: new Date().toISOString(),
+						closedAt: null,
+						implementedAt: null,
+						auditedAt: null,
+						materialization: {},
+					}),
+				)
 			}
 			const requests = (await this.list(shippingRequestSchema)).filter((row) => row.changeId === args.changeId)
 			const scopeChanged = !isDeepStrictEqual(oldRevision.contract, after.contract)
-			const updatedRequests = requests.map((row) => scopeChanged && (row.state === 'active' || row.state === 'waiting')
-				? this.#admit(shippingRequestSchema, { ...row, state: 'suspended' as const, updatedAt: new Date().toISOString() }) : row)
+			const updatedRequests = requests.map((row) =>
+				scopeChanged && (row.state === 'active' || row.state === 'waiting')
+					? this.#admit(shippingRequestSchema, { ...row, state: 'suspended' as const, updatedAt: new Date().toISOString() })
+					: row,
+			)
 			const requestsById = new Map(updatedRequests.map((row) => [row.id, row]))
 			for (const prior of requests) {
 				const next = requestsById.get(prior.id)
 				const suspend = scopeChanged && (prior.state === 'active' || prior.state === 'waiting')
-				if (!next || next.id !== prior.id || next.changeId !== prior.changeId || next.revisionId !== prior.revisionId
-					|| !isDeepStrictEqual(next.scope, prior.scope) || next.createdAt !== prior.createdAt
-					|| next.state !== (suspend ? 'suspended' : prior.state))
-					throw new WorkflowRepositoryError('identity-change', 'Revision activation must preserve request intent and suspend only active/waiting scope-bound requests.')
+				if (
+					!next ||
+					next.id !== prior.id ||
+					next.changeId !== prior.changeId ||
+					next.revisionId !== prior.revisionId ||
+					!isDeepStrictEqual(next.scope, prior.scope) ||
+					next.createdAt !== prior.createdAt ||
+					next.state !== (suspend ? 'suspended' : prior.state)
+				)
+					throw new WorkflowRepositoryError(
+						'identity-change',
+						'Revision activation must preserve request intent and suspend only active/waiting scope-bound requests.',
+					)
 			}
 
 			// Affected history requires exact cessation; unrelated writers require
 			// authenticated mapping through every intervening approved revision.
 			const operations = (await this.list(operationSchema)).filter((row) => row.changeId === args.changeId)
-			const [resources, executions, attempts] = await Promise.all([this.list(resourceSchema), this.list(executionSchema), this.list(attemptSchema)])
+			const [resources, executions, attempts] = await Promise.all([
+				this.list(resourceSchema),
+				this.list(executionSchema),
+				this.list(attemptSchema),
+			])
 			const receiptHistory = await this.readHistory(receiptSchema)
 			const affectedSlices = new Set(pending.impact.sliceIds)
-			const affectedOperations = operations.filter((row) => affectedSlices.size === 0 || row.sliceIds.length === 0
-				|| row.sliceIds.some((id) => affectedSlices.has(id)))
+			const affectedOperations = operations.filter(
+				(row) => affectedSlices.size === 0 || row.sliceIds.length === 0 || row.sliceIds.some((id) => affectedSlices.has(id)),
+			)
 			const affectedOperationIds = new Set(affectedOperations.map((row) => row.id))
-			const affectedHistory = resources.some((row) => row.changeId === args.changeId && affectedOperationIds.has(row.operationId))
-				|| executions.some((row) => row.changeId === args.changeId && affectedOperationIds.has(row.operationId))
-				|| attempts.some((row) => row.changeId === args.changeId && affectedOperationIds.has(row.operationId))
-				|| receiptHistory.some((row) => row.changeId === args.changeId && row.operationId !== null
-					&& affectedOperationIds.has(row.operationId) && (row.kind.startsWith('execution-') || row.kind === 'attempt-consumed'
-						|| row.kind === 'failure-attempt-planned'))
+			const affectedHistory =
+				resources.some((row) => row.changeId === args.changeId && affectedOperationIds.has(row.operationId)) ||
+				executions.some((row) => row.changeId === args.changeId && affectedOperationIds.has(row.operationId)) ||
+				attempts.some((row) => row.changeId === args.changeId && affectedOperationIds.has(row.operationId)) ||
+				receiptHistory.some(
+					(row) =>
+						row.changeId === args.changeId &&
+						row.operationId !== null &&
+						affectedOperationIds.has(row.operationId) &&
+						(row.kind.startsWith('execution-') || row.kind === 'attempt-consumed' || row.kind === 'failure-attempt-planned'),
+				)
 			const { isCurrentOperationRevision } = await import('../work/revisions.ts')
-			const unchangedCandidates = operations.filter((row) => !affectedOperationIds.has(row.id)
-				&& row.sliceIds.length > 0 && isDeepStrictEqual(pending.before.contract.change, pending.after.contract.change)
-				&& row.sliceIds.every((id) => isDeepStrictEqual(pending.before.contract.slices[id], pending.after.contract.slices[id])))
+			const unchangedCandidates = operations.filter(
+				(row) =>
+					!affectedOperationIds.has(row.id) &&
+					row.sliceIds.length > 0 &&
+					isDeepStrictEqual(pending.before.contract.change, pending.after.contract.change) &&
+					row.sliceIds.every((id) => isDeepStrictEqual(pending.before.contract.slices[id], pending.after.contract.slices[id])),
+			)
 			const unchangedOperations: StoredRecord<typeof operationSchema>[] = []
-			for (const row of unchangedCandidates) if (await isCurrentOperationRevision(this, row, oldRevision.id)) unchangedOperations.push(row)
+			for (const row of unchangedCandidates)
+				if (await isCurrentOperationRevision(this, row, oldRevision.id)) unchangedOperations.push(row)
 			const mappedOperationIds = new Set(unchangedOperations.map((row) => row.id))
-			const activeUnmappedResource = resources.some((row) => row.changeId === args.changeId && !affectedOperationIds.has(row.operationId)
-				&& !mappedOperationIds.has(row.operationId) && row.state !== 'released')
-		const activeUnmappedExecution = executions.some((row) => row.changeId === args.changeId && !affectedOperationIds.has(row.operationId)
-			&& !mappedOperationIds.has(row.operationId))
-			const { isExactHumanConfirmationReceipt, isExactUnknownWriterCheckpoint, readWriterClaim } = await import('../work/ownership.ts')
+			const activeUnmappedResource = resources.some(
+				(row) =>
+					row.changeId === args.changeId &&
+					!affectedOperationIds.has(row.operationId) &&
+					!mappedOperationIds.has(row.operationId) &&
+					row.state !== 'released',
+			)
+			const activeUnmappedExecution = executions.some(
+				(row) =>
+					row.changeId === args.changeId &&
+					!affectedOperationIds.has(row.operationId) &&
+					!mappedOperationIds.has(row.operationId),
+			)
+			const { isExactHumanConfirmationReceipt, isExactUnknownWriterCheckpoint, readWriterClaim } =
+				await import('../work/ownership.ts')
 			const unknownUnmappedWriter = receiptHistory.some((row) => {
 				if (row.changeId !== args.changeId || row.kind !== 'execution-writer-unknown') return false
-				const resource = resources.find((resource) => resource.id === row.payload.resourceId && resource.changeId === args.changeId && resource.operationId === row.operationId)
+				const resource = resources.find(
+					(resource) =>
+						resource.id === row.payload.resourceId &&
+						resource.changeId === args.changeId &&
+						resource.operationId === row.operationId,
+				)
 				const claim = resource ? readWriterClaim(resource) : null
 				const operation = operations.find((operation) => operation.id === row.operationId)
-				if (!resource || !claim || !operation || claim.phase !== 'stopped' || claim.humanStoppedConfirmed !== true
-					|| claim.executionId !== row.payload.executionId || claim.checkpointId !== row.id || !claim.humanConfirmationReceiptId) return true
-				const expected = { resourceId: resource.id, executionId: claim.executionId!, checkpointId: row.id, changeId: args.changeId,
-					operationId: operation.id, sourceId: operation.expectedSource, baseId: operation.expectedBase, revisionId: claim.revisionId,
-					invocationId: claim.invocationId, attemptId: claim.attemptId, workspacePath: resource.path, destinationKey: claim.destinationKey }
-				return !isExactUnknownWriterCheckpoint(row, expected) || !isExactHumanConfirmationReceipt(
-					receiptHistory.find((receipt) => receipt.id === claim.humanConfirmationReceiptId) ?? null, expected)
+				if (
+					!resource ||
+					!claim ||
+					!operation ||
+					claim.phase !== 'stopped' ||
+					claim.humanStoppedConfirmed !== true ||
+					claim.executionId !== row.payload.executionId ||
+					claim.checkpointId !== row.id ||
+					!claim.humanConfirmationReceiptId
+				)
+					return true
+				const expected = {
+					resourceId: resource.id,
+					executionId: claim.executionId!,
+					checkpointId: row.id,
+					changeId: args.changeId,
+					operationId: operation.id,
+					sourceId: operation.expectedSource,
+					baseId: operation.expectedBase,
+					revisionId: claim.revisionId,
+					invocationId: claim.invocationId,
+					attemptId: claim.attemptId,
+					workspacePath: resource.path,
+					destinationKey: claim.destinationKey,
+				}
+				return (
+					!isExactUnknownWriterCheckpoint(row, expected) ||
+					!isExactHumanConfirmationReceipt(
+						receiptHistory.find((receipt) => receipt.id === claim.humanConfirmationReceiptId) ?? null,
+						expected,
+					)
+				)
 			})
 			if (activeUnmappedResource || activeUnmappedExecution || unknownUnmappedWriter)
-				throw new WorkflowRepositoryError('stale-transition', 'Unmapped or unknown writers require exact unchanged-contract mapping; activation remains pending.')
+				throw new WorkflowRepositoryError(
+					'stale-transition',
+					'Unmapped or unknown writers require exact unchanged-contract mapping; activation remains pending.',
+				)
 			let cessation: RevisionCessation | null = null
 			if (affectedHistory) {
 				const { readRevisionCessation } = await import('../work/revisions.ts')
-				cessation = await readRevisionCessation({ store: this, changeId: args.changeId, proposalId: args.proposalId,
-					expectedRevisionId: args.expectedRevisionId, digest: args.digest, decisionId: args.decisionId })
+				cessation = await readRevisionCessation({
+					store: this,
+					changeId: args.changeId,
+					proposalId: args.proposalId,
+					expectedRevisionId: args.expectedRevisionId,
+					digest: args.digest,
+					decisionId: args.decisionId,
+				})
 			}
 
-			const newRevision = this.#admit(revisionSchema, { id: args.newRevisionId, changeId: args.changeId, revision: nextOrdinal,
-				parentRevisionId: oldRevision.id, contract: after.contract, blockerGraph: after.blockerGraph,
-				approvedAt: decision.createdAt, approvedBy: decision.decidedBy })
-			const activationReceipt = this.#admit(receiptSchema, { id: args.activationRequestId, changeId: args.changeId, operationId: null,
-				kind: 'revision-activated', sourceId: null, baseId: null,
-				payload: { proposalId: proposal.id, admissionId: admission.id, decisionId: decision.id, approvalReceiptId: approval.id,
-					expectedRevisionId: oldRevision.id, revisionId: newRevision.id, digest: proposal.digest, requestId: args.activationRequestId,
-					...(cessation ? { cessation } : {}) },
-				createdAt: new Date().toISOString() })
+			const newRevision = this.#admit(revisionSchema, {
+				id: args.newRevisionId,
+				changeId: args.changeId,
+				revision: nextOrdinal,
+				parentRevisionId: oldRevision.id,
+				contract: after.contract,
+				blockerGraph: after.blockerGraph,
+				approvedAt: decision.createdAt,
+				approvedBy: decision.decidedBy,
+			})
+			const activationReceipt = this.#admit(receiptSchema, {
+				id: args.activationRequestId,
+				changeId: args.changeId,
+				operationId: null,
+				kind: 'revision-activated',
+				sourceId: null,
+				baseId: null,
+				payload: {
+					proposalId: proposal.id,
+					admissionId: admission.id,
+					decisionId: decision.id,
+					approvalReceiptId: approval.id,
+					expectedRevisionId: oldRevision.id,
+					revisionId: newRevision.id,
+					digest: proposal.digest,
+					requestId: args.activationRequestId,
+					...(cessation ? { cessation } : {}),
+				},
+				createdAt: new Date().toISOString(),
+			})
 
 			await this.insertImmutable(revisionSchema, newRevision)
-			for (const id of addedIds) await this.#createProjection(sliceSchema, updatedSlices.find((row) => row.id === id)!)
+			for (const id of addedIds)
+				await this.#createProjection(
+					sliceSchema,
+					updatedSlices.find((row) => row.id === id)!,
+				)
 			for (const prior of currentSlices) {
 				const next = updatedSlices.find((row) => row.id === prior.id)!
 				if (!isDeepStrictEqual(prior, next)) {
-					const updated = await this.#repo.on(sliceSchema).one().id(prior.id).update(this.#admit(sliceSchema, next)) as unknown as SliceRecord | null
-					if (!updated || !isDeepStrictEqual(updated, next)) throw new WorkflowRepositoryError('stale-transition', `Activated Slice '${prior.id}' readback differs.`)
+					const updated = (await this.#repo
+						.on(sliceSchema)
+						.one()
+						.id(prior.id)
+						.update(this.#admit(sliceSchema, next))) as unknown as SliceRecord | null
+					if (!updated || !isDeepStrictEqual(updated, next))
+						throw new WorkflowRepositoryError('stale-transition', `Activated Slice '${prior.id}' readback differs.`)
 				}
 			}
 			for (const prior of requests) {
 				const next = requestsById.get(prior.id)!
 				if (!isDeepStrictEqual(prior, next)) {
-					const updated = await this.#repo.on(shippingRequestSchema).one().id(prior.id).update(this.#admit(shippingRequestSchema, next)) as unknown as ShippingRequestRecord | null
-					if (!updated || !isDeepStrictEqual(updated, next)) throw new WorkflowRepositoryError('stale-transition', `Shipping request '${prior.id}' readback differs.`)
+					const updated = (await this.#repo
+						.on(shippingRequestSchema)
+						.one()
+						.id(prior.id)
+						.update(this.#admit(shippingRequestSchema, next))) as unknown as ShippingRequestRecord | null
+					if (!updated || !isDeepStrictEqual(updated, next))
+						throw new WorkflowRepositoryError('stale-transition', `Shipping request '${prior.id}' readback differs.`)
 				}
 			}
-			const changed = await this.#repo.on(changeSchema).one().id(args.changeId).update(this.#admit(changeSchema, nextChange)) as unknown as ChangeRecord | null
-			if (!changed || !isDeepStrictEqual(changed, nextChange)) throw new WorkflowRepositoryError('stale-transition', 'Active Change Revision readback differs.')
+			const changed = (await this.#repo
+				.on(changeSchema)
+				.one()
+				.id(args.changeId)
+				.update(this.#admit(changeSchema, nextChange))) as unknown as ChangeRecord | null
+			if (!changed || !isDeepStrictEqual(changed, nextChange))
+				throw new WorkflowRepositoryError('stale-transition', 'Active Change Revision readback differs.')
 			await this.insertImmutable(receiptSchema, activationReceipt)
-			for (const operation of unchangedOperations) await this.insertImmutable(receiptSchema, this.#admit(receiptSchema, {
-				id: randomUUID(), changeId: args.changeId, operationId: operation.id, kind: 'revision-operation-unchanged',
-				sourceId: operation.expectedSource, baseId: operation.expectedBase, createdAt: activationReceipt.createdAt,
-				payload: { activationId: activationReceipt.id, revisionProposalId: proposal.id,
-					fromRevisionId: oldRevision.id, toRevisionId: newRevision.id, operation },
-			}))
-			if (!isDeepStrictEqual(await this.read(changeSchema, args.changeId), nextChange)
-				|| !isDeepStrictEqual(await this.read(revisionSchema, newRevision.id), newRevision)
-				|| !isDeepStrictEqual((await this.list(sliceSchema)).filter((row) => row.changeId === args.changeId), updatedSlices)
-				|| !isDeepStrictEqual((await this.list(shippingRequestSchema)).filter((row) => row.changeId === args.changeId), updatedRequests)
-				|| !isDeepStrictEqual(await this.read(receiptSchema, activationReceipt.id), activationReceipt))
+			for (const operation of unchangedOperations)
+				await this.insertImmutable(
+					receiptSchema,
+					this.#admit(receiptSchema, {
+						id: randomUUID(),
+						changeId: args.changeId,
+						operationId: operation.id,
+						kind: 'revision-operation-unchanged',
+						sourceId: operation.expectedSource,
+						baseId: operation.expectedBase,
+						createdAt: activationReceipt.createdAt,
+						payload: {
+							activationId: activationReceipt.id,
+							revisionProposalId: proposal.id,
+							fromRevisionId: oldRevision.id,
+							toRevisionId: newRevision.id,
+							operation,
+						},
+					}),
+				)
+			if (
+				!isDeepStrictEqual(await this.read(changeSchema, args.changeId), nextChange) ||
+				!isDeepStrictEqual(await this.read(revisionSchema, newRevision.id), newRevision) ||
+				!isDeepStrictEqual(
+					(await this.list(sliceSchema)).filter((row) => row.changeId === args.changeId),
+					updatedSlices,
+				) ||
+				!isDeepStrictEqual(
+					(await this.list(shippingRequestSchema)).filter((row) => row.changeId === args.changeId),
+					updatedRequests,
+				) ||
+				!isDeepStrictEqual(await this.read(receiptSchema, activationReceipt.id), activationReceipt)
+			)
 				throw new WorkflowRepositoryError('stale-transition', 'Revision activation transaction readback is incoherent.')
 			return { revision: newRevision, change: nextChange, slices: updatedSlices, receipt: activationReceipt, replayed: false }
 		})
 	}
 
-	async #transition<S extends ProjectionSchema>(schema: S, id: string, expected: Partial<StoredRecord<S>>, admit: (current: StoredRecord<S>) => StoredRecord<S>, failureEpisodeMutation?: 'grant' | 'consume' | 'close'): Promise<StoredRecord<S>> {
+	async #transition<S extends ProjectionSchema>(
+		schema: S,
+		id: string,
+		expected: Partial<StoredRecord<S>>,
+		admit: (current: StoredRecord<S>) => StoredRecord<S>,
+		failureEpisodeMutation?: 'grant' | 'consume' | 'close',
+	): Promise<StoredRecord<S>> {
 		this.#assertOpen()
-		if (!projectionSchemaNames.has(schema.name)) throw new WorkflowRepositoryError('immutable-record', `Schema '${schema.name}' is immutable history and cannot be transitioned.`)
-		if (Object.keys(expected).length === 0) throw new WorkflowRepositoryError('stale-transition', `Refused '${schema.name}' transition without expected observations.`)
+		if (!projectionSchemaNames.has(schema.name))
+			throw new WorkflowRepositoryError(
+				'immutable-record',
+				`Schema '${schema.name}' is immutable history and cannot be transitioned.`,
+			)
+		if (Object.keys(expected).length === 0)
+			throw new WorkflowRepositoryError('stale-transition', `Refused '${schema.name}' transition without expected observations.`)
 		if (schema === failureEpisodeSchema && !failureEpisodeMutation)
-			throw new WorkflowRepositoryError('immutable-record', 'FailureEpisode transitions require a named grant, consumption, or closure path.')
+			throw new WorkflowRepositoryError(
+				'immutable-record',
+				'FailureEpisode transitions require a named grant, consumption, or closure path.',
+			)
 		return this.#withSession(async () => {
 			await this.readMarker()
 			const current = await this.read(schema, id)
-			if (!current) throw new WorkflowRepositoryError('record-not-found', `Cannot transition missing '${schema.name}' record '${id}'.`)
-	const immutableBindings = ['id', ...(schema === changeSchema ? ['targetBranch', 'activeRevisionId'] : schema === sliceSchema ? ['changeId'] : schema === operationSchema ? ['changeId', 'revisionId', 'expectedVersion', 'sourceRef', 'destinationRef', 'expectedSource', 'expectedBase'] : schema === resourceSchema ? ['changeId', 'operationId'] : schema === failureEpisodeSchema ? ['changeId', 'operationId', 'kind'] : [])] as Array<keyof StoredRecord<S>>
+			if (!current)
+				throw new WorkflowRepositoryError('record-not-found', `Cannot transition missing '${schema.name}' record '${id}'.`)
+			const immutableBindings = [
+				'id',
+				...(schema === changeSchema
+					? ['targetBranch', 'activeRevisionId']
+					: schema === sliceSchema
+						? ['changeId']
+						: schema === operationSchema
+							? [
+									'changeId',
+									'revisionId',
+									'kind',
+									'sliceIds',
+									'expectedVersion',
+									'sourceRef',
+									'destinationRef',
+									'expectedSource',
+									'expectedBase',
+								]
+							: schema === resourceSchema
+								? ['changeId', 'operationId']
+								: schema === failureEpisodeSchema
+									? ['changeId', 'operationId', 'kind']
+									: []),
+			] as Array<keyof StoredRecord<S>>
 			for (const field of Object.keys(expected) as Array<keyof StoredRecord<S>>) {
-				if (!isDeepStrictEqual(current[field], expected[field])) throw new WorkflowRepositoryError('stale-transition', `Refused stale '${schema.name}' transition for '${id}': ${String(field)} changed.`)
+				if (!isDeepStrictEqual(current[field], expected[field]))
+					throw new WorkflowRepositoryError(
+						'stale-transition',
+						`Refused stale '${schema.name}' transition for '${id}': ${String(field)} changed.`,
+					)
 			}
-			const raw = await admit(current) as StoredRecord<S> & { id: string }
-			if (!isDeepStrictEqual(raw.id, (current as StoredRecord<StorageSchema>).id)) throw new WorkflowRepositoryError('identity-change', `Refused primary-key change during '${schema.name}' transition for '${id}'.`)
-			for (const field of immutableBindings) if (!isDeepStrictEqual(raw[field], current[field])) throw new WorkflowRepositoryError('identity-change', `Refused immutable '${schema.name}' binding change for '${String(field)}'.`)
+			const raw = (await admit(current)) as StoredRecord<S> & { id: string }
+			if (!isDeepStrictEqual(raw.id, (current as StoredRecord<StorageSchema>).id))
+				throw new WorkflowRepositoryError(
+					'identity-change',
+					`Refused primary-key change during '${schema.name}' transition for '${id}'.`,
+				)
+			for (const field of immutableBindings)
+				if (!isDeepStrictEqual(raw[field], current[field]))
+					throw new WorkflowRepositoryError(
+						'identity-change',
+						`Refused immutable '${schema.name}' binding change for '${String(field)}'.`,
+					)
 			const next = this.#admit(schema, raw)
-			const updated = await this.#repo.on(schema).one().id(id as never).update(next as never) as unknown as StoredRecord<S> | null
-			if (!updated) throw new WorkflowRepositoryError('record-not-found', `Record '${schema.name}/${id}' disappeared during transition.`)
+			const updated = (await this.#repo
+				.on(schema)
+				.one()
+				.id(id as never)
+				.update(next as never)) as unknown as StoredRecord<S> | null
+			if (!updated)
+				throw new WorkflowRepositoryError('record-not-found', `Record '${schema.name}/${id}' disappeared during transition.`)
 			return this.#admit(schema, updated)
 		})
 	}
@@ -751,12 +1402,21 @@ export class WorkflowStore {
 			const admitted = this.#admit(outputChunkSchema, record)
 			const rows = await this.#repo.on(outputChunkSchema).all()
 			const existing = await rows.where((query) => query.eq('executionId', admitted.executionId).eq('stream', admitted.stream)).find()
-			const prior = existing.map((row) => this.#admit(outputChunkSchema, row)).sort((left, right) => BigInt(left.sequence) < BigInt(right.sequence) ? -1 : 1)
+			const prior = existing
+				.map((row) => this.#admit(outputChunkSchema, row))
+				.sort((left, right) => (BigInt(left.sequence) < BigInt(right.sequence) ? -1 : 1))
 			const currentRaw = await this.#repo.on(outputChunkSchema).one().id(admitted.id).find()
-			if (currentRaw) throw new WorkflowRepositoryError('record-conflict', `Cannot insert 'trowelOutputChunk' record '${admitted.id}': the identifier is already in use.`)
+			if (currentRaw)
+				throw new WorkflowRepositoryError(
+					'record-conflict',
+					`Cannot insert 'trowelOutputChunk' record '${admitted.id}': the identifier is already in use.`,
+				)
 			const expectedSequence = (BigInt(prior.at(-1)?.sequence ?? '0') + 1n).toString()
 			if (admitted.sequence !== expectedSequence)
-				throw new WorkflowRepositoryError('stale-transition', `Output sequence for '${admitted.executionId}/${admitted.stream}' must be '${expectedSequence}', received '${admitted.sequence}'.`)
+				throw new WorkflowRepositoryError(
+					'stale-transition',
+					`Output sequence for '${admitted.executionId}/${admitted.stream}' must be '${expectedSequence}', received '${admitted.sequence}'.`,
+				)
 			return this.#repo.on(outputChunkSchema).one().create(admitted)
 		})
 	}
@@ -765,16 +1425,33 @@ export class WorkflowStore {
 		this.#assertOpen()
 		validateLookupId(executionSchema, executionId, 'execution')
 		await this.readMarker()
-		const rows = await this.#repo.on(outputChunkSchema).all().where((query) => query.eq('executionId', executionId)).find()
+		const rows = this.#sessionReads.getStore()?.open
+			? [...(this.#adapter.stores.get(outputChunkSchema.name)?.values() ?? [])].filter(
+					(row) => this.#admit(outputChunkSchema, row).executionId === executionId,
+				)
+			: await this.#repo
+					.on(outputChunkSchema)
+					.all()
+					.where((query) => query.eq('executionId', executionId))
+					.find()
 		const chunks = rows.map((row) => this.#admit(outputChunkSchema, row))
-		chunks.sort((left, right) => left.stream === right.stream
-			? (BigInt(left.sequence) < BigInt(right.sequence) ? -1 : BigInt(left.sequence) > BigInt(right.sequence) ? 1 : 0)
-			: left.stream.localeCompare(right.stream))
+		chunks.sort((left, right) =>
+			left.stream === right.stream
+				? BigInt(left.sequence) < BigInt(right.sequence)
+					? -1
+					: BigInt(left.sequence) > BigInt(right.sequence)
+						? 1
+						: 0
+				: left.stream.localeCompare(right.stream),
+		)
 		const nextSequences = new Map<string, bigint>()
 		for (const chunk of chunks) {
 			const expected = nextSequences.get(chunk.stream) ?? 1n
 			if (BigInt(chunk.sequence) !== expected)
-				throw new WorkflowRepositoryError('invalid-record', `Output sequence for '${executionId}/${chunk.stream}' has a gap or duplicate at '${chunk.sequence}'.`)
+				throw new WorkflowRepositoryError(
+					'invalid-record',
+					`Output sequence for '${executionId}/${chunk.stream}' has a gap or duplicate at '${chunk.sequence}'.`,
+				)
 			nextSequences.set(chunk.stream, expected + 1n)
 		}
 		return chunks
@@ -792,11 +1469,14 @@ export class WorkflowStore {
 		return this.#withSession(async () => {
 			const change = await this.read(changeSchema, changeId)
 			if (!change) return null
-			const [slices, operations] = await Promise.all([
-				this.list(sliceSchema), this.list(operationSchema),
-			])
+			const [slices, operations] = await Promise.all([this.list(sliceSchema), this.list(operationSchema)])
 			const activeRevision = change.activeRevisionId === null ? null : await this.read(revisionSchema, change.activeRevisionId)
-			return { change, slices: slices.filter((slice) => slice.changeId === changeId), activeRevision, operations: operations.filter((operation) => operation.changeId === changeId) }
+			return {
+				change,
+				slices: slices.filter((slice) => slice.changeId === changeId),
+				activeRevision,
+				operations: operations.filter((operation) => operation.changeId === changeId),
+			}
 		})
 	}
 
@@ -805,13 +1485,19 @@ export class WorkflowStore {
 		return this.#withSession(async () => {
 			const operation = await this.read(operationSchema, operationId)
 			if (!operation) return null
-			const [resources, executions, attempts, failureEpisodes, grants, candidates, gates, assessments, receipts, output] = await Promise.all([
-				this.#listOperationChildren(resourceSchema, operationId), this.#listOperationChildren(executionSchema, operationId),
-				this.#listOperationChildren(attemptSchema, operationId), this.#listOperationChildren(failureEpisodeSchema, operationId),
-				this.#listOperationChildren(grantSchema, operationId), this.#listOperationChildren(candidateSchema, operationId),
-				this.list(gateSchema), this.#listOperationChildren(assessmentSchema, operationId),
-				this.#listOperationChildren(receiptSchema, operationId), this.#readOutputChunksForOperation(operationId),
-			])
+			const [resources, executions, attempts, failureEpisodes, grants, candidates, gates, assessments, receipts, output] =
+				await Promise.all([
+					this.#listOperationChildren(resourceSchema, operationId),
+					this.#listOperationChildren(executionSchema, operationId),
+					this.#listOperationChildren(attemptSchema, operationId),
+					this.#listOperationChildren(failureEpisodeSchema, operationId),
+					this.#listOperationChildren(grantSchema, operationId),
+					this.#listOperationChildren(candidateSchema, operationId),
+					this.list(gateSchema),
+					this.#listOperationChildren(assessmentSchema, operationId),
+					this.#listOperationChildren(receiptSchema, operationId),
+					this.#readOutputChunksForOperation(operationId),
+				])
 			const candidatesForOperation = candidates.filter((candidate) => candidate.operationId === operationId)
 			return {
 				operation,
@@ -844,6 +1530,168 @@ export class WorkflowStore {
 		return this.list(schema)
 	}
 
+	async readReceiptKinds(kinds: string[]): Promise<ReceiptRecord[]> {
+		this.#assertOpen()
+		await this.readMarker()
+		const rows = await this.#repo
+			.on(receiptSchema)
+			.all()
+			.where((query) => query.in('kind', kinds))
+			.find()
+		return rows.map((row) => this.#admit(receiptSchema, row))
+	}
+
+	async readRecordsById<S extends StorageSchema>(schema: S, id: string): Promise<StoredRecord<S>[]> {
+		this.#assertOpen()
+		validateLookupId(schema, id, `${schema.name} row`)
+		await this.readMarker()
+		const rows = await this.#repo
+			.on(schema)
+			.all()
+			.where((query) => query.eq(schema.pkField.name, id))
+			.find()
+		return rows.map((row) => this.#admit(schema, row))
+	}
+
+	async readGateExecutions(gateId: string | string[]): Promise<ExecutionRecord[]> {
+		this.#assertOpen()
+		await this.readMarker()
+		const rows = await this.#repo
+			.on(executionSchema)
+			.all()
+			.where((query) =>
+				query.in(
+					new Field<{ gateId: string }, 'metadata'>('metadata').nested('gateId', 'string'),
+					Array.isArray(gateId) ? gateId : [gateId],
+				),
+			)
+			.find()
+		return rows.map((row) => this.#admit(executionSchema, row))
+	}
+
+	async readOperationRecords<S extends OperationChildSchema>(schema: S, operationId: string): Promise<StoredRecord<S>[]> {
+		this.#assertOpen()
+		validateLookupId(operationSchema, operationId, 'Operation')
+		await this.readMarker()
+		const rows = await this.#repo
+			.on(schema)
+			.all()
+			.where((query) => query.eq('operationId', operationId))
+			.find()
+		return rows.map((row) => this.#admit(schema, row))
+	}
+
+	async readCandidateExecutions(candidateId: string): Promise<ExecutionRecord[]> {
+		this.#assertOpen()
+		validateLookupId(candidateSchema, candidateId, 'Candidate')
+		await this.readMarker()
+		const rows = await this.#repo
+			.on(executionSchema)
+			.all()
+			.where((query) =>
+				query.eq(new Field<{ candidateId: string }, 'metadata'>('metadata').nested('candidateId', 'string'), candidateId),
+			)
+			.find()
+		return rows.map((row) => this.#admit(executionSchema, row))
+	}
+
+	async readCandidateGates(candidateId: string, requestedGateId?: string): Promise<GateRecord[]> {
+		this.#assertOpen()
+		validateLookupId(candidateSchema, candidateId, 'Candidate')
+		await this.readMarker()
+		const rows = await this.#repo
+			.on(gateSchema)
+			.all()
+			.where((query) =>
+				query.or([
+					(q) => q.eq('candidateId', candidateId),
+					...(requestedGateId === undefined ? [] : [(q: typeof query) => q.eq('id', requestedGateId)]),
+				]),
+			)
+			.find()
+		return rows.map((row) => this.#admit(gateSchema, row))
+	}
+
+	async readResourceKinds(kinds: string[]): Promise<ResourceRecord[]> {
+		this.#assertOpen()
+		await this.readMarker()
+		const rows = await this.#repo
+			.on(resourceSchema)
+			.all()
+			.where((query) => query.in('kind', kinds))
+			.find()
+		return rows.map((row) => this.#admit(resourceSchema, row))
+	}
+
+	async readGateResources(gateId: string, executionId?: string): Promise<ResourceRecord[]> {
+		this.#assertOpen()
+		await this.readMarker()
+		const metadata = new Field<{ gateId: string; executionId: string }, 'metadata'>('metadata')
+		const rows = await this.#repo
+			.on(resourceSchema)
+			.all()
+			.where((query) =>
+				query
+					.eq('kind', 'verification-gate')
+					.or([
+						(q) => q.eq(metadata.nested('gateId', 'string'), gateId),
+						...(executionId === undefined
+							? []
+							: [(q: typeof query) => q.eq(metadata.nested('executionId', 'string'), executionId)]),
+					]),
+			)
+			.find()
+		return rows.map((row) => this.#admit(resourceSchema, row))
+	}
+
+	async readResourceStates(states: ResourceRecord['state'][]): Promise<ResourceRecord[]> {
+		this.#assertOpen()
+		await this.readMarker()
+		const rows = await this.#repo
+			.on(resourceSchema)
+			.all()
+			.where((query) => query.in('state', states))
+			.find()
+		return rows.map((row) => this.#admit(resourceSchema, row))
+	}
+
+	async readGateCommandReceipts(resource: ResourceRecord, executionId: string): Promise<ReceiptRecord[]> {
+		this.#assertOpen()
+		await this.readMarker()
+		const payload = new Field<{ resourceId: string; executionId: string; gateId: string }, 'payload'>('payload')
+		const rows = await this.#repo
+			.on(receiptSchema)
+			.all()
+			.where((query) =>
+				query
+					.in('kind', [
+						'verification-gate-resource-reserved',
+						'verification-gate-launch-claimed',
+						'verification-gate-command-acknowledged',
+						'verification-gate-launch-refused',
+						'verification-gate-terminal',
+					])
+					.or([
+						(q) => q.eq(payload.nested('resourceId', 'string'), resource.id),
+						(q) => q.eq(payload.nested('executionId', 'string'), executionId),
+						(q) => q.eq(payload.nested('gateId', 'string'), resource.metadata.gateId),
+					]),
+			)
+			.find()
+		return rows.map((row) => this.#admit(receiptSchema, row))
+	}
+
+	async readUnreleasedResources(): Promise<ResourceRecord[]> {
+		this.#assertOpen()
+		await this.readMarker()
+		const rows = await this.#repo
+			.on(resourceSchema)
+			.all()
+			.where((query) => query.ne('state', 'released'))
+			.find()
+		return rows.map((row) => this.#admit(resourceSchema, row))
+	}
+
 	async withSession<T>(fn: (session: WorkflowStoreSession) => Promise<T>): Promise<T> {
 		this.#assertOpen()
 		return this.#withSession(() => fn(new WorkflowStoreSession(this)))
@@ -856,8 +1704,11 @@ export class WorkflowStore {
 			// rows, never a record/result cache; admission validates and detaches
 			// each returned value. The scope expires before releasing the session.
 			const scope = { open: true }
-			try { return await this.#sessionReads.run(scope, fn) }
-			finally { scope.open = false }
+			try {
+				return await this.#sessionReads.run(scope, fn)
+			} finally {
+				scope.open = false
+			}
 		})
 	}
 
@@ -865,7 +1716,7 @@ export class WorkflowStore {
 		this.#assertOpen()
 		if (!initialize) await this.readMarker()
 		return this.#repo.lock('trowelRunner', 'exclusive', async () => {
-			if (initialize && !await this.readMarkerOrNull()) await this.initialize()
+			if (initialize && !(await this.readMarkerOrNull())) await this.initialize()
 			return fn()
 		})
 	}
@@ -875,7 +1726,7 @@ export class WorkflowStore {
 		this.#closed = true
 		if (this.#connected) {
 			this.#connected = false
-			await this.#adapter.disconnect()
+			await this.#adapter.disconnect?.()
 		}
 	}
 
@@ -885,18 +1736,34 @@ export class WorkflowStore {
 			const marker = await this.readMarker()
 			const id = marker[field]
 			const next = (BigInt(id) + 1n).toString()
-			const updated = await this.#repo.on(storeSchema).one().id('singleton').update({ [field]: next }) as unknown as StoreRecord | null
-			if (!updated) throw new WorkflowRepositoryError('record-not-found', 'Workflow store marker disappeared during identifier allocation.')
+			const updated = (await this.#repo
+				.on(storeSchema)
+				.one()
+				.id('singleton')
+				.update({ [field]: next })) as unknown as StoreRecord | null
+			if (!updated)
+				throw new WorkflowRepositoryError('record-not-found', 'Workflow store marker disappeared during identifier allocation.')
 			return id
 		})
 	}
 
 	async #createProjection<S extends ProjectionSchema>(schema: S, record: StoredRecord<S>): Promise<StoredRecord<S>> {
 		const recordId = (record as StoredRecord<StorageSchema>).id
-		const currentRaw = await this.#repo.on(schema).one().id(recordId as never).find()
-		if (currentRaw) throw new WorkflowRepositoryError('record-conflict', `Cannot insert '${schema.name}' record '${recordId}': the identifier is already in use.`)
+		const currentRaw = await this.#repo
+			.on(schema)
+			.one()
+			.id(recordId as never)
+			.find()
+		if (currentRaw)
+			throw new WorkflowRepositoryError(
+				'record-conflict',
+				`Cannot insert '${schema.name}' record '${recordId}': the identifier is already in use.`,
+			)
 		const admitted = this.#admit(schema, record)
-		return this.#repo.on(schema).one().create(admitted as never) as unknown as StoredRecord<S>
+		return this.#repo
+			.on(schema)
+			.one()
+			.create(admitted as never) as unknown as StoredRecord<S>
 	}
 
 	async #appendReceipt(receipt: ReceiptRecord): Promise<ReceiptRecord> {
@@ -919,27 +1786,36 @@ export class WorkflowStore {
 	}
 
 	async #listOperationChildren<S extends OperationChildSchema>(schema: S, operationId: string): Promise<OperationChildRecord<S>[]> {
-		const records = await this.list(schema) as OperationChildRecord<S>[]
+		const records = (await this.list(schema)) as OperationChildRecord<S>[]
 		return records.filter((record) => record.operationId === operationId)
 	}
 
 	async #readOutputChunksForOperation(operationId: string): Promise<OutputChunkRecord[]> {
 		const executions = await this.#listOperationChildren(executionSchema, operationId)
 		const chunks = (await Promise.all(executions.map((execution) => this.readOutputChunks(execution.id)))).flat()
-		return chunks.sort((left, right) => left.executionId.localeCompare(right.executionId)
-			|| left.stream.localeCompare(right.stream)
-			|| (BigInt(left.sequence) < BigInt(right.sequence) ? -1 : BigInt(left.sequence) > BigInt(right.sequence) ? 1 : 0))
+		return chunks.sort(
+			(left, right) =>
+				left.executionId.localeCompare(right.executionId) ||
+				left.stream.localeCompare(right.stream) ||
+				(BigInt(left.sequence) < BigInt(right.sequence) ? -1 : BigInt(left.sequence) > BigInt(right.sequence) ? 1 : 0),
+		)
 	}
 
 	async #validateAllRecords(): Promise<void> {
 		const knownTables = new Set<string>(storageSchemas.map((schema) => schema.name))
 		for (const table of await this.#adapter.introspect()) {
 			if (!knownTables.has(table.name))
-				throw new WorkflowRepositoryError('foreign-store', `Cannot open workflow store: JSON schema metadata contains unrelated table '${table.name}'.`)
+				throw new WorkflowRepositoryError(
+					'foreign-store',
+					`Cannot open workflow store: JSON schema metadata contains unrelated table '${table.name}'.`,
+				)
 		}
 		for (const tableName of this.#adapter.stores.keys()) {
 			if (!knownTables.has(tableName))
-				throw new WorkflowRepositoryError('foreign-store', `Cannot open workflow store: JSON data contains unrelated table '${tableName}'.`)
+				throw new WorkflowRepositoryError(
+					'foreign-store',
+					`Cannot open workflow store: JSON data contains unrelated table '${tableName}'.`,
+				)
 		}
 		for (const schema of storageSchemas) {
 			const rows = this.#adapter.stores.get(schema.name)
@@ -948,7 +1824,10 @@ export class WorkflowStore {
 				assertKnownFields(schema, row)
 				const admitted = this.#admit(schema, row)
 				if ((admitted as StoredRecord<StorageSchema>).id !== key)
-					throw new WorkflowRepositoryError('invalid-record', `Invalid persisted '${schema.name}' record: primary key '${key}' does not match record id.`)
+					throw new WorkflowRepositoryError(
+						'invalid-record',
+						`Invalid persisted '${schema.name}' record: primary key '${key}' does not match record id.`,
+					)
 			}
 		}
 		const markerRows = this.#adapter.stores.get(storeSchema.name)
@@ -956,7 +1835,11 @@ export class WorkflowStore {
 			throw new WorkflowRepositoryError('invalid-record', "Invalid persisted 'trowelStore' marker: expected primary key 'singleton'.")
 		if (markerRows?.has('singleton')) {
 			const marker = this.#admit(storeSchema, markerRows.get('singleton'))
-			if (marker.formatVersion !== 1) throw new WorkflowRepositoryError('unsupported-format', `Workflow store '${this.identity.filePath}' uses unsupported format version ${marker.formatVersion}.`)
+			if (marker.formatVersion !== 1)
+				throw new WorkflowRepositoryError(
+					'unsupported-format',
+					`Workflow store '${this.identity.filePath}' uses unsupported format version ${marker.formatVersion}.`,
+				)
 		}
 	}
 
@@ -971,9 +1854,15 @@ export class WorkflowStore {
 
 	#assertIdentity(marker: StoreRecord): void {
 		if (marker.formatVersion !== 1)
-			throw new WorkflowRepositoryError('unsupported-format', `Workflow store '${this.identity.filePath}' uses unsupported format version ${marker.formatVersion}.`)
+			throw new WorkflowRepositoryError(
+				'unsupported-format',
+				`Workflow store '${this.identity.filePath}' uses unsupported format version ${marker.formatVersion}.`,
+			)
 		if (marker.projectRoot !== this.identity.projectRoot || marker.projectId !== this.identity.projectId)
-			throw new WorkflowRepositoryError('foreign-store', `Workflow store '${this.identity.filePath}' belongs to a different project identity; no automatic import or reset is allowed.`)
+			throw new WorkflowRepositoryError(
+				'foreign-store',
+				`Workflow store '${this.identity.filePath}' belongs to a different project identity; no automatic import or reset is allowed.`,
+			)
 	}
 
 	#assertOpen(): void {
@@ -981,7 +1870,10 @@ export class WorkflowStore {
 		// Equipped 5.3.8 retains inherited transaction context after callback exit.
 		// Refuse escaped work rather than let it bypass disk reload/locking there.
 		if (this.#sessionReads.getStore()?.open === false)
-			throw new WorkflowRepositoryError('stale-transition', 'Workflow session has ended; escaped work cannot reuse its transaction authority.')
+			throw new WorkflowRepositoryError(
+				'stale-transition',
+				'Workflow session has ended; escaped work cannot reuse its transaction authority.',
+			)
 	}
 
 	async #insertProjection<S extends ProjectionSchema>(schema: S, record: StoredRecord<S>): Promise<StoredRecord<S>> {
@@ -994,23 +1886,52 @@ export class WorkflowStore {
 }
 
 const immutableSchemaNames = new Set([
-	'trowelRevision', 'trowelProposal', 'trowelExecution', 'trowelAttempt', 'trowelGrant', 'trowelCandidate',
-	'trowelGate', 'trowelAssessment', 'trowelFeedback', 'trowelReply', 'trowelReceipt', 'trowelDecision', 'trowelOutputChunk',
+	'trowelRevision',
+	'trowelProposal',
+	'trowelExecution',
+	'trowelAttempt',
+	'trowelGrant',
+	'trowelCandidate',
+	'trowelGate',
+	'trowelAssessment',
+	'trowelFeedback',
+	'trowelReply',
+	'trowelReceipt',
+	'trowelDecision',
+	'trowelOutputChunk',
 ])
 
 const projectionSchemaNames = new Set([
-	'trowelChange', 'trowelSlice', 'trowelLane', 'trowelGrill', 'trowelPullRequest', 'trowelOperation',
-	'trowelResource', 'trowelFailureEpisode', 'trowelFinding', 'trowelShippingRequest',
+	'trowelChange',
+	'trowelSlice',
+	'trowelLane',
+	'trowelGrill',
+	'trowelPullRequest',
+	'trowelOperation',
+	'trowelResource',
+	'trowelFailureEpisode',
+	'trowelFinding',
+	'trowelShippingRequest',
 ])
 
 export class WorkflowStoreSession {
 	private readonly store: WorkflowStore
-	constructor(store: WorkflowStore) { this.store = store }
+	constructor(store: WorkflowStore) {
+		this.store = store
+	}
 
-	appendReceiptAndTransition<S extends ProjectionSchema>(schema: S, id: string, expected: Partial<StoredRecord<S>>, receipt: ReceiptRecord, admit: (current: StoredRecord<S>) => StoredRecord<S>): Promise<StoredRecord<S>> {
+	appendReceiptAndTransition<S extends ProjectionSchema>(
+		schema: S,
+		id: string,
+		expected: Partial<StoredRecord<S>>,
+		receipt: ReceiptRecord,
+		admit: (current: StoredRecord<S>) => StoredRecord<S>,
+	): Promise<StoredRecord<S>> {
 		return this.store.appendReceiptAndTransition(schema, id, expected, receipt, admit)
 	}
-	activateApprovedRevision(args: Parameters<WorkflowStore['activateApprovedRevision']>[0]): ReturnType<WorkflowStore['activateApprovedRevision']> {
+	activateApprovedRevision(
+		args: Parameters<WorkflowStore['activateApprovedRevision']>[0],
+	): ReturnType<WorkflowStore['activateApprovedRevision']> {
 		return this.store.activateApprovedRevision(args)
 	}
 }

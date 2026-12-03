@@ -10,7 +10,12 @@ function createStorageRegistry(factory: WorkflowStoreFactory = createWorkflowSto
 
 export const storageFactories = createStorageRegistry()
 
-export function getStorage(config: { type: 'json'; path: string }, projectRoot: string, projectId: string, initialize = false): Promise<WorkflowStore> {
+export function getStorage(
+	config: { type: 'json'; path: string },
+	projectRoot: string,
+	projectId: string,
+	initialize = false,
+): Promise<WorkflowStore> {
 	return storageFactories[config.type](config, projectRoot, projectId, initialize)
 }
 

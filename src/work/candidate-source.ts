@@ -43,7 +43,10 @@ function changedFiles(before: SourceFileObservation[], after: SourceFileObservat
 
 export type CandidateSourceFreshness = { fresh: boolean; sourceKey: string; currentKey: string; reason: string | null }
 
-export function verifyCandidateSourceFreshness(observed: SourceStateObservation, current: SourceStateObservation): CandidateSourceFreshness {
+export function verifyCandidateSourceFreshness(
+	observed: SourceStateObservation,
+	current: SourceStateObservation,
+): CandidateSourceFreshness {
 	const sourceKey = sourceStateKey(observed)
 	const currentKey = sourceStateKey(current)
 	const fresh = sourceKey === currentKey && compareSourceObservations(observed, current, 'writer').writerCandidate
@@ -51,7 +54,11 @@ export function verifyCandidateSourceFreshness(observed: SourceStateObservation,
 		fresh,
 		sourceKey,
 		currentKey,
-		reason: fresh ? null : sourceKey !== currentKey ? 'Observed committed source changed before candidate admission.' : 'Current candidate source is not clean and committed.',
+		reason: fresh
+			? null
+			: sourceKey !== currentKey
+				? 'Observed committed source changed before candidate admission.'
+				: 'Current candidate source is not clean and committed.',
 	}
 }
 
@@ -66,13 +73,23 @@ export async function observeCandidateSourceFreshness(args: {
 	return { current, freshness: verifyCandidateSourceFreshness(args.observed, current) }
 }
 
-export function compareSourceObservations(before: SourceStateObservation, after: SourceStateObservation, actor: SourceActor): SourceComparison {
+export function compareSourceObservations(
+	before: SourceStateObservation,
+	after: SourceStateObservation,
+	actor: SourceActor,
+): SourceComparison {
 	const trackedChanges = changedFiles(before.tracked, after.tracked)
 	const addedSource = changedFiles(before.untracked, after.untracked)
 	const beforeIgnored = new Set(before.ignored)
 	const afterIgnored = new Set(after.ignored)
-	const ignoredChangedPaths = [...new Set([...beforeIgnored, ...afterIgnored])].filter((file) => beforeIgnored.has(file) !== afterIgnored.has(file)).sort()
-	const refOrIndexChanged = before.head !== after.head || before.headRef !== after.headRef || before.refsSha256 !== after.refsSha256 || before.indexSha256 !== after.indexSha256
+	const ignoredChangedPaths = [...new Set([...beforeIgnored, ...afterIgnored])]
+		.filter((file) => beforeIgnored.has(file) !== afterIgnored.has(file))
+		.sort()
+	const refOrIndexChanged =
+		before.head !== after.head ||
+		before.headRef !== after.headRef ||
+		before.refsSha256 !== after.refsSha256 ||
+		before.indexSha256 !== after.indexSha256
 	const changedPaths = [...new Set([...trackedChanges, ...addedSource])].sort()
 	const anySourceOrRefChange = refOrIndexChanged || changedPaths.length > 0
 	const uncommittedSource = after.dirtyPaths.some((file) => !after.transportExemptions.some((entry) => entry.path === file))

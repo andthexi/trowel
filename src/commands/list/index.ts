@@ -15,7 +15,13 @@ export async function list(): Promise<void> {
 	const base = await loadCommandBase('change list')
 	const git = branchStableGitOps(base.git)
 	const storage = buildStorage({ ...base, git })
-	const rows = await listChangeRows({ storage, pr: base.config.ship.pr.slice, gh: base.gh, git: branchStableGitFacts(git), needsRevisionLabel: base.config.labels.needsRevision })
+	const rows = await listChangeRows({
+		storage,
+		pr: base.config.ship.pr.slice,
+		gh: base.gh,
+		git: branchStableGitFacts(git),
+		needsRevisionLabel: base.config.labels.needsRevision,
+	})
 	for (const row of rows) process.stdout.write(`${formatChangeRow(row)}\n`)
 }
 
@@ -43,13 +49,27 @@ async function listChangeRows(rt: ListRuntime): Promise<ChangeListRow[]> {
 }
 
 async function listChangeRow(rt: ListRuntime, change: Change): Promise<ChangeListRow> {
-	const slices = await classifySlicesForChange({ storage: rt.storage, gh: rt.gh, changeId: change.id, pr: rt.pr, needsRevisionLabel: rt.needsRevisionLabel })
-	return { ...change, state: await classifyChange(change, slices, { gh: rt.gh, git: rt.git, needsRevisionLabel: rt.needsRevisionLabel }), slices }
+	const slices = await classifySlicesForChange({
+		storage: rt.storage,
+		gh: rt.gh,
+		changeId: change.id,
+		pr: rt.pr,
+		needsRevisionLabel: rt.needsRevisionLabel,
+	})
+	return {
+		...change,
+		state: await classifyChange(change, slices, { gh: rt.gh, git: rt.git, needsRevisionLabel: rt.needsRevisionLabel }),
+		slices,
+	}
 }
 
 if (import.meta.vitest) {
-	const { describe, test, expect } = import.meta.vitest
-	const { fakeSliceStorage } = await import('../../test-utils/storage-fixtures.ts')
+	const { afterEach, describe, test, expect } = import.meta.vitest
+	const { admitWorkflowCallerChange, setupWorkflowStore } = await import('../../test-utils/workflow-store-fixture.ts')
+	const fixtures: Awaited<ReturnType<typeof setupWorkflowStore>>[] = []
+	afterEach(async () => {
+		await Promise.all(fixtures.splice(0).map((fixture) => fixture.cleanup()))
+	})
 	const { recordingGhOps } = await import('../../test-utils/gh-ops-recorder.ts')
 	const { noopGitOps } = await import('../../test-utils/git-ops-fixtures.ts')
 
@@ -75,7 +95,7 @@ if (import.meta.vitest) {
 		test('renders one open Change with state counts', () => {
 			const out = formatChangeRow({
 				id: '1',
-					title: 'Add parser',
+				title: 'Add parser',
 				body: '',
 				createdAt: '2026-05-12T00:00:00Z',
 				closedAt: null,
@@ -121,13 +141,17 @@ if (import.meta.vitest) {
 			}
 		}
 
-		function storageWith(summaries: Change[], slices: ClassifiedSlice[], listCalls: string[]): Storage {
-			return fakeSliceStorage(slices, null, {
-				listChanges: async () => {
-					listCalls.push('listChanges')
-					return summaries
-				},
-			})
+		async function storageWith(summaries: Change[], slices: ClassifiedSlice[], listCalls: string[]): Promise<Storage> {
+			const fixture = await setupWorkflowStore()
+			fixtures.push(fixture)
+			for (const summary of summaries)
+				await admitWorkflowCallerChange(fixture.store, { ...summary, createdAt: new Date(summary.createdAt).toISOString() }, slices)
+			const list = fixture.storage.listChanges.bind(fixture.storage)
+			fixture.storage.listChanges = async () => {
+				listCalls.push('listChanges')
+				return list()
+			}
+			return fixture.storage
 		}
 
 		function branchSensitiveGit(calls: string[]) {
@@ -168,10 +192,10 @@ if (import.meta.vitest) {
 			const { gh } = recordingGhOps()
 			const listCalls: string[] = []
 			const rows = await listChangeRows({
-				storage: storageWith(
+				storage: await storageWith(
 					[
-						change({ id: 'old', title: 'Old', changeBranch: 'change-old', createdAt: '2026-05-01T00:00:00Z' }),
-						change({ id: 'new', title: 'New', changeBranch: 'change-new', createdAt: '2026-05-02T00:00:00Z' }),
+						change({ id: '1', title: 'Old', changeBranch: 'change-old', createdAt: '2026-05-01T00:00:00Z' }),
+						change({ id: '3', title: 'New', changeBranch: 'change-new', createdAt: '2026-05-02T00:00:00Z' }),
 					],
 					[],
 					listCalls,
@@ -180,7 +204,7 @@ if (import.meta.vitest) {
 				gh,
 				git: branchStableGitFacts(noopGitOps({ remoteBranchExists: async () => false, branchExists: async () => false })),
 			})
-			expect(rows.map((r) => r.id)).toEqual(['new', 'old'])
+			expect(rows.map((r) => r.id)).toEqual(['3', '1'])
 			expect(listCalls).toEqual(['listChanges'])
 		})
 
@@ -188,11 +212,19 @@ if (import.meta.vitest) {
 			const { gh } = recordingGhOps({ findAnyPrByHead: async () => null })
 			const listCalls: string[] = []
 			const gitCalls: string[] = []
-			const slices = [fakeSlice({ state: 'done', closedAt: '2026-06-04T00:00:00.000Z', readyForAgent: false })]
+			const slices = [fakeSlice({ id: '2', state: 'done', closedAt: '2026-06-04T00:00:00.000Z', readyForAgent: false })]
 
 			const rows = await listChangeRows({
-				storage: storageWith(
-					[change({ id: '1', title: 'Done', changeBranch: 'change-1', targetBranch: 'fake-base', createdAt: '2026-05-01T00:00:00Z' })],
+				storage: await storageWith(
+					[
+						change({
+							id: '1',
+							title: 'Done',
+							changeBranch: 'change-1',
+							targetBranch: 'fake-base',
+							createdAt: '2026-05-01T00:00:00Z',
+						}),
+					],
 					slices,
 					listCalls,
 				),

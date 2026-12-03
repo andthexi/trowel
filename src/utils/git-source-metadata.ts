@@ -32,10 +32,17 @@ export function readGitSourceMetadata(worktreePath: string): Promise<Buffer[]> {
 			stderrLength += bytes.length
 			if (stderrLength <= 64 * 1024) stderr.push(bytes)
 		})
-		child.on('error', (error) => { failure = error })
+		child.on('error', (error) => {
+			failure = error
+		})
 		for (const [index, stream] of child.stdio.slice(3).entries()) {
-			if (!stream || !('on' in stream)) { failure = new Error('Git source observation pipe is missing.'); continue }
-			stream.on('error', (error: Error) => { failure = error })
+			if (!stream || !('on' in stream)) {
+				failure = new Error('Git source observation pipe is missing.')
+				continue
+			}
+			stream.on('error', (error: Error) => {
+				failure = error
+			})
 			stream.on('data', (bytes: Buffer) => {
 				lengths[index]! += bytes.length
 				if (lengths[index]! > 64 * 1024 * 1024) failure = new Error('Git source observation exceeds its output bound.')
@@ -45,7 +52,8 @@ export function readGitSourceMetadata(worktreePath: string): Promise<Buffer[]> {
 		// close, not exit, acknowledges every captured pipe even on refusal.
 		child.on('close', (code, signal) => {
 			if (failure) reject(failure)
-			else if (code !== 0 || signal !== null) reject(new Error(`Git source observation failed (${code ?? signal}): ${Buffer.concat(stderr).toString('utf8')}`))
+			else if (code !== 0 || signal !== null)
+				reject(new Error(`Git source observation failed (${code ?? signal}): ${Buffer.concat(stderr).toString('utf8')}`))
 			else resolve(outputs.map((chunks) => Buffer.concat(chunks)))
 		})
 	})

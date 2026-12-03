@@ -1,11 +1,11 @@
 import { Command } from 'commander'
 
-
 async function initialRequest(requestWords: string[]): Promise<string | undefined> {
-	return chooseInitialRequest(requestWords.join(' ').trim(), await pipedStdin())
+	return chooseInitialRequest(requestWords, await pipedStdin())
 }
 
-function chooseInitialRequest(positional: string, stdin: string): string | undefined {
+function chooseInitialRequest(requestWords: string[], stdin: string): string | undefined {
+	const positional = requestWords.join(' ').trim()
 	return positional ? initialRequestFromPositional(positional, stdin) : stdin || undefined
 }
 
@@ -163,5 +163,47 @@ export function run(): void {
 	program.parseAsync(process.argv).catch((error: Error) => {
 		process.stderr.write(`trowel: ${error.message}\n`)
 		process.exit(1)
+	})
+}
+
+if (import.meta.vitest) {
+	const { describe, expect, test } = import.meta.vitest
+
+	describe('initial request selection', () => {
+		test('joins and trims positional request words', () => {
+			expect(chooseInitialRequest(['  add', 'feature  '], '')).toBe('add feature')
+		})
+
+		test('uses piped request when there is no positional input', () => {
+			expect(chooseInitialRequest([], 'add feature')).toBe('add feature')
+		})
+
+		test('no positional or piped request stays undefined for interactive prompt', () => {
+			expect(chooseInitialRequest([], '')).toBeUndefined()
+		})
+
+		test('positional request conflicts with non-empty piped request', () => {
+			expect(() => chooseInitialRequest(['add', 'feature'], 'other request')).toThrow(/either as arguments or via stdin, not both/)
+		})
+	})
+
+	describe('change create input selection', () => {
+		test('preserves raw positional JSON text', () => {
+			const raw = ' {"outcome":"create-change"} '
+			expect(createInput(raw, '')).toBe(raw)
+		})
+
+		test('preserves raw piped JSON text', () => {
+			const raw = ' {"outcome":"create-change"}\n'
+			expect(createInput(undefined, raw)).toBe(raw)
+		})
+
+		test.each([undefined, '', '  \n'])('rejects missing/empty input %#', (raw) => {
+			expect(() => createInput(raw, '')).toThrow(/non-empty JSON/)
+		})
+
+		test.each(['{}', '', ' \n'])('rejects both JSON channels even when positional input is %j', (positional) => {
+			expect(() => createInput(positional, '{}')).toThrow(/either as an argument or via stdin, not both/)
+		})
 	})
 }

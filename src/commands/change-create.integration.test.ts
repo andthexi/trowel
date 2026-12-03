@@ -1,4 +1,4 @@
-import { execFile, spawnSync } from 'node:child_process'
+import { execFile } from 'node:child_process'
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -11,9 +11,13 @@ import { runChangeStart } from './legacy-creation.test-utils'
 import { parseConfigJson } from '../config'
 import { createFileStorage } from '../storages/implementations/file'
 import { DEFAULT_GH_OPS } from '../test-utils/gh-ops-defaults'
+import { prepareCli, type PreparedCli, type CliOutcome } from '../test-utils/prepared-cli.ts'
 import { createRepoGit } from '../utils/git-ops'
 
-const defaultConfig = parseConfigJson(JSON.stringify({ storage: { type: 'json', path: '.trowel/workflow.json' }, harness: { type: 'claude' } }), 'Fixture config')
+const defaultConfig = parseConfigJson(
+	JSON.stringify({ storage: { type: 'json', path: '.trowel/workflow.json' }, harness: { type: 'claude' } }),
+	'Fixture config',
+)
 
 const exec = promisify(execFile)
 
@@ -34,7 +38,12 @@ async function fixture() {
 		await git('remote', 'add', 'origin', remote)
 		await git('push', '-u', 'origin', 'develop')
 		const ops = createRepoGit(projectRoot)
-		const storage = createFileStorage({ git: ops, gh: DEFAULT_GH_OPS, labels: defaultConfig.labels, changesDir: path.join(projectRoot, 'changes') })
+		const storage = createFileStorage({
+			git: ops,
+			gh: DEFAULT_GH_OPS,
+			labels: defaultConfig.labels,
+			changesDir: path.join(projectRoot, 'changes'),
+		})
 		return { root, projectRoot, git, rt: { projectRoot, git: ops, storage, stdout: () => {} } }
 	} catch (error) {
 		await rm(root, { recursive: true, force: true })
@@ -43,7 +52,8 @@ async function fixture() {
 }
 
 const raw = JSON.stringify({
-	outcome: 'create-change', change: { title: 'Real Git', body: 'body' },
+	outcome: 'create-change',
+	change: { title: 'Real Git', body: 'body' },
 	slices: [
 		{ title: 'First', body: 'one', blockedBy: [1], readyForAgent: true },
 		{ title: 'Second', body: 'two', blockedBy: [], readyForAgent: false },
@@ -54,31 +64,70 @@ describe.each(['positional', 'stdin'])('CLI create via %s (integration)', (chann
 	let preparation: Promise<Awaited<ReturnType<typeof fixture>>> | undefined
 	let prepared: Awaited<ReturnType<typeof fixture>> | undefined
 	let pending: Promise<void> | undefined
+	let home: string
+	let result: CliOutcome
+	let cli: PreparedCli
 	beforeAll(async () => {
+		const started = performance.now()
 		preparation = fixture()
 		prepared = await preparation
+		expect(performance.now() - started, 'Create Repo prerequisite exceeded original 5000ms').toBeLessThanOrEqual(5_000)
+	})
+	beforeAll(async () => {
+		const started = performance.now()
+		const f = prepared!
+		home = path.join(f.root, 'home')
+		await mkdir(home)
+		await mkdir(path.join(f.projectRoot, '.trowel'))
+		await writeFile(
+			path.join(f.projectRoot, '.trowel/config.json'),
+			JSON.stringify({
+				storage: { type: 'json', path: '.trowel/workflow.json' },
+				harness: { type: 'hermes', model: null, profile: 'work' },
+			}),
+		)
+		expect(performance.now() - started, 'Create config prerequisite exceeded original 5000ms').toBeLessThanOrEqual(5_000)
 	})
 	afterAll(async () => {
+		if (cli) {
+			cli.stop()
+			await cli.result
+		}
 		await preparation?.catch(() => undefined)
 		await pending?.catch(() => undefined)
 		if (prepared) await rm(prepared.root, { recursive: true, force: true })
 	})
+	beforeAll(async () => {
+		const started = performance.now()
+		cli = prepareCli({
+			commandModule: new URL('./change-create.ts', import.meta.url),
+			entry: new URL('../main.ts', import.meta.url),
+			argv: ['change', 'create', ...(channel === 'positional' ? [raw] : [])],
+			cwd: prepared!.projectRoot,
+			env: { ...process.env, HOME: home },
+		})
+		await cli.ready
+		expect(performance.now() - started, 'Actual Create CLI imports exceeded original 5000ms').toBeLessThanOrEqual(5_000)
+	})
+	beforeAll(async () => {
+		const started = performance.now()
+		pending = (async () => {
+			cli.release(channel === 'stdin' ? raw : '')
+			result = await cli.result
+		})()
+		await pending
+		expect(performance.now() - started, 'Actual Create CLI exceeded original 5000ms').toBeLessThanOrEqual(5_000)
+	})
 	test('creates Equipped records without launching configured harness', async () => {
 		pending = (async () => {
 			const f = prepared!
-				const home = path.join(f.root, 'home')
-				await mkdir(home)
-				await mkdir(path.join(f.projectRoot, '.trowel'))
-				await writeFile(path.join(f.projectRoot, '.trowel/config.json'), JSON.stringify({ storage: { type: 'json', path: '.trowel/workflow.json' }, harness: { type: 'hermes', model: null, profile: 'work' } }))
-				const cli = path.resolve(import.meta.dirname, '../main.ts')
-				const result = spawnSync(process.execPath, ['--import', import.meta.resolve('tsx'), cli, 'change', 'create', ...(channel === 'positional' ? [raw] : [])], {
-					cwd: f.projectRoot, env: { ...process.env, HOME: home }, input: channel === 'stdin' ? raw : '', encoding: 'utf8', timeout: 10_000,
-				})
-				expect(result.status, result.stderr).toBe(0)
-				expect(result.stdout).toContain('Created Change 1')
-				const { workflowStorage } = await import('../storages/workflow-storage.ts')
-				expect(await workflowStorage({ type: 'json', path: '.trowel/workflow.json' }, f.projectRoot, f.rt.git).findChange('1')).toMatchObject({ title: 'Real Git', targetBranch: 'develop' })
-				expect(await f.git('branch', '--show-current')).toBe('change-1-real-git')
+			expect(result.code, result.stderr).toBe(0)
+			expect(result.stdout).toContain('Created Change 1')
+			const { workflowStorage } = await import('../storages/workflow-storage.ts')
+			expect(
+				await workflowStorage({ type: 'json', path: '.trowel/workflow.json' }, f.projectRoot, f.rt.git).findChange('1'),
+			).toMatchObject({ title: 'Real Git', targetBranch: 'develop' })
+			expect(await f.git('branch', '--show-current')).toBe('change-1-real-git')
 		})()
 		await pending
 	})
@@ -101,7 +150,11 @@ test('real git and file storage preserve dirty work and Grill file, resolve forw
 		expect(await readFile(out, 'utf8')).toBe('not JSON: unrelated Grill output\n')
 		expect(await readFile(path.join(f.projectRoot, 'tracked.txt'), 'utf8')).toBe('caller edits\n')
 		expect(await readFile(path.join(f.projectRoot, 'untracked.txt'), 'utf8')).toBe('untracked work\n')
-		expect(await f.rt.storage.findChange('1')).toMatchObject({ title: 'Real Git', targetBranch: 'develop', changeBranch: 'change-1-real-git' })
+		expect(await f.rt.storage.findChange('1')).toMatchObject({
+			title: 'Real Git',
+			targetBranch: 'develop',
+			changeBranch: 'change-1-real-git',
+		})
 		const slices = await f.rt.storage.findSlices('1')
 		expect(slices).toEqual([
 			expect.objectContaining({ id: '2', title: 'First', blockedBy: ['3'], readyForAgent: true, sliceBranch: null }),
@@ -127,12 +180,18 @@ test.each(['start', 'create'])('preserves existing %s conflict recovery when unt
 	const f = await fixture()
 	try {
 		await runChangeCreate(f.rt, raw)
-		const run = command === 'create'
-			? () => runChangeCreate(f.rt, raw)
-			: () => runChangeStart({
-				...f.rt, changeStartPromptText: '', runInteractive: async () => {},
-				readStartChangeOut: async () => raw, preflight: async () => {}, confirm: async () => true,
-			})
+		const run =
+			command === 'create'
+				? () => runChangeCreate(f.rt, raw)
+				: () =>
+						runChangeStart({
+							...f.rt,
+							changeStartPromptText: '',
+							runInteractive: async () => {},
+							readStartChangeOut: async () => raw,
+							preflight: async () => {},
+							confirm: async () => true,
+						})
 		await expect(run()).rejects.toThrow(/could not restore untracked files from stash/)
 		expect(await f.git('stash', 'list')).not.toBe('')
 		expect(await f.git('branch', '--show-current')).toBe('change-1-real-git')

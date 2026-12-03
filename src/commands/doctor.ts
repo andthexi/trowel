@@ -25,7 +25,11 @@ export async function doctor(external: Partial<DoctorExternalBoundary> = {}): Pr
 	await addGhCheck(checks, gh)
 	addConfigChecks(checks, state)
 	addNodeCheck(checks)
-	exitWithDoctorChecks(checks, external.write ?? ((text) => process.stdout.write(text)), external.setExitCode ?? ((code) => process.exit(code)))
+	exitWithDoctorChecks(
+		checks,
+		external.write ?? ((text) => process.stdout.write(text)),
+		external.setExitCode ?? ((code) => process.exit(code)),
+	)
 }
 
 async function addGitCheck(checks: DoctorCheck[], git: DoctorExternalBoundary['git']): Promise<void> {
@@ -35,11 +39,22 @@ async function addGitCheck(checks: DoctorCheck[], git: DoctorExternalBoundary['g
 		return
 	}
 	const supported = await git.supportsMergeConflictPreflight()
-	checks.push({ tag: supported ? 'ok' : 'X', label: 'git', detail: supported ? `v${version.version ?? 'found'}  merge conflict preflight supported` : 'upgrade Git for merge-tree conflict preflight', failsDoctor: !supported })
+	checks.push({
+		tag: supported ? 'ok' : 'X',
+		label: 'git',
+		detail: supported
+			? `v${version.version ?? 'found'}  merge conflict preflight supported`
+			: 'upgrade Git for merge-tree conflict preflight',
+		failsDoctor: !supported,
+	})
 }
 
 async function loadDoctorConfig(load: DoctorExternalBoundary['loadConfig']): Promise<DoctorConfigState> {
-	try { return { resolved: await load(), error: null } } catch (error) { return { resolved: null, error: error as Error } }
+	try {
+		return { resolved: await load(), error: null }
+	} catch (error) {
+		return { resolved: null, error: error as Error }
+	}
 }
 
 async function addHarnessChecks(
@@ -55,9 +70,21 @@ async function addHarnessChecks(
 	for (const [kind, adapter] of Object.entries(harnesses)) {
 		const result = await adapter.detectVersion()
 		const selected = required.has(kind)
-		checks.push(result.installed
-			? { tag: 'i', label: `${kind} harness`, detail: `${result.version ? `v${result.version}` : 'found'}${selected ? '  ← selected' : ''}`, failsDoctor: false }
-			: { tag: selected ? 'X' : 'i', label: `${kind} harness`, detail: `not installed${selected ? '  ← selected by project config' : ''}`, failsDoctor: selected })
+		checks.push(
+			result.installed
+				? {
+						tag: 'i',
+						label: `${kind} harness`,
+						detail: `${result.version ? `v${result.version}` : 'found'}${selected ? '  ← selected' : ''}`,
+						failsDoctor: false,
+					}
+				: {
+						tag: selected ? 'X' : 'i',
+						label: `${kind} harness`,
+						detail: `not installed${selected ? '  ← selected by project config' : ''}`,
+						failsDoctor: selected,
+					},
+		)
 	}
 }
 
@@ -68,7 +95,12 @@ async function addGhCheck(checks: DoctorCheck[], gh: DoctorExternalBoundary['git
 		return
 	}
 	const authenticated = await gh.isAuthenticated()
-	checks.push({ tag: authenticated ? 'ok' : 'X', label: 'gh', detail: authenticated ? 'authenticated' : 'not authenticated (run `gh auth login`)', failsDoctor: !authenticated })
+	checks.push({
+		tag: authenticated ? 'ok' : 'X',
+		label: 'gh',
+		detail: authenticated ? 'authenticated' : 'not authenticated (run `gh auth login`)',
+		failsDoctor: !authenticated,
+	})
 }
 
 function addConfigChecks(checks: DoctorCheck[], state: DoctorConfigState): void {
@@ -82,11 +114,20 @@ function addConfigChecks(checks: DoctorCheck[], state: DoctorConfigState): void 
 
 function addNodeCheck(checks: DoctorCheck[]): void {
 	const [major = 0, minor = 0, patch = 0] = process.versions.node.split('.').map(Number)
-	const supported = major > 24 || major === 24 && (minor > 11 || minor === 11 && patch >= 0)
-	checks.push({ tag: supported ? 'ok' : 'X', label: 'Node.js', detail: `${process.versions.node}${supported ? '' : '  requires >=24.11.0'}`, failsDoctor: !supported })
+	const supported = major > 24 || (major === 24 && (minor > 11 || (minor === 11 && patch >= 0)))
+	checks.push({
+		tag: supported ? 'ok' : 'X',
+		label: 'Node.js',
+		detail: `${process.versions.node}${supported ? '' : '  requires >=24.11.0'}`,
+		failsDoctor: !supported,
+	})
 }
 
-function exitWithDoctorChecks(checks: DoctorCheck[], write: DoctorExternalBoundary['write'], setExitCode: DoctorExternalBoundary['setExitCode']): void {
+function exitWithDoctorChecks(
+	checks: DoctorCheck[],
+	write: DoctorExternalBoundary['write'],
+	setExitCode: DoctorExternalBoundary['setExitCode'],
+): void {
 	for (const check of checks) write(`${check.tag.padEnd(3)} ${check.label.padEnd(24)}  ${check.detail}\n`)
 	setExitCode(checks.every((check) => !check.failsDoctor) ? 0 : 1)
 }
@@ -95,31 +136,35 @@ if (import.meta.vitest) {
 	const { describe, test, expect } = import.meta.vitest
 	describe('doctor checks', () => {
 		test('fails Doctor when the configured root and an operation override are missing', async () => {
-		const calls: string[] = []
-		const harnesses = {
-			claude: { detectVersion: async () => ({ installed: false }) },
-			codex: { detectVersion: async () => ({ installed: false }) },
+			const calls: string[] = []
+			const harnesses = {
+				claude: { detectVersion: async () => ({ installed: false }) },
+				codex: { detectVersion: async () => ({ installed: false }) },
 				pi: { detectVersion: async () => ({ installed: false }) },
 				hermes: { detectVersion: async () => ({ installed: false }) },
-		}
-		const config = {
-			storage: { type: 'json' as const, path: '' },
-			harness: { type: 'claude' as const, model: null },
-			harnessOverrides: { sliceAudit: { type: 'codex' as const, model: null }, sliceReview: null },
-		} as ConfigResolution['config']
-		const resolved = { config, projectRoot: '/project', loaded: [{ layer: 'project' as const, path: '/project/.trowel/config.json', content: config }] }
-		await doctor({
-			loadConfig: async () => resolved,
-			harnesses,
-			git: { detectVersion: async () => ({ installed: true }), supportsMergeConflictPreflight: async () => true },
-			github: { detectVersion: async () => ({ installed: true }), isAuthenticated: async () => true },
-			write: (text) => calls.push(text),
-			setExitCode: (code) => calls.push(`exit:${code}`),
-		})
-		expect(calls.find((call) => call.includes('claude harness'))).toContain('selected by project config')
-		expect(calls.find((call) => call.includes('codex harness'))).toContain('selected by project config')
-		expect(calls.find((call) => call.includes('pi harness'))).toContain('not installed')
-		expect(calls.at(-1)).toBe('exit:1')
+			}
+			const config = {
+				storage: { type: 'json' as const, path: '' },
+				harness: { type: 'claude' as const, model: null },
+				harnessOverrides: { sliceAudit: { type: 'codex' as const, model: null }, sliceReview: null },
+			} as ConfigResolution['config']
+			const resolved = {
+				config,
+				projectRoot: '/project',
+				loaded: [{ layer: 'project' as const, path: '/project/.trowel/config.json', content: config }],
+			}
+			await doctor({
+				loadConfig: async () => resolved,
+				harnesses,
+				git: { detectVersion: async () => ({ installed: true }), supportsMergeConflictPreflight: async () => true },
+				github: { detectVersion: async () => ({ installed: true }), isAuthenticated: async () => true },
+				write: (text) => calls.push(text),
+				setExitCode: (code) => calls.push(`exit:${code}`),
+			})
+			expect(calls.find((call) => call.includes('claude harness'))).toContain('selected by project config')
+			expect(calls.find((call) => call.includes('codex harness'))).toContain('selected by project config')
+			expect(calls.find((call) => call.includes('pi harness'))).toContain('not installed')
+			expect(calls.at(-1)).toBe('exit:1')
 		})
 		test('reports the supported Node floor', () => {
 			const checks: DoctorCheck[] = []

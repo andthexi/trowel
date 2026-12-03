@@ -36,7 +36,12 @@ export async function runCloseOutReview(change: Change, deps: ChangeReviewDeps):
 	return landCloseOutReview(change, prNumber, verdict, deps)
 }
 
-async function landCloseOutReview(change: Change, prNumber: number, verdict: TurnOut, deps: ChangeReviewDeps): Promise<ChangeReviewOutcome> {
+async function landCloseOutReview(
+	change: Change,
+	prNumber: number,
+	verdict: TurnOut,
+	deps: ChangeReviewDeps,
+): Promise<ChangeReviewOutcome> {
 	if (verdict.verdict === 'partial') return 'partial'
 	if (verdict.verdict === 'ready') return withChangeReviewLock(deps, () => landReady(change, prNumber, verdict, deps))
 	if (verdict.verdict === 'no-work-needed') return withChangeReviewLock(deps, () => landNoWorkNeeded(change, prNumber, deps))

@@ -77,10 +77,14 @@ async function prepareFreshGrill<Spec>(rt: GrillRuntime<Spec>, outPath: string, 
 	if (discardExistingOut) await unlinkSwallowEnoent(outPath)
 }
 
-async function collectGrillSpec<Spec>(rt: GrillRuntime<Spec>, resumedSpec: Spec | null, targetBranch: string): Promise<CollectedGrillSpec<Spec>> {
+async function collectGrillSpec<Spec>(
+	rt: GrillRuntime<Spec>,
+	resumedSpec: Spec | null,
+	targetBranch: string,
+): Promise<CollectedGrillSpec<Spec>> {
 	let stashed = false
 	try {
-		const spec = resumedSpec ?? await runInteractiveAndParseOut(rt)
+		const spec = resumedSpec ?? (await runInteractiveAndParseOut(rt))
 		stashed = await stashIfDirty(rt.git)
 		return { spec, stashed }
 	} catch (e) {
@@ -99,7 +103,12 @@ async function runInteractiveAndParseOut<Spec>(rt: GrillRuntime<Spec>): Promise<
 	return rt.parseOut(raw)
 }
 
-function grillSpecResult<Spec>(rt: GrillRuntime<Spec>, outPath: string, targetBranch: string, collected: CollectedGrillSpec<Spec>): GrillSpecResult<Spec> {
+function grillSpecResult<Spec>(
+	rt: GrillRuntime<Spec>,
+	outPath: string,
+	targetBranch: string,
+	collected: CollectedGrillSpec<Spec>,
+): GrillSpecResult<Spec> {
 	return {
 		...changeCreationState(rt.git, targetBranch, collected.stashed),
 		spec: collected.spec,

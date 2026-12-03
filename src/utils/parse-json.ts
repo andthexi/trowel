@@ -4,7 +4,7 @@ import { v, type Pipe } from 'valleyed'
 // each current input and preserves its native error/transform behavior.
 const jsonPipes = new WeakMap<object, Pipe<any, any>>()
 
-export function validateJson<T> (pipe: Pipe<any, T>, json: string, label: string): T {
+export function validateJson<T>(pipe: Pipe<any, T>, json: string, label: string): T {
 	let jsonPipe = jsonPipes.get(pipe)
 	if (!jsonPipe) {
 		jsonPipe = v.fromJson(pipe)

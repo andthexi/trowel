@@ -135,24 +135,74 @@ export type ThreadCommentRaw = {
 	body: string
 }
 
-const providerRepoPipe = v.string().pipe(v.custom((value) => /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(value), 'must be an exact owner/repository'))
+const providerRepoPipe = v
+	.string()
+	.pipe(v.custom((value) => /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(value), 'must be an exact owner/repository'))
 const providerNumberPipe = v.number().pipe(v.int()).pipe(v.gte(1))
 const providerShaPipe = v.string().pipe(v.custom((value) => /^[0-9a-f]{40}$/.test(value), 'must be a complete provider commit SHA'))
+const providerMergeResultPipe = v.discriminate((value: Record<string, unknown>) => String(value.merged), {
+	true: v.object({ merged: v.is(true as const), sha: providerShaPipe, message: v.string() }),
+	false: v.object({ merged: v.is(false as const), sha: v.defaults(v.nullable(providerShaPipe), null), message: v.string() }),
+})
 const providerUserPipe = v.object({ login: v.string(), type: v.optional(v.string()) })
 const providerRefPipe = v.object({ ref: v.string(), sha: providerShaPipe, repo: v.object({ full_name: providerRepoPipe }) })
-const deliveryPrPipe = v.object({ number: providerNumberPipe, state: v.in(['open', 'closed'] as const), draft: v.boolean(),
-	merged: v.boolean(), merge_commit_sha: v.nullable(providerShaPipe), merged_by: v.nullable(providerUserPipe),
-	head: providerRefPipe, base: providerRefPipe, updated_at: v.string(), html_url: v.string(), mergeable: v.nullable(v.boolean()) })
-const deliveryFeedbackPipe = v.object({ id: providerNumberPipe, user: providerUserPipe, body: v.nullable(v.string()),
-	created_at: v.optional(v.string()), updated_at: v.optional(v.string()), submitted_at: v.optional(v.nullable(v.string())),
-	state: v.optional(v.string()), commit_id: v.optional(v.nullable(providerShaPipe)),
-	path: v.optional(v.string()), line: v.optional(v.nullable(v.number())), in_reply_to_id: v.optional(providerNumberPipe) })
-export type DeliveryPr = { repo: string; number: number; state: 'open' | 'closed' | 'merged'; draft: boolean;
-	head: string; base: string; sourceBranch: string; destinationBranch: string; sourceRepo: string; destinationRepo: string;
-	mergeCommit: string | null; mergedBy: string | null; updatedAt: string; url: string; mergeable: boolean | null }
-export type DeliveryFeedback = { kind: 'line' | 'review' | 'thread'; externalId: string; author: string; actorType: string;
-	content: string; state: string; createdAt: string | null; updatedAt: string | null; commit: string | null;
-	path: string | null; line: number | null; replyTo: string | null }
+const deliveryPrPipe = v.object({
+	number: providerNumberPipe,
+	state: v.in(['open', 'closed'] as const),
+	draft: v.boolean(),
+	merged: v.boolean(),
+	merge_commit_sha: v.nullable(providerShaPipe),
+	merged_by: v.nullable(providerUserPipe),
+	head: providerRefPipe,
+	base: providerRefPipe,
+	updated_at: v.string(),
+	html_url: v.string(),
+	mergeable: v.nullable(v.boolean()),
+})
+const deliveryFeedbackPipe = v.object({
+	id: providerNumberPipe,
+	user: providerUserPipe,
+	body: v.nullable(v.string()),
+	created_at: v.optional(v.string()),
+	updated_at: v.optional(v.string()),
+	submitted_at: v.optional(v.nullable(v.string())),
+	state: v.optional(v.string()),
+	commit_id: v.optional(v.nullable(providerShaPipe)),
+	path: v.optional(v.string()),
+	line: v.optional(v.nullable(v.number())),
+	in_reply_to_id: v.optional(providerNumberPipe),
+})
+export type DeliveryPr = {
+	repo: string
+	number: number
+	state: 'open' | 'closed' | 'merged'
+	draft: boolean
+	head: string
+	base: string
+	sourceBranch: string
+	destinationBranch: string
+	sourceRepo: string
+	destinationRepo: string
+	mergeCommit: string | null
+	mergedBy: string | null
+	updatedAt: string
+	url: string
+	mergeable: boolean | null
+}
+export type DeliveryFeedback = {
+	kind: 'line' | 'review' | 'thread'
+	externalId: string
+	author: string
+	actorType: string
+	content: string
+	state: string
+	createdAt: string | null
+	updatedAt: string | null
+	commit: string | null
+	path: string | null
+	line: number | null
+	replyTo: string | null
+}
 export type DeliveryRules = { queueRequired: boolean; requiredChecks: string[]; requiredApprovals: number }
 export type DeliveryCheck = { name: string; head: string; status: string; conclusion: string | null }
 export type DeliveryReply = { externalId: string; body: string; repo: string; pullRequest: number }
@@ -163,7 +213,12 @@ export type GhDeliveryOps = {
 	readFeedback(repo: string, number: number): Promise<DeliveryFeedback[]>
 	readRules(repo: string, branch: string): Promise<DeliveryRules>
 	readChecks(repo: string, head: string): Promise<DeliveryCheck[]>
-	mergeExactPr(repo: string, number: number, head: string, method: ShipMergeMethod): Promise<{ merged: boolean; sha: string; message: string }>
+	mergeExactPr(
+		repo: string,
+		number: number,
+		head: string,
+		method: ShipMergeMethod,
+	): Promise<{ merged: true; sha: string; message: string } | { merged: false; sha: string | null; message: string }>
 	postReply(repo: string, number: number, body: string): Promise<DeliveryReply>
 	readReply(repo: string, externalId: string): Promise<DeliveryReply>
 }
@@ -175,22 +230,59 @@ export function createGhDelivery(runner: GhRunner = (args) => tryExec('gh', args
 		if (!result.ok) throw result.error
 		return result.stdout
 	}
-	function repoPath(repo: string) { return `repos/${validateJson(providerRepoPipe, JSON.stringify(repo), 'Provider repository')}` }
+	function repoPath(repo: string) {
+		return `repos/${validateJson(providerRepoPipe, JSON.stringify(repo), 'Provider repository')}`
+	}
 	function replyFromRaw(repo: string, raw: string): DeliveryReply {
-		const item = validateJson(v.object({ id: providerNumberPipe, body: v.string(), issue_url: v.string().pipe(v.custom(
-			(s) => /^https:\/\/[^/?#@]+\/(?:api\/v3\/)?repos\/[^/?#]+\/[^/?#]+\/issues\/[1-9][0-9]*$/.test(s), 'must be an exact provider issue URL')) }), raw, 'Reply target readback')
-		const parts = new URL(item.issue_url).pathname.split('/'), offset = parts.indexOf('repos')
-		const target = validateJson(v.object({ repo: providerRepoPipe, pullRequest: providerNumberPipe }), JSON.stringify({ repo: `${parts[offset + 1]}/${parts[offset + 2]}`, pullRequest: Number(parts[offset + 4]) }), 'Reply target identity')
+		const item = validateJson(
+			v.object({
+				id: providerNumberPipe,
+				body: v.string(),
+				issue_url: v
+					.string()
+					.pipe(
+						v.custom(
+							(s) => /^https:\/\/[^/?#@]+\/(?:api\/v3\/)?repos\/[^/?#]+\/[^/?#]+\/issues\/[1-9][0-9]*$/.test(s),
+							'must be an exact provider issue URL',
+						),
+					),
+			}),
+			raw,
+			'Reply target readback',
+		)
+		const parts = new URL(item.issue_url).pathname.split('/'),
+			offset = parts.indexOf('repos')
+		const target = validateJson(
+			v.object({ repo: providerRepoPipe, pullRequest: providerNumberPipe }),
+			JSON.stringify({ repo: `${parts[offset + 1]}/${parts[offset + 2]}`, pullRequest: Number(parts[offset + 4]) }),
+			'Reply target identity',
+		)
 		if (target.repo !== repo) throw new Error('Reply readback repository differs.')
 		return { externalId: String(item.id), body: item.body, ...target }
 	}
-	function numberValue(number: number) { return validateJson(providerNumberPipe, JSON.stringify(number), 'Provider PR number') }
+	function numberValue(number: number) {
+		return validateJson(providerNumberPipe, JSON.stringify(number), 'Provider PR number')
+	}
 	function readPrValue(repo: string, json: string): DeliveryPr {
 		const pr = validateJson(deliveryPrPipe, json, 'Exact provider PR readback')
 		if (pr.base.repo.full_name !== repo) throw new Error('Provider PR destination repository differs from requested repository.')
-		return { repo, number: pr.number, state: pr.merged ? 'merged' : pr.state, draft: pr.draft, head: pr.head.sha, base: pr.base.sha,
-			sourceBranch: pr.head.ref, destinationBranch: pr.base.ref, sourceRepo: pr.head.repo.full_name, destinationRepo: pr.base.repo.full_name,
-			mergeCommit: pr.merge_commit_sha, mergedBy: pr.merged_by?.login ?? null, updatedAt: pr.updated_at, url: pr.html_url, mergeable: pr.mergeable }
+		return {
+			repo,
+			number: pr.number,
+			state: pr.merged ? 'merged' : pr.state,
+			draft: pr.draft,
+			head: pr.head.sha,
+			base: pr.base.sha,
+			sourceBranch: pr.head.ref,
+			destinationBranch: pr.base.ref,
+			sourceRepo: pr.head.repo.full_name,
+			destinationRepo: pr.base.repo.full_name,
+			mergeCommit: pr.merge_commit_sha,
+			mergedBy: pr.merged_by?.login ?? null,
+			updatedAt: pr.updated_at,
+			url: pr.html_url,
+			mergeable: pr.mergeable,
+		}
 	}
 	async function readPr(repo: string, number: number) {
 		const pr = readPrValue(repo, await call(['api', `${repoPath(repo)}/pulls/${numberValue(number)}`]))
@@ -204,70 +296,194 @@ export function createGhDelivery(runner: GhRunner = (args) => tryExec('gh', args
 	return {
 		readPr,
 		async createDraftPr(repo, args) {
-			const pr = readPrValue(repo, await call(['api', '-X', 'POST', `${repoPath(repo)}/pulls`, '-f', `title=${args.title}`,
-				'-f', `body=${args.body}`, '-f', `head=${args.sourceBranch}`, '-f', `base=${args.destinationBranch}`, '-F', 'draft=true']))
+			const pr = readPrValue(
+				repo,
+				await call([
+					'api',
+					'-X',
+					'POST',
+					`${repoPath(repo)}/pulls`,
+					'-f',
+					`title=${args.title}`,
+					'-f',
+					`body=${args.body}`,
+					'-f',
+					`head=${args.sourceBranch}`,
+					'-f',
+					`base=${args.destinationBranch}`,
+					'-F',
+					'draft=true',
+				]),
+			)
 			return readPr(repo, pr.number)
 		},
 		async setPrDraft(repo, number, draft) {
-			const node = validateJson(v.object({ node_id: v.string(), number: providerNumberPipe }), await call(['api', `${repoPath(repo)}/pulls/${numberValue(number)}`]), 'PR node identity')
+			const node = validateJson(
+				v.object({ node_id: v.string(), number: providerNumberPipe }),
+				await call(['api', `${repoPath(repo)}/pulls/${numberValue(number)}`]),
+				'PR node identity',
+			)
 			if (node.number !== number) throw new Error('Draft transition PR identity differs.')
 			const mutation = draft ? 'convertPullRequestToDraft' : 'markPullRequestReadyForReview'
-			await call(['api', 'graphql', '-f', `query=mutation($id:ID!){${mutation}(input:{pullRequestId:$id}){pullRequest{id}}}`, '-f', `id=${node.node_id}`])
+			await call([
+				'api',
+				'graphql',
+				'-f',
+				`query=mutation($id:ID!){${mutation}(input:{pullRequestId:$id}){pullRequest{id}}}`,
+				'-f',
+				`id=${node.node_id}`,
+			])
 			const pr = await readPr(repo, number)
 			if (pr.draft !== draft) throw new Error('Draft transition readback is unknown; do not repeat automatically.')
 			return pr
 		},
 		async readFeedback(repo, number) {
-			const root = repoPath(repo), n = numberValue(number)
-			const groups = await Promise.all([pages(`${root}/pulls/${n}/comments`), pages(`${root}/pulls/${n}/reviews`), pages(`${root}/issues/${n}/comments`)])
-			return groups.flatMap((group, index) => group.map((raw) => {
-				const item = validateJson(deliveryFeedbackPipe, JSON.stringify(raw), 'Provider feedback identity/version')
-				return { kind: (['line', 'review', 'thread'] as const)[index]!, externalId: String(item.id), author: item.user.login,
-					actorType: item.user.type ?? 'User', content: item.body ?? '', state: item.state ?? 'COMMENTED',
-					createdAt: item.created_at ?? item.submitted_at ?? null, updatedAt: item.updated_at ?? item.submitted_at ?? item.created_at ?? null,
-					commit: item.commit_id ?? null, path: item.path ?? null, line: item.line ?? null, replyTo: item.in_reply_to_id ? String(item.in_reply_to_id) : null }
-			}))
+			const root = repoPath(repo),
+				n = numberValue(number)
+			const groups = await Promise.all([
+				pages(`${root}/pulls/${n}/comments`),
+				pages(`${root}/pulls/${n}/reviews`),
+				pages(`${root}/issues/${n}/comments`),
+			])
+			return groups.flatMap((group, index) =>
+				group.map((raw) => {
+					const item = validateJson(deliveryFeedbackPipe, JSON.stringify(raw), 'Provider feedback identity/version')
+					return {
+						kind: (['line', 'review', 'thread'] as const)[index]!,
+						externalId: String(item.id),
+						author: item.user.login,
+						actorType: item.user.type ?? 'User',
+						content: item.body ?? '',
+						state: item.state ?? 'COMMENTED',
+						createdAt: item.created_at ?? item.submitted_at ?? null,
+						updatedAt: item.updated_at ?? item.submitted_at ?? item.created_at ?? null,
+						commit: item.commit_id ?? null,
+						path: item.path ?? null,
+						line: item.line ?? null,
+						replyTo: item.in_reply_to_id ? String(item.in_reply_to_id) : null,
+					}
+				}),
+			)
 		},
 		async readRules(repo, branch) {
 			const raw = await pages(`${repoPath(repo)}/rules/branches/${encodeURIComponent(branch)}`)
-			const target = validateJson(v.object({ name: v.string(), protected: v.boolean() }), await call(['api', `${repoPath(repo)}/branches/${encodeURIComponent(branch)}`]), 'Classic branch target')
+			const target = validateJson(
+				v.object({ name: v.string(), protected: v.boolean() }),
+				await call(['api', `${repoPath(repo)}/branches/${encodeURIComponent(branch)}`]),
+				'Classic branch target',
+			)
 			if (target.name !== branch) throw new Error('Classic branch protection target differs.')
-			const classic = target.protected ? validateJson(v.object({ required_status_checks: v.nullable(v.object({ contexts: v.array(v.string()),
-				checks: v.optional(v.array(v.object({ context: v.string() }))) })), required_pull_request_reviews: v.nullable(v.object({ required_approving_review_count: v.number().pipe(v.int()).pipe(v.gte(0)) })) }),
-				await call(['api', `${repoPath(repo)}/branches/${encodeURIComponent(branch)}/protection`]), 'Classic branch protection') : null
-			const rules = raw.map((r) => validateJson(v.object({ type: v.string(), parameters: v.optional(v.object({
-				required_status_checks: v.optional(v.array(v.object({ context: v.string() }))), required_approving_review_count: v.optional(v.number().pipe(v.int()).pipe(v.gte(0))),
-			})) }), JSON.stringify(r), 'Repository rules'))
-			return { queueRequired: rules.some((r) => r.type === 'merge_queue'), requiredChecks: [...new Set([...rules.flatMap((r) => r.parameters?.required_status_checks?.map((c) => c.context) ?? []),
-				...classic?.required_status_checks?.contexts ?? [], ...classic?.required_status_checks?.checks?.map((c) => c.context) ?? []])],
-				requiredApprovals: Math.max(classic?.required_pull_request_reviews?.required_approving_review_count ?? 0, ...rules.map((r) => r.parameters?.required_approving_review_count ?? 0)) }
+			const classic = target.protected
+				? validateJson(
+						v.object({
+							required_status_checks: v.nullable(
+								v.object({ contexts: v.array(v.string()), checks: v.optional(v.array(v.object({ context: v.string() }))) }),
+							),
+							required_pull_request_reviews: v.nullable(
+								v.object({ required_approving_review_count: v.number().pipe(v.int()).pipe(v.gte(0)) }),
+							),
+						}),
+						await call(['api', `${repoPath(repo)}/branches/${encodeURIComponent(branch)}/protection`]),
+						'Classic branch protection',
+					)
+				: null
+			const rules = raw.map((r) =>
+				validateJson(
+					v.object({
+						type: v.string(),
+						parameters: v.optional(
+							v.object({
+								required_status_checks: v.optional(v.array(v.object({ context: v.string() }))),
+								required_approving_review_count: v.optional(v.number().pipe(v.int()).pipe(v.gte(0))),
+							}),
+						),
+					}),
+					JSON.stringify(r),
+					'Repository rules',
+				),
+			)
+			return {
+				queueRequired: rules.some((r) => r.type === 'merge_queue'),
+				requiredChecks: [
+					...new Set([
+						...rules.flatMap((r) => r.parameters?.required_status_checks?.map((c) => c.context) ?? []),
+						...(classic?.required_status_checks?.contexts ?? []),
+						...(classic?.required_status_checks?.checks?.map((c) => c.context) ?? []),
+					]),
+				],
+				requiredApprovals: Math.max(
+					classic?.required_pull_request_reviews?.required_approving_review_count ?? 0,
+					...rules.map((r) => r.parameters?.required_approving_review_count ?? 0),
+				),
+			}
 		},
 		async readChecks(repo, head) {
 			const sha = validateJson(providerShaPipe, JSON.stringify(head), 'Provider check head')
 			const raw = await call(['api', '--paginate', '--slurp', `${repoPath(repo)}/commits/${sha}/check-runs?per_page=100`])
-			const envelopes = validateJson(v.array(v.object({ total_count: v.number(), check_runs: v.array(v.object({ name: v.string(), head_sha: providerShaPipe,
-				status: v.string(), conclusion: v.nullable(v.string()) })) })), raw, 'Provider checks')
+			const envelopes = validateJson(
+				v.array(
+					v.object({
+						total_count: v.number(),
+						check_runs: v.array(
+							v.object({
+								name: v.string(),
+								head_sha: providerShaPipe,
+								status: v.string(),
+								conclusion: v.nullable(v.string()),
+							}),
+						),
+					}),
+				),
+				raw,
+				'Provider checks',
+			)
 			const checks = envelopes.flatMap((e) => e.check_runs)
-			if (envelopes.length === 0 || envelopes.some((e) => e.total_count !== checks.length)) throw new Error('Provider checks incomplete; merge held.')
+			if (envelopes.length === 0 || envelopes.some((e) => e.total_count !== checks.length))
+				throw new Error('Provider checks incomplete; merge held.')
 			const statuses = await pages(`${repoPath(repo)}/commits/${sha}/statuses?per_page=100`)
-			return [...checks.map((c) => ({ name: c.name, head: c.head_sha, status: c.status, conclusion: c.conclusion })), ...statuses.map((rawStatus) => {
-				const s = validateJson(v.object({ context: v.string(), state: v.string(), sha: providerShaPipe }), JSON.stringify(rawStatus), 'Commit status')
-				return { name: s.context, head: s.sha, status: s.state === 'pending' ? 'pending' : 'completed', conclusion: s.state }
-			})]
+			return [
+				...checks.map((c) => ({ name: c.name, head: c.head_sha, status: c.status, conclusion: c.conclusion })),
+				...statuses.map((rawStatus) => {
+					const s = validateJson(
+						v.object({ context: v.string(), state: v.string(), sha: providerShaPipe }),
+						JSON.stringify(rawStatus),
+						'Commit status',
+					)
+					return { name: s.context, head: s.sha, status: s.state === 'pending' ? 'pending' : 'completed', conclusion: s.state }
+				}),
+			]
 		},
 		async mergeExactPr(repo, number, head, method) {
 			const sha = validateJson(providerShaPipe, JSON.stringify(head), 'Expected merge head')
-			return validateJson(v.object({ merged: v.boolean(), sha: providerShaPipe, message: v.string() }), await call(['api', '-X', 'PUT',
-				`${repoPath(repo)}/pulls/${numberValue(number)}/merge`, '-f', `sha=${sha}`, '-f', `merge_method=${method}`]), 'Provider merge result')
+			return validateJson(
+				providerMergeResultPipe,
+				await call([
+					'api',
+					'-X',
+					'PUT',
+					`${repoPath(repo)}/pulls/${numberValue(number)}/merge`,
+					'-f',
+					`sha=${sha}`,
+					'-f',
+					`merge_method=${method}`,
+				]),
+				'Provider merge result',
+			)
 		},
 		async postReply(repo, number, body) {
-			const item = replyFromRaw(repo, await call(['api', '-X', 'POST',
-				`${repoPath(repo)}/issues/${numberValue(number)}/comments`, '-f', `body=${body}`]))
+			const item = replyFromRaw(
+				repo,
+				await call(['api', '-X', 'POST', `${repoPath(repo)}/issues/${numberValue(number)}/comments`, '-f', `body=${body}`]),
+			)
 			if (item.pullRequest !== number || item.body !== body) throw new Error('Posted reply target or body differs.')
 			return item
 		},
 		async readReply(repo, externalId) {
-			const id = validateJson(v.string().pipe(v.custom((s) => /^[1-9][0-9]*$/.test(s), 'must be a provider comment ID')), JSON.stringify(externalId), 'Reply identity')
+			const id = validateJson(
+				v.string().pipe(v.custom((s) => /^[1-9][0-9]*$/.test(s), 'must be a provider comment ID')),
+				JSON.stringify(externalId),
+				'Reply identity',
+			)
 			const item = replyFromRaw(repo, await call(['api', `${repoPath(repo)}/issues/comments/${id}`]))
 			if (item.externalId !== id) throw new Error('Reply readback returned a different identity.')
 			return item
@@ -304,7 +520,13 @@ export type GhOps = {
 	 * Look up the most recent PR for `head` regardless of state. Returns null when no PR exists.
 	 * Used by state computation to detect that a Close-out PR has been merged on GitHub.
 	 */
-	findAnyPrByHead(head: string): Promise<{ number: number; state: 'OPEN' | 'CLOSED' | 'MERGED'; isDraft?: boolean; labels?: Array<{ name: string }>; reviewDecision?: 'CHANGES_REQUESTED' | 'APPROVED' | 'REVIEW_REQUIRED' | string | null } | null>
+	findAnyPrByHead(head: string): Promise<{
+		number: number
+		state: 'OPEN' | 'CLOSED' | 'MERGED'
+		isDraft?: boolean
+		labels?: Array<{ name: string }>
+		reviewDecision?: 'CHANGES_REQUESTED' | 'APPROVED' | 'REVIEW_REQUIRED' | string | null
+	} | null>
 	viewPrMergeability(prNumber: number): Promise<PrMergeabilityFacts>
 	closePr(prNumber: number, opts?: { comment?: string }): Promise<void>
 	mergePr(prNumber: number, method: ShipMergeMethod): Promise<void>
@@ -341,7 +563,11 @@ export function createGh(runner: GhRunner = (args) => tryExec('gh', args)): GhOp
 		// A DELETE 404 is harmless only if the exact issue is accessible and the
 		// requested label is absent. Read all pages, including concurrent changes.
 		const labels = await ghPaginatedArray<{ name: string }>(['api', '--paginate', '--slurp', endpoint])
-		if (!Array.isArray(labels) || labels.some((entry) => typeof entry?.name !== 'string' || entry.name.toLowerCase() === label.toLowerCase())) throw result.error
+		if (
+			!Array.isArray(labels) ||
+			labels.some((entry) => typeof entry?.name !== 'string' || entry.name.toLowerCase() === label.toLowerCase())
+		)
+			throw result.error
 	}
 
 	return {
@@ -478,7 +704,16 @@ export function createGh(runner: GhRunner = (args) => tryExec('gh', args)): GhOp
 			return pr.number
 		},
 		async findAnyPrByHead(head) {
-			const out = await ghOrThrow(['pr', 'list', '--head', head, '--state', 'all', '--json', 'number,state,isDraft,labels,reviewDecision'])
+			const out = await ghOrThrow([
+				'pr',
+				'list',
+				'--head',
+				head,
+				'--state',
+				'all',
+				'--json',
+				'number,state,isDraft,labels,reviewDecision',
+			])
 			return parseAnyPrByHeadList(out)
 		},
 		async viewPrMergeability(prNumber) {
@@ -506,7 +741,12 @@ export function createGh(runner: GhRunner = (args) => tryExec('gh', args)): GhOp
 			return ghPaginatedArray<LineCommentRaw>(['api', '--paginate', '--slurp', `repos/{owner}/{repo}/pulls/${prNumber}/comments`])
 		},
 		async fetchPrReviews(prNumber) {
-			const reviews = await ghPaginatedArray<ApiReview>(['api', '--paginate', '--slurp', `repos/{owner}/{repo}/pulls/${prNumber}/reviews`])
+			const reviews = await ghPaginatedArray<ApiReview>([
+				'api',
+				'--paginate',
+				'--slurp',
+				`repos/{owner}/{repo}/pulls/${prNumber}/reviews`,
+			])
 			return reviews.map((review) => ({
 				author: { login: review.user.login },
 				submittedAt: review.submitted_at,
@@ -515,18 +755,33 @@ export function createGh(runner: GhRunner = (args) => tryExec('gh', args)): GhOp
 			}))
 		},
 		async fetchPrThread(prNumber) {
-			const comments = await ghPaginatedArray<ApiIssueComment>(['api', '--paginate', '--slurp', `repos/{owner}/{repo}/issues/${prNumber}/comments`])
+			const comments = await ghPaginatedArray<ApiIssueComment>([
+				'api',
+				'--paginate',
+				'--slurp',
+				`repos/{owner}/{repo}/issues/${prNumber}/comments`,
+			])
 			return comments.map((comment) => ({ author: { login: comment.user.login }, createdAt: comment.created_at, body: comment.body }))
 		},
 	}
 }
 
-type AnyPrByHead = { number: number; state: 'OPEN' | 'CLOSED' | 'MERGED'; isDraft?: boolean; labels?: Array<{ name: string }>; reviewDecision?: 'CHANGES_REQUESTED' | 'APPROVED' | 'REVIEW_REQUIRED' | string | null }
-const anyPrByHeadPipe = v.array(v.object({
-	number: v.number().pipe(v.int()).pipe(v.gte(1)), state: v.in(['OPEN', 'CLOSED', 'MERGED'] as const),
-	isDraft: v.optional(v.boolean()), labels: v.optional(v.array(v.object({ name: v.string() }))),
-	reviewDecision: v.optional(v.nullable(v.string())),
-}))
+type AnyPrByHead = {
+	number: number
+	state: 'OPEN' | 'CLOSED' | 'MERGED'
+	isDraft?: boolean
+	labels?: Array<{ name: string }>
+	reviewDecision?: 'CHANGES_REQUESTED' | 'APPROVED' | 'REVIEW_REQUIRED' | string | null
+}
+const anyPrByHeadPipe = v.array(
+	v.object({
+		number: v.number().pipe(v.int()).pipe(v.gte(1)),
+		state: v.in(['OPEN', 'CLOSED', 'MERGED'] as const),
+		isDraft: v.optional(v.boolean()),
+		labels: v.optional(v.array(v.object({ name: v.string() }))),
+		reviewDecision: v.optional(v.nullable(v.string())),
+	}),
+)
 
 function parseAnyPrByHeadList(stdout: string): AnyPrByHead | null {
 	const prs = validateJson(anyPrByHeadPipe, stdout, 'PR head lookup is unprovable')
@@ -594,7 +849,10 @@ if (import.meta.vitest) {
 		test('removing an absent label succeeds only after reading the accessible issue labels', async () => {
 			const { runner, calls } = makeRunner([
 				{ match: (a) => a.includes('DELETE'), respond: { ok: false, error: new Error('gh: Label does not exist (HTTP 404)') } },
-				{ match: (a) => a.join(' ') === 'api --paginate --slurp repos/{owner}/{repo}/issues/7/labels', respond: ok('[[{"name":"unrelated"}]]') },
+				{
+					match: (a) => a.join(' ') === 'api --paginate --slurp repos/{owner}/{repo}/issues/7/labels',
+					respond: ok('[[{"name":"unrelated"}]]'),
+				},
 			])
 			await createGh(runner).editIssueLabels(7, { remove: ['ready-for-agent'] })
 			await createGh(runner).editIssueLabels(7, { remove: ['ready-for-agent'] })
@@ -602,21 +860,27 @@ if (import.meta.vitest) {
 			expect(calls[1]).toEqual(['api', '--paginate', '--slurp', 'repos/{owner}/{repo}/issues/7/labels'])
 		})
 
-		test.each(['ready-for-agent', 'needs-revision', 'custom / label'])('does not suppress 404 when %s remains present', async (label) => {
-			const error = new Error('gh: Not Found (HTTP 404)')
-			const { runner } = makeRunner([
-				{ match: (a) => a.includes('DELETE'), respond: { ok: false, error } },
-				{ match: () => true, respond: ok(JSON.stringify([{ name: label }])) },
-			])
-			await expect(createGh(runner).editIssueLabels(7, { remove: [label] })).rejects.toBe(error)
-		})
+		test.each(['ready-for-agent', 'needs-revision', 'custom / label'])(
+			'does not suppress 404 when %s remains present',
+			async (label) => {
+				const error = new Error('gh: Not Found (HTTP 404)')
+				const { runner } = makeRunner([
+					{ match: (a) => a.includes('DELETE'), respond: { ok: false, error } },
+					{ match: () => true, respond: ok(JSON.stringify([{ name: label }])) },
+				])
+				await expect(createGh(runner).editIssueLabels(7, { remove: [label] })).rejects.toBe(error)
+			},
+		)
 
-		test.each(['HTTP 403', 'HTTP 429', 'network unavailable', 'HTTP 500'])('preserves genuine deletion failure: %s', async (message) => {
-			const error = new Error(message)
-			const { runner, calls } = makeRunner([{ match: () => true, respond: { ok: false, error } }])
-			await expect(createGh(runner).editIssueLabels(7, { remove: ['ready-for-agent'] })).rejects.toBe(error)
-			expect(calls).toHaveLength(1)
-		})
+		test.each(['HTTP 403', 'HTTP 429', 'network unavailable', 'HTTP 500'])(
+			'preserves genuine deletion failure: %s',
+			async (message) => {
+				const error = new Error(message)
+				const { runner, calls } = makeRunner([{ match: () => true, respond: { ok: false, error } }])
+				await expect(createGh(runner).editIssueLabels(7, { remove: ['ready-for-agent'] })).rejects.toBe(error)
+				expect(calls).toHaveLength(1)
+			},
+		)
 
 		test('does not suppress 404 when exact-target verification fails', async () => {
 			const { runner } = makeRunner([{ match: () => true, respond: { ok: false, error: new Error('gh: Not Found (HTTP 404)') } }])
@@ -626,7 +890,13 @@ if (import.meta.vitest) {
 		test('handles another actor removing a custom label without replacing unrelated labels', async () => {
 			const label = 'custom / label'
 			const { runner, calls } = makeRunner([
-				{ match: (a) => a.includes('DELETE'), respond: { ok: false, error: Object.assign(new Error('command failed'), { stderr: 'gh: Label does not exist (HTTP 404)' }) } },
+				{
+					match: (a) => a.includes('DELETE'),
+					respond: {
+						ok: false,
+						error: Object.assign(new Error('command failed'), { stderr: 'gh: Label does not exist (HTTP 404)' }),
+					},
+				},
 				{ match: () => true, respond: ok('[{"name":"unrelated"}]') },
 			])
 			await createGh(runner).editIssueLabels(7, { remove: [label] })
@@ -697,10 +967,28 @@ if (import.meta.vitest) {
 			const { runner, calls } = makeRunner([
 				{
 					match: () => true,
-					respond: ok(JSON.stringify({ id: 4200, number: 42, title: 'X', state: 'open', body: null, created_at: '2026-01-01T00:00:00Z', closed_at: null })),
+					respond: ok(
+						JSON.stringify({
+							id: 4200,
+							number: 42,
+							title: 'X',
+							state: 'open',
+							body: null,
+							created_at: '2026-01-01T00:00:00Z',
+							closed_at: null,
+						}),
+					),
 				},
 			])
-			expect(await createGh(runner).viewIssue(42)).toEqual({ number: 42, internalId: 4200, title: 'X', state: 'open', body: '', createdAt: '2026-01-01T00:00:00Z', closedAt: null })
+			expect(await createGh(runner).viewIssue(42)).toEqual({
+				number: 42,
+				internalId: 4200,
+				title: 'X',
+				state: 'open',
+				body: '',
+				createdAt: '2026-01-01T00:00:00Z',
+				closedAt: null,
+			})
 			expect(calls[0]).toEqual(['api', 'repos/{owner}/{repo}/issues/42'])
 		})
 
@@ -876,10 +1164,38 @@ if (import.meta.vitest) {
 
 		test('findAnyPrByHead parses the first structured PR across all states', async () => {
 			const { runner, calls } = makeRunner([
-				{ match: () => true, respond: ok(JSON.stringify([{ number: 12, state: 'MERGED', isDraft: false, labels: [{ name: 'needs-revision' }], reviewDecision: 'CHANGES_REQUESTED' }])) },
+				{
+					match: () => true,
+					respond: ok(
+						JSON.stringify([
+							{
+								number: 12,
+								state: 'MERGED',
+								isDraft: false,
+								labels: [{ name: 'needs-revision' }],
+								reviewDecision: 'CHANGES_REQUESTED',
+							},
+						]),
+					),
+				},
 			])
-			expect(await createGh(runner).findAnyPrByHead('feature/x')).toEqual({ number: 12, state: 'MERGED', isDraft: false, labels: [{ name: 'needs-revision' }], reviewDecision: 'CHANGES_REQUESTED' })
-			expect(calls[0]).toEqual(['pr', 'list', '--head', 'feature/x', '--state', 'all', '--json', 'number,state,isDraft,labels,reviewDecision'])
+			expect(await createGh(runner).findAnyPrByHead('feature/x')).toEqual({
+				number: 12,
+				state: 'MERGED',
+				isDraft: false,
+				labels: [{ name: 'needs-revision' }],
+				reviewDecision: 'CHANGES_REQUESTED',
+			})
+			expect(calls[0]).toEqual([
+				'pr',
+				'list',
+				'--head',
+				'feature/x',
+				'--state',
+				'all',
+				'--json',
+				'number,state,isDraft,labels,reviewDecision',
+			])
 		})
 
 		test('findAnyPrByHead refuses failed provider readback rather than interpreting it as PR absence', async () => {

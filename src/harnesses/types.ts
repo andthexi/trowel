@@ -30,9 +30,7 @@ export type HarnessVersionInfo = {
 export type HarnessRuntimePrintArgs = Omit<HarnessSpawnPrintArgs, 'model' | 'profile'>
 export type HarnessRuntimeInteractiveArgs = Omit<HarnessSpawnInteractiveArgs, 'model' | 'profile'>
 export type HarnessInstructionTransport =
-	| { kind: 'argument'; flag: string }
-	| { kind: 'environment'; name: string }
-	| { kind: 'unsupported'; reason: string }
+	{ kind: 'argument'; flag: string } | { kind: 'environment'; name: string } | { kind: 'unsupported'; reason: string }
 
 export type HarnessKind = 'claude' | 'codex' | 'pi' | 'hermes'
 export type HarnessConfig = {

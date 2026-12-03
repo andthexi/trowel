@@ -31,7 +31,10 @@ export class FixtureLifetime {
 		const owner = this.#owner
 		if (!owner) throw new Error('Physical work requires a fixture owner.')
 		owner.pending.add(pending)
-		void pending.then(() => owner.pending.delete(pending), () => owner.pending.delete(pending))
+		void pending.then(
+			() => owner.pending.delete(pending),
+			() => owner.pending.delete(pending),
+		)
 		return pending
 	}
 
@@ -48,7 +51,11 @@ export class FixtureLifetime {
 			while (owner.pending.size) await Promise.allSettled([...owner.pending])
 			const errors: unknown[] = []
 			for (const cleanup of owner.cleanups.splice(0).reverse()) {
-				try { await cleanup() } catch (error) { errors.push(error) }
+				try {
+					await cleanup()
+				} catch (error) {
+					errors.push(error)
+				}
 			}
 			if (errors.length) throw new AggregateError(errors, 'Fixture drain failed; resources preserved.')
 			if (this.#owner !== owner) throw new Error('Fixture owner changed before drain completed.')

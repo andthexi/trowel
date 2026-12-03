@@ -16,11 +16,15 @@ export const claudeHarness: HarnessAdapter = {
 	defaultModel: 'claude-opus-4-6',
 
 	async spawnPrint(args: HarnessSpawnPrintArgs): Promise<HarnessSpawnHandle> {
-		return spawnPrintCommand('claude', ['--print', ...modelArgs(args.model), '--dangerously-skip-permissions', '--output-format', 'stream-json', '--verbose'], {
-			cwd: args.cwd,
-			prompt: args.prompt,
-			logStream: args.logStream,
-		})
+		return spawnPrintCommand(
+			'claude',
+			['--print', ...modelArgs(args.model), '--dangerously-skip-permissions', '--output-format', 'stream-json', '--verbose'],
+			{
+				cwd: args.cwd,
+				prompt: args.prompt,
+				logStream: args.logStream,
+			},
+		)
 	},
 
 	async spawnInteractive(args: HarnessSpawnInteractiveArgs): Promise<HarnessSpawnHandle> {
@@ -40,7 +44,12 @@ if (import.meta.vitest) {
 		test('kind is claude', () => expect(claudeHarness.name).toBe('claude'))
 		test('defaultModel is claude-opus-4-6', () => expect(claudeHarness.defaultModel).toBe('claude-opus-4-6'))
 		test('passes literal empty model as an argv value', () => {
-			expect(claudeInteractiveArgs({ model: '', systemPrompt: 's', cwd: '/tmp/x' })).toEqual(['--append-system-prompt', 's', '--model', ''])
+			expect(claudeInteractiveArgs({ model: '', systemPrompt: 's', cwd: '/tmp/x' })).toEqual([
+				'--append-system-prompt',
+				's',
+				'--model',
+				'',
+			])
 		})
 	})
 }

@@ -48,8 +48,13 @@ for await (const line of lines) {
   try {
    const commands = request.kind === 'metadata' ? metadata
     : request.kind === 'worktrees' ? [['worktree','list','--porcelain']]
-    : request.kind === 'ref' ? [['rev-parse','--verify',request.ref]] : null;
+    : request.kind === 'ref' ? [['rev-parse','--verify',request.ref]]
+    : request.kind === 'commit' ? [['show','-s','--format=%H%n%T%n%P','--end-of-options',request.ref+'^{commit}']]
+    : request.kind === 'refs' ? [['for-each-ref','--format=%(refname) %(objectname)']]
+    : request.kind === 'common' ? [['rev-parse','--path-format=absolute','--git-common-dir']]
+    : request.kind === 'remote' ? [['check-ref-format',request.ref],['ls-remote','--heads','origin',request.ref]] : null;
    if (!commands) throw new Error('Unsupported read-only Git request');
+   if(request.kind==='remote'){await exec('git',['-C',request.cwd,...commands[0]],{encoding:'buffer',maxBuffer:64*1024*1024});commands.shift();}
    const results = request.kind === 'metadata'
     ? (await readMetadata(request.cwd)).map(stdout => ({ status: 'fulfilled', value: { stdout } }))
     : await Promise.allSettled(commands.map(args => exec('git',['-C',request.cwd,...args],{encoding:'buffer',maxBuffer:64*1024*1024})));
@@ -63,8 +68,14 @@ for await (const line of lines) {
 }
 await Promise.allSettled([...pending]);
 `
-type Request = { kind: 'metadata' | 'worktrees' | 'ref'; cwd: string; ref?: string }
-type Controller = { open: boolean; child: ChildProcess | null; pending: Map<number, { resolve: (outputs: Buffer[]) => void; reject: (error: Error) => void }>; sequence: number; close: Promise<void> | null }
+type Request = { kind: 'metadata' | 'worktrees' | 'ref' | 'commit' | 'refs' | 'common' | 'remote'; cwd: string; ref?: string }
+type Controller = {
+	open: boolean
+	child: ChildProcess | null
+	pending: Map<number, { resolve: (outputs: Buffer[]) => void; reject: (error: Error) => void }>
+	sequence: number
+	close: Promise<void> | null
+}
 const controllers = new AsyncLocalStorage<Controller>()
 
 function start(controller: Controller): ChildProcess {
@@ -72,10 +83,21 @@ function start(controller: Controller): ChildProcess {
 	controller.child = child
 	let failure: Error | null = null
 	let stderr = ''
-	const rejectPending = (error: Error) => { for (const request of controller.pending.values()) request.reject(error); controller.pending.clear() }
-	child.stderr!.on('data', (bytes: Buffer) => { if (stderr.length < 65536) stderr += bytes.toString('utf8') })
-	child.on('error', (error) => { failure = error; rejectPending(error) })
-	child.stdin!.on('error', (error) => { failure = error; rejectPending(error) })
+	const rejectPending = (error: Error) => {
+		for (const request of controller.pending.values()) request.reject(error)
+		controller.pending.clear()
+	}
+	child.stderr!.on('data', (bytes: Buffer) => {
+		if (stderr.length < 65536) stderr += bytes.toString('utf8')
+	})
+	child.on('error', (error) => {
+		failure = error
+		rejectPending(error)
+	})
+	child.stdin!.on('error', (error) => {
+		failure = error
+		rejectPending(error)
+	})
 	const lines = createInterface({ input: child.stdout! })
 	lines.on('line', (line) => {
 		try {
@@ -85,13 +107,21 @@ function start(controller: Controller): ChildProcess {
 			controller.pending.delete(response.id)
 			if (response.error !== undefined) request.reject(new Error(response.error))
 			else request.resolve(response.outputs!.map((bytes) => Buffer.from(bytes, 'base64')))
-		} catch (error) { failure = error as Error; rejectPending(failure) }
+		} catch (error) {
+			failure = error as Error
+			rejectPending(failure)
+		}
 	})
-	controller.close = new Promise<void>((resolve, reject) => child.once('close', (code, signal) => {
-		const error = failure ?? (code !== 0 || signal !== null ? new Error(`Read-only Git controller failed (${code ?? signal}): ${stderr}`) : null)
-		rejectPending(error ?? new Error('Read-only Git controller closed before request completion'))
-		if (error) reject(error); else resolve()
-	}))
+	controller.close = new Promise<void>((resolve, reject) =>
+		child.once('close', (code, signal) => {
+			const error =
+				failure ??
+				(code !== 0 || signal !== null ? new Error(`Read-only Git controller failed (${code ?? signal}): ${stderr}`) : null)
+			rejectPending(error ?? new Error('Read-only Git controller closed before request completion'))
+			if (error) reject(error)
+			else resolve()
+		}),
+	)
 	void controller.close.catch(() => undefined)
 	return child
 }
@@ -106,7 +136,10 @@ export function readControlledGit(request: Request): Promise<Buffer[]> | null {
 	return new Promise((resolve, reject) => {
 		controller.pending.set(id, { resolve, reject })
 		child.stdin!.write(`${JSON.stringify({ ...request, id })}\n`, (error) => {
-			if (error) { controller.pending.delete(id); reject(error) }
+			if (error) {
+				controller.pending.delete(id)
+				reject(error)
+			}
 		})
 	})
 }
@@ -121,12 +154,17 @@ export async function withGitReadController<T>(fn: () => Promise<T>): Promise<T>
 	let result: T | undefined
 	let callbackFailed = false
 	let callbackError: unknown
-	try { result = await controllers.run(controller, fn) }
-	catch (error) { callbackFailed = true; callbackError = error }
+	try {
+		result = await controllers.run(controller, fn)
+	} catch (error) {
+		callbackFailed = true
+		callbackError = error
+	}
 	controller.open = false
 	controller.child?.stdin?.end()
-	try { await controller.close }
-	catch (error) {
+	try {
+		await controller.close
+	} catch (error) {
 		if (callbackFailed) throw new AggregateError([callbackError, error], 'Read-only Git invocation and child drainage failed')
 		throw error
 	}

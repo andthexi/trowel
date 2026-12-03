@@ -1,66 +1,151 @@
 import { v, type Pipe, type PipeOutput } from 'valleyed'
 
-
 export const harnessOperationNames = [
-	'changeStart', 'lane', 'sliceImplement', 'sliceAudit', 'sliceReview', 'changeImplement',
-	'changeAudit', 'changeReview', 'revisionPlan', 'failureClassify', 'conflictResolve', 'environmentRepair',
+	'changeStart',
+	'lane',
+	'sliceImplement',
+	'sliceAudit',
+	'sliceReview',
+	'changeImplement',
+	'changeAudit',
+	'changeReview',
+	'revisionPlan',
+	'failureClassify',
+	'conflictResolve',
+	'environmentRepair',
 ] as const
 
 const modelPipe = v.defaults(v.nullable(v.string()), null)
 const harnessPipe = v.discriminate((value) => value?.type, {
-	claude: v.object({ type: v.meta(v.is('claude' as const), { description: 'Required discriminator selecting the configured agent harness adapter.', examples: ['claude'] }), model: v.meta(v.defaults(v.nullable(v.string()), null), { description: 'Claude model override; null uses Claude’s configured model.', examples: ['claude-opus-4-6'] }) }),
-	codex: v.object({ type: v.meta(v.is('codex' as const), { description: 'Required discriminator selecting the configured agent harness adapter.', examples: ['codex'] }), model: v.meta(v.defaults(v.nullable(v.string()), null), { description: 'Codex model override; null uses Codex’s configured model.', examples: ['gpt-5.1-codex'] }) }),
-	pi: v.object({ type: v.meta(v.is('pi' as const), { description: 'Required discriminator selecting the configured agent harness adapter.', examples: ['pi'] }), model: v.meta(v.defaults(v.nullable(v.string()), null), { description: 'Pi model override; null uses Pi’s configured model.', examples: ['anthropic/claude-sonnet-4-5'] }) }),
+	claude: v.object({
+		type: v.meta(v.is('claude' as const), {
+			description: 'Required discriminator selecting the configured agent harness adapter.',
+			examples: ['claude'],
+		}),
+		model: v.meta(v.defaults(v.nullable(v.string()), null), {
+			description: 'Claude model override; null uses Claude’s configured model.',
+			examples: ['claude-opus-4-6'],
+		}),
+	}),
+	codex: v.object({
+		type: v.meta(v.is('codex' as const), {
+			description: 'Required discriminator selecting the configured agent harness adapter.',
+			examples: ['codex'],
+		}),
+		model: v.meta(v.defaults(v.nullable(v.string()), null), {
+			description: 'Codex model override; null uses Codex’s configured model.',
+			examples: ['gpt-5.1-codex'],
+		}),
+	}),
+	pi: v.object({
+		type: v.meta(v.is('pi' as const), {
+			description: 'Required discriminator selecting the configured agent harness adapter.',
+			examples: ['pi'],
+		}),
+		model: v.meta(v.defaults(v.nullable(v.string()), null), {
+			description: 'Pi model override; null uses Pi’s configured model.',
+			examples: ['anthropic/claude-sonnet-4-5'],
+		}),
+	}),
 	hermes: v.object({
-		type: v.meta(v.is('hermes' as const), { description: 'Required discriminator selecting the configured agent harness adapter.', examples: ['hermes'] }),
-		model: v.meta(modelPipe, { description: 'Hermes model override; null uses its active profile’s configured model.', examples: ['provider/model'] }),
-		profile: v.meta(v.defaults(v.nullable(v.string()), null), { description: 'Named Hermes profile; null uses the active profile.', examples: ['work', null] }),
+		type: v.meta(v.is('hermes' as const), {
+			description: 'Required discriminator selecting the configured agent harness adapter.',
+			examples: ['hermes'],
+		}),
+		model: v.meta(modelPipe, {
+			description: 'Hermes model override; null uses its active profile’s configured model.',
+			examples: ['provider/model'],
+		}),
+		profile: v.meta(v.defaults(v.nullable(v.string()), null), {
+			description: 'Named Hermes profile; null uses the active profile.',
+			examples: ['work', null],
+		}),
 	}),
 })
 const storagePipe = v.discriminate((value) => value?.type, {
 	json: v.object({
 		type: v.is('json' as const),
-		path: v.meta(v.string(), { description: 'Path to the project Equipped JSON workflow store; relative paths resolve from the owning project root.', examples: ['.trowel/workflow.json'] }),
+		path: v.meta(v.string(), {
+			description: 'Path to the project Equipped JSON workflow store; relative paths resolve from the owning project root.',
+			examples: ['.trowel/workflow.json'],
+		}),
 	}),
 })
 const defaults = {
 	abort: { comment: 'Closed via trowel', deleteBranch: 'prompt' },
-	ship: { pr: { change: true, slice: true }, review: { change: true, slice: true }, mergeMethod: 'merge', deleteBranch: 'prompt', mergeabilityPollSeconds: 30 },
+	ship: {
+		pr: { change: true, slice: true },
+		review: { change: true, slice: true },
+		mergeMethod: 'merge',
+		deleteBranch: 'prompt',
+		mergeabilityPollSeconds: 30,
+	},
 	turn: { copyToWorktree: [] as string[], maxConcurrent: 3 },
-	work: { audit: { change: true, slice: true }, gate: [] as string[], recovery: { maxAttempts: 1 }, rework: { maxAttempts: 1 }, loopPollSeconds: 30 },
+	work: {
+		audit: { change: true, slice: true },
+		gate: [] as string[],
+		recovery: { maxAttempts: 1 },
+		rework: { maxAttempts: 1 },
+		loopPollSeconds: 30,
+	},
 } as const
 const labelDefaults = { readyForAgent: 'ready-for-agent', needsRevision: 'needs-revision', change: 'change' }
-const labelsPipe = v.defaults(v.object({
-	readyForAgent: v.defaults(v.string(), labelDefaults.readyForAgent),
-	needsRevision: v.defaults(v.string(), labelDefaults.needsRevision),
-	change: v.defaults(v.string(), labelDefaults.change),
-}), labelDefaults)
-const abortPipe = v.defaults(v.object({
-	comment: v.defaults(v.nullable(v.string()), defaults.abort.comment),
-	deleteBranch: v.defaults(v.in(['always', 'never', 'prompt'] as const), defaults.abort.deleteBranch),
-}), defaults.abort)
-const shipPipe = v.defaults(v.object({
-	pr: v.defaults(v.object({ change: v.defaults(v.boolean(), true), slice: v.defaults(v.boolean(), true) }), defaults.ship.pr),
-	review: v.defaults(v.object({ change: v.defaults(v.boolean(), true), slice: v.defaults(v.boolean(), true) }), defaults.ship.review),
-	mergeMethod: v.defaults(v.in(['merge', 'squash', 'rebase'] as const), defaults.ship.mergeMethod),
-	deleteBranch: v.defaults(v.in(['always', 'never', 'prompt'] as const), defaults.ship.deleteBranch),
-	mergeabilityPollSeconds: v.defaults(v.number().pipe(v.int()).pipe(v.gte(0)).pipe(v.lte(600)), defaults.ship.mergeabilityPollSeconds),
-}), defaults.ship)
-const turnPipe = v.defaults(v.object({
-	copyToWorktree: v.defaults(v.array(v.string()), defaults.turn.copyToWorktree),
-	maxConcurrent: v.defaults(v.nullable(v.number()), defaults.turn.maxConcurrent),
-}), defaults.turn)
-const workPipe = v.defaults(v.object({
-	audit: v.defaults(v.object({ change: v.defaults(v.boolean(), true), slice: v.defaults(v.boolean(), true) }), defaults.work.audit),
-	gate: v.defaults(v.array(v.string()), defaults.work.gate),
-	recovery: v.defaults(v.object({ maxAttempts: v.defaults(v.number().pipe(v.int()).pipe(v.gte(0)), 1) }), defaults.work.recovery),
-	rework: v.defaults(v.object({ maxAttempts: v.defaults(v.number().pipe(v.int()).pipe(v.gte(0)), 1) }), defaults.work.rework),
-	loopPollSeconds: v.defaults(v.number().pipe(v.int()).pipe(v.gte(1)).pipe(v.lte(3600)), defaults.work.loopPollSeconds),
-}), defaults.work)
-const schemaAnnotationPipe = v.optional(v.meta(v.string(), { description: 'Path to the generated JSON Schema file used by editors for Trowel config completion.', examples: ['./schema.json'] }))
-const overridesPipe = v.optional(v.meta(v.record(v.in(harnessOperationNames), v.nullish(harnessPipe)), {
-	description: `Independent harness overrides by workflow operation (${harnessOperationNames.join(', ')}); null or omitted entries use the root harness.`,
-}))
+const labelsPipe = v.defaults(
+	v.object({
+		readyForAgent: v.defaults(v.string(), labelDefaults.readyForAgent),
+		needsRevision: v.defaults(v.string(), labelDefaults.needsRevision),
+		change: v.defaults(v.string(), labelDefaults.change),
+	}),
+	labelDefaults,
+)
+const abortPipe = v.defaults(
+	v.object({
+		comment: v.defaults(v.nullable(v.string()), defaults.abort.comment),
+		deleteBranch: v.defaults(v.in(['always', 'never', 'prompt'] as const), defaults.abort.deleteBranch),
+	}),
+	defaults.abort,
+)
+const shipPipe = v.defaults(
+	v.object({
+		pr: v.defaults(v.object({ change: v.defaults(v.boolean(), true), slice: v.defaults(v.boolean(), true) }), defaults.ship.pr),
+		review: v.defaults(v.object({ change: v.defaults(v.boolean(), true), slice: v.defaults(v.boolean(), true) }), defaults.ship.review),
+		mergeMethod: v.defaults(v.in(['merge', 'squash', 'rebase'] as const), defaults.ship.mergeMethod),
+		deleteBranch: v.defaults(v.in(['always', 'never', 'prompt'] as const), defaults.ship.deleteBranch),
+		mergeabilityPollSeconds: v.defaults(
+			v.number().pipe(v.int()).pipe(v.gte(0)).pipe(v.lte(600)),
+			defaults.ship.mergeabilityPollSeconds,
+		),
+	}),
+	defaults.ship,
+)
+const turnPipe = v.defaults(
+	v.object({
+		copyToWorktree: v.defaults(v.array(v.string()), defaults.turn.copyToWorktree),
+		maxConcurrent: v.defaults(v.nullable(v.number()), defaults.turn.maxConcurrent),
+	}),
+	defaults.turn,
+)
+const workPipe = v.defaults(
+	v.object({
+		audit: v.defaults(v.object({ change: v.defaults(v.boolean(), true), slice: v.defaults(v.boolean(), true) }), defaults.work.audit),
+		gate: v.defaults(v.array(v.string()), defaults.work.gate),
+		recovery: v.defaults(v.object({ maxAttempts: v.defaults(v.number().pipe(v.int()).pipe(v.gte(0)), 1) }), defaults.work.recovery),
+		rework: v.defaults(v.object({ maxAttempts: v.defaults(v.number().pipe(v.int()).pipe(v.gte(0)), 1) }), defaults.work.rework),
+		loopPollSeconds: v.defaults(v.number().pipe(v.int()).pipe(v.gte(1)).pipe(v.lte(3600)), defaults.work.loopPollSeconds),
+	}),
+	defaults.work,
+)
+const schemaAnnotationPipe = v.optional(
+	v.meta(v.string(), {
+		description: 'Path to the generated JSON Schema file used by editors for Trowel config completion.',
+		examples: ['./schema.json'],
+	}),
+)
+const overridesPipe = v.optional(
+	v.meta(v.record(v.in(harnessOperationNames), v.nullish(harnessPipe)), {
+		description: `Independent harness overrides by workflow operation (${harnessOperationNames.join(', ')}); null or omitted entries use the root harness.`,
+	}),
+)
 
 export const configPipe = v.object({
 	$schema: schemaAnnotationPipe,
@@ -75,8 +160,14 @@ export const configPipe = v.object({
 })
 export const initConfigPipe = v.object({
 	$schema: schemaAnnotationPipe,
-	storage: v.optional(storagePipe), harness: v.optional(harnessPipe), harnessOverrides: overridesPipe,
-	abort: v.optional(abortPipe), ship: v.optional(shipPipe), turn: v.optional(turnPipe), work: v.optional(workPipe), labels: v.optional(labelsPipe),
+	storage: v.optional(storagePipe),
+	harness: v.optional(harnessPipe),
+	harnessOverrides: overridesPipe,
+	abort: v.optional(abortPipe),
+	ship: v.optional(shipPipe),
+	turn: v.optional(turnPipe),
+	work: v.optional(workPipe),
+	labels: v.optional(labelsPipe),
 })
 
 const configJsonPipe = v.fromJson(configPipe)
@@ -116,7 +207,15 @@ export function emitConfigJsonSchema(): Record<string, unknown> {
 }
 
 export type ConfigReferenceEntry = { path: string; description: string; default?: unknown; examples?: unknown[] }
-type SchemaNode = { description?: string; default?: unknown; examples?: unknown[]; properties?: Record<string, SchemaNode>; oneOf?: SchemaNode[]; additionalProperties?: SchemaNode | boolean; const?: string }
+type SchemaNode = {
+	description?: string
+	default?: unknown
+	examples?: unknown[]
+	properties?: Record<string, SchemaNode>
+	oneOf?: SchemaNode[]
+	additionalProperties?: SchemaNode | boolean
+	const?: string
+}
 
 export function configReferenceEntries(schema: Record<string, unknown> = emitConfigJsonSchema()): ConfigReferenceEntry[] {
 	return collectConfigReferenceEntries(schema as SchemaNode)
@@ -135,7 +234,8 @@ function collectConfigReferenceEntries(node: SchemaNode, prefix = ''): ConfigRef
 		const branchPath = prefix === 'harness' ? `${prefix}.${branch.properties?.type?.const ?? '*'}` : prefix
 		entries.push(...collectConfigReferenceEntries(branch, branchPath))
 	}
-	if (node.additionalProperties && typeof node.additionalProperties === 'object') entries.push(...collectConfigReferenceEntries(node.additionalProperties, `${prefix}.*`))
+	if (node.additionalProperties && typeof node.additionalProperties === 'object')
+		entries.push(...collectConfigReferenceEntries(node.additionalProperties, `${prefix}.*`))
 	return entries
 }
 
@@ -162,12 +262,22 @@ if (import.meta.vitest) {
 		})
 		test('validates operation harnesses and rejects unsupported keys', () => {
 			const record = Object.fromEntries(harnessOperationNames.map((name) => [name, null]))
-			const parsed = v.validate(configPipe, { storage: { type: 'json', path: 'x' }, harness: { type: 'claude', model: 'root' }, harnessOverrides: { ...record, sliceAudit: { type: 'hermes', profile: '' } } })
+			const parsed = v.validate(configPipe, {
+				storage: { type: 'json', path: 'x' },
+				harness: { type: 'claude', model: 'root' },
+				harnessOverrides: { ...record, sliceAudit: { type: 'hermes', profile: '' } },
+			})
 			expect(parsed.valid).toBe(true)
 			if (!parsed.valid) return
 			expect(parsed.value.harnessOverrides?.sliceAudit).toEqual({ type: 'hermes', model: null, profile: '' })
 			expect(resolveHarnessForOperation(parsed.value, 'changeAudit')).toEqual(parsed.value.harness)
-			expect(v.validate(configPipe, { storage: { type: 'json', path: 'x' }, harness: { type: 'claude' }, harnessOverrides: { unsupported: null } }).valid).toBe(false)
+			expect(
+				v.validate(configPipe, {
+					storage: { type: 'json', path: 'x' },
+					harness: { type: 'claude' },
+					harnessOverrides: { unsupported: null },
+				}).valid,
+			).toBe(false)
 		})
 		test('applies independent defaults and preserves empty model', () => {
 			const parsed = v.validate(configPipe, { storage: { type: 'json', path: 'x' }, harness: { type: 'codex', model: '' } })
@@ -175,7 +285,12 @@ if (import.meta.vitest) {
 			if (!parsed.valid) return
 			expect(parsed.value.harness).toEqual({ type: 'codex', model: '' })
 			expect(parsed.value.ship).toMatchObject({ pr: { change: true, slice: true }, review: { change: true, slice: true } })
-			expect(parsed.value.work).toMatchObject({ audit: { change: true, slice: true }, gate: [], recovery: { maxAttempts: 1 }, rework: { maxAttempts: 1 } })
+			expect(parsed.value.work).toMatchObject({
+				audit: { change: true, slice: true },
+				gate: [],
+				recovery: { maxAttempts: 1 },
+				rework: { maxAttempts: 1 },
+			})
 		})
 		test('allows an omitted or empty override group and nullish operation entries', () => {
 			const root = { storage: { type: 'json', path: '' }, harness: { type: 'claude', model: 'root-model' } }
@@ -197,7 +312,8 @@ if (import.meta.vitest) {
 		})
 		test('does not inherit root options into a supplied operation harness', () => {
 			const parsed = v.validate(configPipe, {
-				storage: { type: 'json', path: 'x' }, harness: { type: 'codex', model: 'root-model' },
+				storage: { type: 'json', path: 'x' },
+				harness: { type: 'codex', model: 'root-model' },
 				harnessOverrides: { sliceImplement: { type: 'pi' } },
 			})
 			expect(parsed.valid).toBe(true)
@@ -205,12 +321,21 @@ if (import.meta.vitest) {
 		})
 		test('binds every exact operation key and resolves empty and nullish options literally', () => {
 			const overrides = Object.fromEntries(harnessOperationNames.map((name) => [name, { type: 'codex', model: '' }]))
-			const parsed = v.validate(configPipe, { storage: { type: 'json', path: '' }, harness: { type: 'claude' }, harnessOverrides: overrides })
+			const parsed = v.validate(configPipe, {
+				storage: { type: 'json', path: '' },
+				harness: { type: 'claude' },
+				harnessOverrides: overrides,
+			})
 			expect(parsed.valid).toBe(true)
 			if (!parsed.valid) return
-			for (const operation of harnessOperationNames) expect(parsed.value.harnessOverrides?.[operation]).toEqual({ type: 'codex', model: '' })
+			for (const operation of harnessOperationNames)
+				expect(parsed.value.harnessOverrides?.[operation]).toEqual({ type: 'codex', model: '' })
 			expect(resolveHarnessForOperation(parsed.value, 'sliceImplement')).toEqual({ type: 'codex', model: '' })
-			const nullish = v.validate(configPipe, { storage: { type: 'json', path: 'x' }, harness: { type: 'claude' }, harnessOverrides: { lane: null } })
+			const nullish = v.validate(configPipe, {
+				storage: { type: 'json', path: 'x' },
+				harness: { type: 'claude' },
+				harnessOverrides: { lane: null },
+			})
 			if (nullish.valid) expect(resolveHarnessForOperation(nullish.value, 'lane')).toEqual({ type: 'claude', model: null })
 		})
 	})
@@ -219,8 +344,14 @@ if (import.meta.vitest) {
 			const entries = configReferenceEntries()
 			expect(entries.some((entry) => entry.path === 'harnessOverrides'))
 			expect(entries.filter((entry) => entry.path === 'harnessOverrides.*.type')).toHaveLength(4)
-			expect(entries).toContainEqual(expect.objectContaining({ path: 'harnessOverrides.*.type', description: expect.stringContaining('configured agent harness') }))
-			for (const kind of ['claude', 'codex', 'pi', 'hermes']) expect(entries).toContainEqual(expect.objectContaining({ path: `harness.${kind}.type` }))
+			expect(entries).toContainEqual(
+				expect.objectContaining({
+					path: 'harnessOverrides.*.type',
+					description: expect.stringContaining('configured agent harness'),
+				}),
+			)
+			for (const kind of ['claude', 'codex', 'pi', 'hermes'])
+				expect(entries).toContainEqual(expect.objectContaining({ path: `harness.${kind}.type` }))
 		})
 	})
 }

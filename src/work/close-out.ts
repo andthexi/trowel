@@ -147,35 +147,30 @@ function autoDeletePolicy(p: DeleteBranchPolicy): DeleteBranchPolicy {
 }
 
 if (import.meta.vitest) {
-	const { describe, test, expect } = import.meta.vitest
+	const { afterEach, describe, test, expect } = import.meta.vitest
 	const { recordingGhOps } = await import('../test-utils/gh-ops-recorder.ts')
 	const { noopGitOps } = await import('../test-utils/git-ops-fixtures.ts')
+	const { admitWorkflowCallerChange, setupWorkflowStore } = await import('../test-utils/workflow-store-fixture.ts')
+	const fixtures: Awaited<ReturnType<typeof setupWorkflowStore>>[] = []
+	afterEach(async () => {
+		await Promise.all(fixtures.splice(0).map((fixture) => fixture.cleanup()))
+	})
 
-	function fakeStorage(overrides: Partial<Storage> = {}): { storage: Storage; closed: { change: string[] } } {
+	async function storageFixture() {
+		const fixture = await setupWorkflowStore()
+		fixtures.push(fixture)
+		for (const change of [
+			{ id: '3', title: 'Feat', changeBranch: '3-feat', targetBranch: 'release/1.2' },
+			{ id: '5', title: 'X', changeBranch: 'change/5-x', targetBranch: 'main' },
+		])
+			await admitWorkflowCallerChange(fixture.store, { ...change, body: '', createdAt: '2026-01-01T00:00:00.000Z', closedAt: null })
 		const closed = { change: [] as string[] }
-		const storage: Storage = {
-			createChange: async () => ({ id: 'x', title: 'x' }),
-			findChange: async () => null,
-			listChanges: async () => [],
-			finalizeChange: async (id) => {
-				closed.change.push(id)
-			},
-			abortChange: async () => {},
-			updateChangeMetadata: async () => {},
-			createSlice: async () => {
-				throw new Error('nyi')
-			},
-			findSlices: async () => [],
-			setSliceReadyForAgent: async () => {},
-			setSliceBlockers: async () => {},
-			markSliceImplemented: async () => {},
-			markSliceAudited: async () => {},
-			finalizeSlice: async () => {},
-			abortSlice: async () => {},
-			updateSliceMetadata: async () => {},
-			...overrides,
+		const finalize = fixture.storage.finalizeChange.bind(fixture.storage)
+		fixture.storage.finalizeChange = async (id) => {
+			await finalize(id)
+			closed.change.push(id)
 		}
-		return { storage, closed }
+		return { storage: fixture.storage, closed }
 	}
 
 	function fakeGit(): { git: GitOps; calls: string[] } {
@@ -204,7 +199,7 @@ if (import.meta.vitest) {
 
 	describe('runCloseOut', () => {
 		test('Change + pr:false: host-merges Change branch to targetBranch, finalizes the Change, retains branch on never', async () => {
-			const { storage, closed } = fakeStorage()
+			const { storage, closed } = await storageFixture()
 			const { git, calls } = fakeGit()
 			const { gh } = recordingGhOps()
 			await runCloseOut(
@@ -218,15 +213,17 @@ if (import.meta.vitest) {
 		})
 
 		test('merge conflict preflight stops legacy Close-out merge before checkout', async () => {
-			const { storage, closed } = fakeStorage()
+			const { storage, closed } = await storageFixture()
 			const { git, calls } = fakeGit()
 			git.mergeConflictPreflight = async () => ({ ok: false, files: ['README.md'], messages: 'CONFLICT (content): README.md' })
 			const { gh } = recordingGhOps()
 
-			await expect(runCloseOut(
-				{ kind: 'change', id: '3', changeBranch: '3-feat', targetBranch: 'release/1.2', title: 'Feat' },
-				{ storage, git, gh, log: () => {}, config: { pr: false, deleteBranch: 'never', mergeNoVerify: false } },
-			)).rejects.toThrow(/README\.md/)
+			await expect(
+				runCloseOut(
+					{ kind: 'change', id: '3', changeBranch: '3-feat', targetBranch: 'release/1.2', title: 'Feat' },
+					{ storage, git, gh, log: () => {}, config: { pr: false, deleteBranch: 'never', mergeNoVerify: false } },
+				),
+			).rejects.toThrow(/README\.md/)
 
 			expect(calls).not.toContain('checkout(release/1.2)')
 			expect(calls).not.toContain('mergeNoFf(3-feat)')
@@ -234,7 +231,7 @@ if (import.meta.vitest) {
 		})
 
 		test('prompt policy is coerced to never in auto Close-out', async () => {
-			const { storage } = fakeStorage()
+			const { storage } = await storageFixture()
 			const { git, calls } = fakeGit()
 			const { gh } = recordingGhOps()
 			await runCloseOut(
@@ -245,7 +242,7 @@ if (import.meta.vitest) {
 		})
 
 		test('Change + pr:true, existing draft PR logs guidance and does not create or ready it', async () => {
-			const { storage } = fakeStorage()
+			const { storage } = await storageFixture()
 			const { git } = fakeGit()
 			const logs: string[] = []
 			const { gh, calls } = recordingGhOps({
@@ -260,7 +257,7 @@ if (import.meta.vitest) {
 		})
 
 		test('Change + pr:true, closed unmerged PR exists: creates a new non-draft PR', async () => {
-			const { storage } = fakeStorage()
+			const { storage } = await storageFixture()
 			const { git } = fakeGit()
 			const { gh, calls } = recordingGhOps({
 				findAnyPrByHead: async () => ({ number: 21, state: 'CLOSED' }),
@@ -274,7 +271,7 @@ if (import.meta.vitest) {
 		})
 
 		test('Change + pr:true, PR does not exist: creates non-draft PR against targetBranch', async () => {
-			const { storage } = fakeStorage()
+			const { storage } = await storageFixture()
 			const { git } = fakeGit()
 			const { gh, calls } = recordingGhOps({
 				findAnyPrByHead: async () => null,

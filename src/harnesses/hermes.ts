@@ -10,7 +10,19 @@ function profileArgs(profile: string | null | undefined): string[] {
 }
 
 function hermesPrintArgs(args: HarnessSpawnPrintArgs): string[] {
-	return [...profileArgs(args.profile), 'chat', '--query-file', '-', '--oneshot', '--format', 'stream-json', '--source', 'tool', '--yolo', ...modelArgs(args.model)]
+	return [
+		...profileArgs(args.profile),
+		'chat',
+		'--query-file',
+		'-',
+		'--oneshot',
+		'--format',
+		'stream-json',
+		'--source',
+		'tool',
+		'--yolo',
+		...modelArgs(args.model),
+	]
 }
 
 function hermesInteractiveArgs(args: HarnessSpawnInteractiveArgs): string[] {
@@ -49,16 +61,41 @@ if (import.meta.vitest) {
 	const { describe, test, expect } = import.meta.vitest
 	describe('hermesHarness', () => {
 		test('omits only nullish model/profile argv values', () => {
-			expect(hermesPrintArgs({ model: null, prompt: 'query', cwd: '/tmp/x', logStream: process.stdout })).toEqual(['chat', '--query-file', '-', '--oneshot', '--format', 'stream-json', '--source', 'tool', '--yolo'])
+			expect(hermesPrintArgs({ model: null, prompt: 'query', cwd: '/tmp/x', logStream: process.stdout })).toEqual([
+				'chat',
+				'--query-file',
+				'-',
+				'--oneshot',
+				'--format',
+				'stream-json',
+				'--source',
+				'tool',
+				'--yolo',
+			])
 			expect(hermesInteractiveArgs({ model: null, profile: null, systemPrompt: 'sys', cwd: '/tmp/x' })).toEqual(['chat', '--cli'])
 		})
 		test('preserves literal empty model/profile values', () => {
-			expect(hermesInteractiveArgs({ model: '', profile: '', systemPrompt: 'sys', cwd: '/tmp/x' })).toEqual(['--profile', '', 'chat', '--cli', '--model', ''])
+			expect(hermesInteractiveArgs({ model: '', profile: '', systemPrompt: 'sys', cwd: '/tmp/x' })).toEqual([
+				'--profile',
+				'',
+				'chat',
+				'--cli',
+				'--model',
+				'',
+			])
 		})
 		test('passes named profiles to both interactive and print', () => {
-			expect(hermesInteractiveArgs({ model: null, profile: 'named profile', systemPrompt: 'sys', cwd: '/tmp/x' }).slice(0, 3)).toEqual(['--profile', 'named profile', 'chat'])
-			expect(hermesPrintArgs({ model: null, profile: 'named profile', prompt: 'query', cwd: '/tmp/x', logStream: process.stdout }).slice(0, 3)).toEqual(['--profile', 'named profile', 'chat'])
+			expect(
+				hermesInteractiveArgs({ model: null, profile: 'named profile', systemPrompt: 'sys', cwd: '/tmp/x' }).slice(0, 3),
+			).toEqual(['--profile', 'named profile', 'chat'])
+			expect(
+				hermesPrintArgs({ model: null, profile: 'named profile', prompt: 'query', cwd: '/tmp/x', logStream: process.stdout }).slice(
+					0,
+					3,
+				),
+			).toEqual(['--profile', 'named profile', 'chat'])
 		})
-		test('sets only the ephemeral system-prompt variable', () => expect(hermesInteractiveEnv({ BASE: 'kept' }, 'sys')).toEqual({ BASE: 'kept', HERMES_EPHEMERAL_SYSTEM_PROMPT: 'sys' }))
+		test('sets only the ephemeral system-prompt variable', () =>
+			expect(hermesInteractiveEnv({ BASE: 'kept' }, 'sys')).toEqual({ BASE: 'kept', HERMES_EPHEMERAL_SYSTEM_PROMPT: 'sys' }))
 	})
 }

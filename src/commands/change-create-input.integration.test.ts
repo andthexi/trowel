@@ -4,7 +4,9 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 
-import { describe, expect, test } from 'vitest'
+import { afterEach, beforeEach, describe, expect, test } from 'vitest'
+
+import { FixtureLifetime } from '../test-utils/fixture-lifetime.ts'
 
 const exec = promisify(execFile)
 const cli = path.resolve(import.meta.dirname, '../main.ts')
@@ -27,8 +29,7 @@ async function snapshotTree(root: string): Promise<Record<string, string>> {
 			if (entry.isDirectory()) {
 				snapshot[relative] = 'directory'
 				await visit(fullPath, relative)
-			}
-			else if (entry.isSymbolicLink()) snapshot[relative] = `symlink:${await readlink(fullPath)}`
+			} else if (entry.isSymbolicLink()) snapshot[relative] = `symlink:${await readlink(fullPath)}`
 			else snapshot[relative] = (await readFile(fullPath)).toString('base64')
 		}
 	}
@@ -36,8 +37,9 @@ async function snapshotTree(root: string): Promise<Record<string, string>> {
 	return snapshot
 }
 
-async function createPublicRunnerFixture(config = defaultConfig) {
+async function createPublicRunnerFixture(config: string, lifetime: FixtureLifetime) {
 	const root = await mkdtemp(path.join(tmpdir(), 'trowel-create-input-public-'))
+	lifetime.cleanup(() => rm(root, { recursive: true, force: true }))
 	const projectRoot = path.join(root, 'project')
 	const home = path.join(root, 'home')
 	const harnessBin = path.join(root, 'harness-bin')
@@ -83,29 +85,56 @@ function runPublicCreate(fixture: Awaited<ReturnType<typeof createPublicRunnerFi
 // Parser variants belong in the unit suite. These cases cover the real CLI boundaries.
 const cliCases = [
 	{ name: 'malformed JSON', raw: '{invalid input', error: /change create JSON/i, config: defaultConfig, channel: 'positional' as const },
-	{ name: 'self-cycle', raw: createSpec([{ title: 'A', body: 'a', blockedBy: [0], readyForAgent: true }]), error: /self-reference/i, config: defaultConfig, channel: 'stdin' as const },
+	{
+		name: 'self-cycle',
+		raw: createSpec([{ title: 'A', body: 'a', blockedBy: [0], readyForAgent: true }]),
+		error: /self-reference/i,
+		config: defaultConfig,
+		channel: 'stdin' as const,
+	},
 ]
 
 describe('change create input (integration)', () => {
-	test.each(cliCases)(
-		'public create rejects $name via $channel without writing project, config, store, git, or harness state', async ({ raw, error, config, channel }) => {
-		const fixture = await createPublicRunnerFixture(config)
-		try {
-			const before = await snapshotTree(fixture.projectRoot)
-			const branchBefore = await fixture.git('branch', '--show-current')
-			const headBefore = await fixture.git('rev-parse', 'HEAD')
-			const result = runPublicCreate(fixture, raw, channel)
+	describe.each(cliCases)('public input $name via $channel', ({ name, raw, error, config, channel }) => {
+		const lifetime = new FixtureLifetime()
+		let fixture: Awaited<ReturnType<typeof createPublicRunnerFixture>>,
+			before: Awaited<ReturnType<typeof snapshotTree>>,
+			branchBefore: string,
+			headBefore: string
+		beforeEach(async (context) => {
+			await lifetime.begin(context.signal)
+			await lifetime.run(async () => {
+				const started = performance.now()
+				fixture = await createPublicRunnerFixture(config, lifetime)
+				expect(performance.now() - started, 'real CLI rejection fixture exceeded original 5000ms').toBeLessThanOrEqual(5000)
+			})
+		})
+		beforeEach(() =>
+			lifetime.run(async () => {
+				const started = performance.now()
+				before = await snapshotTree(fixture.projectRoot)
+				branchBefore = await fixture.git('branch', '--show-current')
+				headBefore = await fixture.git('rev-parse', 'HEAD')
+				expect(performance.now() - started, 'original rejection snapshot exceeded original 5000ms').toBeLessThanOrEqual(5000)
+			}),
+		)
+		afterEach(() => lifetime.drain())
+		test(`public create rejects ${name} via ${channel} without writing project, config, store, git, or harness state`, () =>
+			lifetime.run(async () => {
+				const result = runPublicCreate(fixture, raw, channel)
 
-			expect(result.status, result.stderr).toBe(1)
-			expect(result.stderr).toMatch(error)
-			expect(await snapshotTree(fixture.projectRoot)).toEqual(before)
-			expect(await fixture.git('branch', '--show-current')).toBe(branchBefore)
-			expect(await fixture.git('rev-parse', 'HEAD')).toBe(headBefore)
-			expect(await readFile(path.join(fixture.projectRoot, '.trowel', 'workflow.json'), 'utf8')).toBe('preserve configured store bytes\n')
-			expect(await readFile(path.join(fixture.projectRoot, '.trowel', 'lock'), 'utf8')).toBe('preserve existing coordination bytes\n')
-			await expect(readFile(fixture.harnessMarker, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
-		} finally {
-			await fixture.cleanup()
-		}
+				expect(result.status, result.stderr).toBe(1)
+				expect(result.stderr).toMatch(error)
+				expect(await snapshotTree(fixture.projectRoot)).toEqual(before)
+				expect(await fixture.git('branch', '--show-current')).toBe(branchBefore)
+				expect(await fixture.git('rev-parse', 'HEAD')).toBe(headBefore)
+				expect(await readFile(path.join(fixture.projectRoot, '.trowel', 'workflow.json'), 'utf8')).toBe(
+					'preserve configured store bytes\n',
+				)
+				expect(await readFile(path.join(fixture.projectRoot, '.trowel', 'lock'), 'utf8')).toBe(
+					'preserve existing coordination bytes\n',
+				)
+				await expect(readFile(fixture.harnessMarker, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
+			}))
 	})
 })

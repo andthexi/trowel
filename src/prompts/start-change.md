@@ -136,9 +136,9 @@ Good implementation-detail rows include material choices about:
 Present the implementation-detail decision table in chat:
 
 ```md
-| # | Area | Decision / question | Recommended answer | Confidence | Rationale | Record in |
-|---|------|---------------------|--------------------|------------|-----------|-----------|
-| 1 | API  | Should old inputs be accepted? | No legacy alias. | High | The concept lock removed aliases. | Change body: Implementation Decisions |
+| #   | Area | Decision / question            | Recommended answer | Confidence | Rationale                         | Record in                             |
+| --- | ---- | ------------------------------ | ------------------ | ---------- | --------------------------------- | ------------------------------------- |
+| 1   | API  | Should old inputs be accepted? | No legacy alias.   | High       | The concept lock removed aliases. | Change body: Implementation Decisions |
 ```
 
 Rules for the table:
@@ -233,11 +233,11 @@ When the Change body is locked, break it into **vertical slices**.
 Present the proposed slices as a **markdown table** for the user to review:
 
 ```md
-| # | Title              | Type | Blocked by | Summary                                  |
-|---|--------------------|------|------------|------------------------------------------|
-| 0 | Rename Foo type    | AFK  | —          | Rename Foo to Bar in src/types.ts        |
-| 1 | Update callsites   | AFK  | 0          | Update all imports/uses across the repo  |
-| 2 | Release notes      | HITL | 1          | Draft user-facing changelog entry        |
+| #   | Title            | Type | Blocked by | Summary                                 |
+| --- | ---------------- | ---- | ---------- | --------------------------------------- |
+| 0   | Rename Foo type  | AFK  | —          | Rename Foo to Bar in src/types.ts       |
+| 1   | Update callsites | AFK  | 0          | Update all imports/uses across the repo |
+| 2   | Release notes    | HITL | 1          | Draft user-facing changelog entry       |
 ```
 
 Keep slice-breakdown review separate from the implementation-detail decision table. Ask the user:

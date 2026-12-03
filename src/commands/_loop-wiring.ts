@@ -74,15 +74,23 @@ export async function buildLoopWiring(): Promise<LoopWiring> {
 		return { commits }
 	}
 
-	const makeSpawnTurnFor = (scopeId: string) => async (args: { role: Role; slice?: ClassifiedSlice; change?: Pick<Change, 'id' | 'title' | 'body'>; branch: string; turnIn: TurnIn }) =>
-		spawnTurn(args, {
-			changeId: scopeId,
-			projectRoot,
-			copyToWorktree: config.turn.copyToWorktree,
-			git,
-			runAgent,
-			log,
-		})
+	const makeSpawnTurnFor =
+		(scopeId: string) =>
+		async (args: {
+			role: Role
+			slice?: ClassifiedSlice
+			change?: Pick<Change, 'id' | 'title' | 'body'>
+			branch: string
+			turnIn: TurnIn
+		}) =>
+			spawnTurn(args, {
+				changeId: scopeId,
+				projectRoot,
+				copyToWorktree: config.turn.copyToWorktree,
+				git,
+				runAgent,
+				log,
+			})
 
 	const loopConfig = {
 		pr: config.ship.pr.slice,
@@ -95,27 +103,34 @@ export async function buildLoopWiring(): Promise<LoopWiring> {
 	}
 
 	const runEntityLoopFor = async (entity: LoopEntity, opts: { loop?: boolean } = {}): Promise<void> => {
-		await runEntityLoop(entity, {
-			storage,
-			git,
-			gh,
-			spawnTurn: makeSpawnTurnFor(entity.id),
-			log,
-			config: loopConfig,
-			projectRoot,
-		}, opts)
+		await runEntityLoop(
+			entity,
+			{
+				storage,
+				git,
+				gh,
+				spawnTurn: makeSpawnTurnFor(entity.id),
+				log,
+				config: loopConfig,
+				projectRoot,
+			},
+			opts,
+		)
 	}
 
 	const runProjectLoopFor = async (opts: { loop?: boolean } = {}): Promise<void> => {
-		await runProjectLoop({
-			storage,
-			git,
-			gh,
-			spawnTurn: (changeId, args) => makeSpawnTurnFor(changeId)(args),
-			log,
-			config: loopConfig,
-			projectRoot,
-		}, opts)
+		await runProjectLoop(
+			{
+				storage,
+				git,
+				gh,
+				spawnTurn: (changeId, args) => makeSpawnTurnFor(changeId)(args),
+				log,
+				config: loopConfig,
+				projectRoot,
+			},
+			opts,
+		)
 	}
 
 	return { config, projectRoot, storage, gh, runEntityLoopFor, runProjectLoop: runProjectLoopFor }
@@ -166,4 +181,3 @@ function logHarnessExitIfFailed(
 ): void {
 	if (exitCode !== 0) log(`[work change-${worktree.changeId} slice-${worktree.branch}] ${harnessKind} exited ${exitCode}; see ${logPath}`)
 }
-

@@ -1,15 +1,22 @@
+import { randomUUID } from 'node:crypto'
+
 import { confirm as inqConfirm, input as inqInput } from '@inquirer/prompts'
 
+import { changeSchema, receiptSchema } from '../../storages/models.ts'
+import { getStorage } from '../../storages/registry.ts'
 import type { Change, DeleteBranchPolicy, Storage } from '../../storages/types.ts'
 import { classifyChange } from '../../utils/change-state.ts'
-import type { GhOps } from '../../utils/gh-ops.ts'
+import { createGhDelivery, type GhOps } from '../../utils/gh-ops.ts'
 import type { GitOps } from '../../utils/git-ops.ts'
-import { withMutationLock } from '../../utils/mutation-lock.ts'
+import { validateJson } from '../../utils/parse-json.ts'
+import { exec } from '../../utils/shell.ts'
 import type { ChangeState } from '../../work/change-types.ts'
 import { cleanupChange, refuseCurrentCleanupBranch } from '../../work/cleanup.ts'
+import { readChangeTerminalEvidence } from '../../work/lifecycle.ts'
 import { classifySlicesForChange } from '../../work/slice-states.ts'
 import type { ClassifiedSlice } from '../../work/slice-types.ts'
-import { buildStorage, exitOnCommandError, loadCommandBase, type CommandBase } from '../runtime.ts'
+import { finishWorkflowAbort } from '../../work/workflow-abort.ts'
+import { exitOnCommandError, loadCommandBase } from '../runtime.ts'
 import { restoreStartingBranch, type OpenPr } from './branch.ts'
 
 type AbortRuntime = {
@@ -189,51 +196,78 @@ async function cleanupAfterAbort(
 	})
 }
 
-function listOpenPrsFor(base: CommandBase): (branch: string) => Promise<OpenPr[]> {
-	return async (branch) => {
-		try {
-			const prs = await base.gh.listOpenPrs({ base: branch })
-			return prs.map((p) => ({ number: p.number, url: p.url ?? '' }))
-		} catch {
-			return []
-		}
-	}
-}
-
-async function buildAbortRuntime(): Promise<{ base: CommandBase; rt: AbortRuntime }> {
-	const base = await loadCommandBase('change abort')
-	const storage = buildStorage(base)
-	return {
-		base,
-		rt: {
-			projectRoot: base.projectRoot,
-			storage,
-			git: base.git,
-			gh: base.gh,
-			pr: base.config.ship.pr,
-			deleteBranchPolicy: base.config.abort.deleteBranch,
-			abortComment: base.config.abort.comment,
-			needsRevisionLabel: base.config.labels.needsRevision,
-			interactive: Boolean(process.stdin.isTTY && process.stdout.isTTY),
-			confirm: (msg) => inqConfirm({ message: msg, default: false }),
-			confirmExact: async (message, expected) => (await inqInput({ message })) === expected,
-			stdout: (s) => process.stdout.write(s),
-			listOpenPrs: listOpenPrsFor(base),
-		},
-	}
-}
-
 export async function abortChange(changeId: string): Promise<void> {
-	const { base, rt } = await buildAbortRuntime()
-	await exitOnCommandError('change abort', () =>
-		withMutationLock(base.projectRoot, () => runAbortChange(changeId, rt)),
-	)
+	await exitOnCommandError('change abort', async () => {
+		const base = await loadCommandBase('change abort'),
+			store = await getStorage(base.config.storage, base.projectRoot, base.projectRoot)
+		const provider = createGhDelivery(async (args) => {
+			try {
+				const result = await exec('gh', args, { cwd: base.projectRoot })
+				return { ok: true, stdout: result.stdout, stderr: result.stderr }
+			} catch (error) {
+				return { ok: false, error: error as Error }
+			}
+		})
+		try {
+			const requestId = await store.withSession(async () => {
+				const change = await store.read(changeSchema, changeId)
+				const terminal = change
+					? readChangeTerminalEvidence(change, await store.readHistory(receiptSchema))
+					: null
+				return terminal?.kind === 'change-abandoned'
+					? validateJson(
+							receiptSchema.pkField.pipe,
+							JSON.stringify(terminal.payload.requestId),
+							'Stored terminal Abort request',
+						)
+					: randomUUID()
+			})
+			await finishWorkflowAbort(
+				{
+					store,
+					provider,
+					mode: 'abort',
+					interactive: Boolean(process.stdin.isTTY && process.stdout.isTTY),
+					stdout: (s) => {
+						process.stdout.write(s)
+					},
+					confirm: (message) => inqConfirm({ message, default: false }),
+					confirmExact: async (message, expected) => (await inqInput({ message })) === expected,
+					closePr: async (record) => {
+						await exec(
+							'gh',
+							[
+								'api',
+								'-X',
+								'PATCH',
+								`repos/${record.providerRepo}/pulls/${record.number}`,
+								'-f',
+								'state=closed',
+							],
+							{ cwd: base.projectRoot },
+						)
+						return provider.readPr(record.providerRepo, Number(record.number))
+					},
+				},
+				changeId,
+				requestId,
+			)
+		} finally {
+			await store.close()
+		}
+	})
 }
 
 if (import.meta.vitest) {
-	const { describe, test, expect } = import.meta.vitest
+	const { afterEach, describe, test, expect } = import.meta.vitest
 	const { recordingGhOps } = await import('../../test-utils/gh-ops-recorder.ts')
 	const { noopGitOps } = await import('../../test-utils/git-ops-fixtures.ts')
+	const { admitWorkflowCallerChange, setupWorkflowStore } = await import('../../test-utils/workflow-store-fixture.ts')
+	const { sliceSchema } = await import('../../storages/models.ts')
+	const fixtures: Awaited<ReturnType<typeof setupWorkflowStore>>[] = []
+	afterEach(async () => {
+		await Promise.all(fixtures.splice(0).map((fixture) => fixture.cleanup()))
+	})
 
 	type FakeStorageState = {
 		change: Change | null
@@ -263,7 +297,7 @@ if (import.meta.vitest) {
 
 	function fakeSlice(overrides: Partial<ClassifiedSlice> = {}): ClassifiedSlice {
 		return {
-			id: 's1',
+			id: '43',
 			title: 'First Slice',
 			body: '',
 			state: 'open',
@@ -273,49 +307,39 @@ if (import.meta.vitest) {
 			readyForAgent: true,
 			needsRevision: false,
 			blockedBy: [],
-			sliceBranch: `change-42/slice-${overrides.id ?? 's1'}-first-slice`,
+			sliceBranch: `change-42/slice-${overrides.id ?? '43'}-first-slice`,
 			prState: null,
 			...overrides,
 		}
 	}
 
-	function fakeStorage(state: FakeStorageState): { storage: Storage; calls: string[] } {
-		const calls: string[] = []
-		const storage: Storage = {
-			createChange: async () => {
-				throw new Error('not implemented')
-			},
-			findChange: async (id) => {
-				calls.push(`findChange(${id})`)
-				return state.change && state.change.id === id ? { ...state.change } : null
-			},
-			listChanges: async () => [],
-			updateChangeMetadata: async () => {},
-			finalizeChange: async () => {},
-			abortChange: async (id) => {
-				calls.push(`abortChange(${id})`)
-				if (state.change && state.change.id === id) state.change.closedAt = new Date().toISOString()
-			},
-			createSlice: async () => {
-				throw new Error('not implemented')
-			},
-			findSlices: async () => {
-				calls.push('findSlices')
-				return state.slices.map((slice) => ({ ...slice }))
-			},
-			updateSliceMetadata: async () => {},
-			setSliceReadyForAgent: async () => {},
-			setSliceBlockers: async () => {},
-			markSliceImplemented: async () => {},
-			markSliceAudited: async () => {},
-			finalizeSlice: async () => {},
-			abortSlice: async (_changeId, sliceId) => {
-				calls.push(`abortSlice(${sliceId})`)
-				const slice = state.slices.find((s) => s.id === sliceId)
-				if (slice) slice.closedAt = new Date().toISOString()
-			},
+	async function storageFixture(state: FakeStorageState) {
+		const fixture = await setupWorkflowStore()
+		fixtures.push(fixture)
+		if (state.change) await admitWorkflowCallerChange(fixture.store, state.change, state.slices)
+		const storage = fixture.storage,
+			calls: string[] = []
+		const find = storage.findChange.bind(storage),
+			slices = storage.findSlices.bind(storage),
+			abort = storage.abortChange.bind(storage),
+			abortSlice = storage.abortSlice.bind(storage)
+		storage.findChange = async (id) => {
+			calls.push(`findChange(${id})`)
+			return find(id)
 		}
-		return { storage, calls }
+		storage.findSlices = async (id) => {
+			calls.push('findSlices')
+			return slices(id)
+		}
+		storage.abortChange = async (id, opts) => {
+			calls.push(`abortChange(${id})`)
+			await abort(id, opts)
+		}
+		storage.abortSlice = async (changeId, sliceId, opts) => {
+			calls.push(`abortSlice(${sliceId})`)
+			await abortSlice(changeId, sliceId, opts)
+		}
+		return { storage, calls, fixture }
 	}
 
 	function fakeGit(state: Partial<GitState> = {}): { git: GitOps; calls: string[]; state: GitState } {
@@ -374,27 +398,36 @@ if (import.meta.vitest) {
 		gitState: GitState
 	}> {
 		const storageState = args.storageState ?? { change: fakeChange(), slices: [] }
-		const { storage, calls: storageCalls } = fakeStorage(storageState)
+		const { storage, calls: storageCalls, fixture } = await storageFixture(storageState)
 		const { git, calls: gitCalls, state: gitState } = fakeGit(args.gitState)
 		const { gh, calls: ghCalls } = recordingGhOps({ findAnyPrByHead: async () => null, ...args.gh })
 		let stdout = ''
-		await runAbortChange('42', {
-			projectRoot: '/tmp/trowel-abort-test-project',
-			storage,
-			git,
-			gh,
-			pr: false,
-			deleteBranchPolicy: 'never',
-			abortComment: 'Closed via trowel',
-			interactive: true,
-			confirm: async () => false,
-			confirmExact: async () => false,
-			stdout: (s) => {
-				stdout += s
-			},
-			listOpenPrs: async () => [],
-			...args.runtime,
-		})
+		try {
+			await runAbortChange('42', {
+				projectRoot: fixture.root,
+				storage,
+				git,
+				gh,
+				pr: false,
+				deleteBranchPolicy: 'never',
+				abortComment: 'Closed via trowel',
+				interactive: true,
+				confirm: async () => false,
+				confirmExact: async () => false,
+				stdout: (s) => {
+					stdout += s
+				},
+				listOpenPrs: async () => [],
+				...args.runtime,
+			})
+		} finally {
+			if (storageState.change) {
+				const persisted = await fixture.store.read(changeSchema, storageState.change.id)
+				storageState.change.closedAt = persisted!.closedAt
+			}
+			for (const slice of storageState.slices)
+				slice.closedAt = (await fixture.store.read(sliceSchema, slice.id))!.closedAt
+		}
 		return { storageState, storageCalls, gitCalls, ghCalls, stdout, gitState }
 	}
 
@@ -460,8 +493,8 @@ if (import.meta.vitest) {
 		})
 
 		test('open Change: closes open Slice PRs without merging, closes records, and cleans local branches under abort policy', async () => {
-			const slice = fakeSlice({ id: 's1', title: 'First Slice' })
-			const sliceBranch = 'change-42/slice-s1-first-slice'
+			const slice = fakeSlice({ id: '43', title: 'First Slice' })
+			const sliceBranch = 'change-42/slice-43-first-slice'
 			const { storageState, storageCalls, gitCalls, ghCalls } = await runAbortChangeWith({
 				storageState: { change: fakeChange(), slices: [slice] },
 				gitState: { branches: new Set(['main', 'change-42-feature', sliceBranch]) },
@@ -471,7 +504,7 @@ if (import.meta.vitest) {
 
 			expect(ghCalls).toContainEqual(['closePr', 10, { comment: 'Closed via trowel' }])
 			expect(ghCalls.map((call) => call[0])).not.toContain('mergePr')
-			expect(storageCalls).toContain('abortSlice(s1)')
+			expect(storageCalls).toContain('abortSlice(43)')
 			expect(storageCalls).toContain('abortChange(42)')
 			expect(storageState.change!.closedAt).not.toBeNull()
 			expect(gitCalls).toContain('deleteBranch(change-42-feature)')
@@ -485,7 +518,7 @@ if (import.meta.vitest) {
 			const { ghCalls } = await runAbortChangeWith({
 				storageState: {
 					change: fakeChange(),
-					slices: [fakeSlice({ id: 's1', sliceBranch: storedSliceBranch })],
+					slices: [fakeSlice({ id: '43', sliceBranch: storedSliceBranch })],
 				},
 				gh: {
 					listOpenPrs: async () => [
@@ -504,7 +537,7 @@ if (import.meta.vitest) {
 
 		test('ready Change: closes any open Slice PRs, closes the Change, and does not touch already-done slice records', async () => {
 			const doneSlice = fakeSlice({
-				id: 's1',
+				id: '43',
 				state: 'done',
 				closedAt: '2026-06-04T00:00:00.000Z',
 				readyForAgent: false,
@@ -513,7 +546,7 @@ if (import.meta.vitest) {
 				storageState: { change: fakeChange(), slices: [doneSlice] },
 				gh: {
 					listOpenPrs: async () => [
-						{ number: 11, headRefName: 'change-42/slice-s1-first-slice', isDraft: false },
+						{ number: 11, headRefName: 'change-42/slice-43-first-slice', isDraft: false },
 					],
 				},
 				runtime: { pr: true },
@@ -540,8 +573,8 @@ if (import.meta.vitest) {
 		})
 
 		test('awaiting-review Change: exact-id confirmation closes Close-out and Slice PRs without merging before cleanup', async () => {
-			const slice = fakeSlice({ id: 's1', title: 'First Slice' })
-			const sliceBranch = 'change-42/slice-s1-first-slice'
+			const slice = fakeSlice({ id: '43', title: 'First Slice' })
+			const sliceBranch = 'change-42/slice-43-first-slice'
 			const { storageCalls, ghCalls } = await runAbortChangeWith({
 				storageState: { change: fakeChange(), slices: [slice] },
 				gh: {
@@ -598,7 +631,7 @@ if (import.meta.vitest) {
 		})
 
 		test('null abort comment closes PRs silently', async () => {
-			const sliceBranch = 'change-42/slice-s1-first-slice'
+			const sliceBranch = 'change-42/slice-43-first-slice'
 			const { ghCalls } = await runAbortChangeWith({
 				storageState: { change: fakeChange(), slices: [fakeSlice()] },
 				gh: { listOpenPrs: async () => [{ number: 10, headRefName: sliceBranch, isDraft: true }] },

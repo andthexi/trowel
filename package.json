@@ -30,7 +30,14 @@
 		"format:check": "prettier --check .",
 		"check": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm test",
 		"test": "vitest run",
+		"test:ci": "node test/run-sectioned.mjs",
+		"test:tooling": "node --test --test-reporter=tap test/run-tests.test.mjs test/run-sectioned.test.mjs",
+		"lint-staged": "lint-staged --concurrent false",
 		"prepare": "husky"
+	},
+	"lint-staged": {
+		"*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}": "eslint --fix",
+		"*": "prettier --write --ignore-unknown"
 	},
 	"commitlint": {
 		"extends": [
@@ -44,6 +51,7 @@
 		"@types/proper-lockfile": "^4.1.4",
 		"eslint": "^10.15.0",
 		"husky": "^9.1.7",
+		"lint-staged": "17.6.0",
 		"prettier": "3.10.1",
 		"typescript": "^5.9.3",
 		"vite": "^8.4.0",
@@ -53,6 +61,7 @@
 	"dependencies": {
 		"@inquirer/prompts": "^8.8.1",
 		"commander": "^14.0.3",
+		"equipped": "5.3.8",
 		"proper-lockfile": "^4.1.2",
 		"tsx": "^4.23.15",
 		"valleyed": "4.5.25"

@@ -2,10 +2,12 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
+import { changeSchema, sliceSchema } from '../storages/models.ts'
 import type { Change, Slice, Storage } from '../storages/types.ts'
 import { createRepoGit, type GitOps } from '../utils/git-ops.ts'
 import { exec } from '../utils/shell.ts'
 import { setupTestRepoWithBare } from './git-repo.ts'
+import { admitWorkflowCallerChange, setupWorkflowStore } from './workflow-store-fixture.ts'
 
 export type LocalSliceMergeFixture = {
 	projectRoot: string
@@ -27,7 +29,7 @@ export async function setupLocalSliceMergeFixture(
 ): Promise<LocalSliceMergeFixture> {
 	const fixture = await setupTestRepoWithBare({ prefix: 'trowel-local-slice-merge-' })
 	const git = createRepoGit(fixture.work)
-	const changeId = opts.changeId ?? 'p1'
+	const changeId = opts.changeId ?? '1'
 	const changeBranch = opts.changeBranch ?? `change-${changeId}-feature`
 	const currentBranch = opts.currentBranch ?? 'main'
 	await createRemoteChangeBranch(fixture.work, changeBranch)
@@ -49,14 +51,50 @@ export async function setupLocalSliceMergeFixture(
 	if (state.slice.sliceBranch !== null && state.slice.sliceBranch !== changeBranch)
 		await createRemoteSliceBranch(fixture.work, state.slice.sliceBranch, changeBranch)
 
+	const repository = await setupWorkflowStore()
+	try {
+		await admitWorkflowCallerChange(repository.store, state.change, [state.slice])
+	} catch (error) {
+		await repository.cleanup()
+		await fixture.cleanup()
+		throw error
+	}
+	const storage = repository.storage
+	const synchronize = async () => {
+		Object.assign(state.change, await repository.store.read(changeSchema, state.change.id))
+		Object.assign(state.slice, await repository.store.read(sliceSchema, state.slice.id))
+	}
+	const finalize = storage.finalizeSlice.bind(storage),
+		implement = storage.markSliceImplemented.bind(storage),
+		audit = storage.markSliceAudited.bind(storage),
+		metadata = storage.updateSliceMetadata.bind(storage)
+	storage.finalizeSlice = async (...args) => {
+		await finalize(...args)
+		await synchronize()
+	}
+	storage.markSliceImplemented = async (...args) => {
+		await implement(...args)
+		await synchronize()
+	}
+	storage.markSliceAudited = async (...args) => {
+		await audit(...args)
+		await synchronize()
+	}
+	storage.updateSliceMetadata = async (...args) => {
+		await metadata(...args)
+		await synchronize()
+	}
 	return {
 		projectRoot: fixture.work,
 		git,
-		storage: localSliceMergeStorage(state),
+		storage,
 		state,
 		commitOnBranch: (branch, file, content) => commitOnBranch(fixture.work, branch, file, content),
 		currentBranch: () => currentBranchName(fixture.work),
-		cleanup: () => fixture.cleanup(),
+		cleanup: async () => {
+			await repository.cleanup()
+			await fixture.cleanup()
+		},
 	}
 }
 
@@ -71,7 +109,7 @@ async function createRemoteSliceBranch(repo: string, branch: string, changeBranc
 }
 
 function testSlice(changeId: string, overrides: Partial<Slice> = {}): Slice {
-	const id = overrides.id ?? 's1'
+	const id = overrides.id ?? '2'
 	return {
 		id,
 		title: 'Implement A',
@@ -83,54 +121,6 @@ function testSlice(changeId: string, overrides: Partial<Slice> = {}): Slice {
 		blockedBy: [],
 		sliceBranch: `change-${changeId}/slice-${id}-implement-a`,
 		...overrides,
-	}
-}
-
-function localSliceMergeStorage(state: { change: Change; slice: Slice }): Storage {
-	return {
-		createChange: async () => ({ id: state.change.id, title: state.change.title }),
-		findChange: async (id) => (id === state.change.id ? { ...state.change } : null),
-		listChanges: async () => [],
-		finalizeChange: async (id) => {
-			if (id !== state.change.id) return
-			state.change.closedAt = new Date().toISOString()
-		},
-		abortChange: async (id) => {
-			if (id !== state.change.id) return
-			state.change.closedAt = new Date().toISOString()
-		},
-		updateChangeMetadata: async (_changeId, patch) => {
-			if (patch.changeBranch !== undefined) state.change.changeBranch = patch.changeBranch
-			if (patch.targetBranch !== undefined) state.change.targetBranch = patch.targetBranch
-		},
-		createSlice: async () => {
-			throw new Error('not used')
-		},
-		findSlices: async (changeId) => (changeId === state.change.id ? [{ ...state.slice }] : []),
-		setSliceReadyForAgent: async (changeId, sliceId, ready) => {
-			if (changeId === state.change.id && sliceId === state.slice.id) state.slice.readyForAgent = ready
-		},
-		setSliceBlockers: async (changeId, sliceId, blockedBy) => {
-			if (changeId === state.change.id && sliceId === state.slice.id) state.slice.blockedBy = blockedBy
-		},
-		markSliceImplemented: async (changeId, sliceId, at) => {
-			if (changeId === state.change.id && sliceId === state.slice.id) state.slice.implementedAt = at
-		},
-		markSliceAudited: async (changeId, sliceId, at) => {
-			if (changeId === state.change.id && sliceId === state.slice.id) state.slice.auditedAt = at
-		},
-		finalizeSlice: async (changeId, sliceId) => {
-			if (changeId === state.change.id && sliceId === state.slice.id)
-				state.slice.closedAt = new Date().toISOString()
-		},
-		abortSlice: async (changeId, sliceId) => {
-			if (changeId === state.change.id && sliceId === state.slice.id)
-				state.slice.closedAt = new Date().toISOString()
-		},
-		updateSliceMetadata: async (_changeId, sliceId, patch) => {
-			if (sliceId !== state.slice.id) return
-			if (patch.sliceBranch !== undefined) state.slice.sliceBranch = patch.sliceBranch
-		},
 	}
 }
 

@@ -1,24 +1,28 @@
 # Reviewer
 
-You are running inside a trowel sandbox as the **Reviewer** for PR feedback.
+You are the **Reviewer** triaging host-provided findings and feedback in read-only mode.
 
-## Your job
+Inspect only the supplied target and evidence. Do not edit, stage, commit, revert, restore, post replies, or change PR/repository state. For each host finding, return a disposition and rationale. `verified` is only a report for a host-selected targeted verification, not proof that verification ran; cite only evidence references supplied by the host. Keep unresolved findings unresolved. New findings do not close existing findings.
 
-1. Read `.trowel/turn-in.json`. It contains exactly one work target:
-    - `slice`: `{ id, title, body }` — present when revising a Slice PR.
-    - `change`: `{ id, title, body }` — present when revising a Close-out PR.
-    - `pr`: `{ number, branch }` — the PR receiving review feedback.
-    - `feedback`: an array of PR review feedback (line-level comments, review summaries, and thread comments), sorted by `createdAt`. Each entry has a `kind` discriminator (`'line' | 'review' | 'thread'`) and `fresh: true | false`.
-2. Read the target and feedback. Prioritize entries with `fresh: true`; use `fresh: false` only as historical context.
-3. Edit code and commit the response on the current branch. Do **not** `git push` — the host handles pushing.
-4. Decide one of:
-    - **You addressed the feedback.** Write `{ "verdict": "ready" }` to `.trowel/turn-out.json`. The host will remove the `needs-revision` label.
-    - **There's nothing actionable in the feedback** (e.g. the review notes don't require code changes, or the requested change is already present). Write `{ "verdict": "no-work-needed", "notes": "<why>" }`. The host will still remove the label.
-    - **You hit your cap or are stuck.** Write `{ "verdict": "partial", "notes": "<why>" }`.
+Write `report.json` with exactly this shape:
 
-## Hard rules
+```json
+{
+	"result": "triage",
+	"summary": "Triage summary.",
+	"dispositions": [
+		{
+			"findingId": "host-supplied-id",
+			"disposition": "unresolved",
+			"rationale": "Requires independent verification."
+		}
+	],
+	"targetedVerification": []
+}
+```
 
-- Never run `gh`. Don't `git push`. The host handles all PR-side operations.
-- If `slice` is present, do not mutate unrelated Slice state or broaden the work beyond that Slice's PR feedback.
-- If `change` is present, revise the Change branch for the Close-out PR feedback without changing Slice lifecycle artifacts.
-- Always write a valid `.trowel/turn-out.json` before exiting. Missing or malformed verdict files are treated as a fatal turn error — the host will skip this target for the rest of the run.
+When the host context kind is `feedback`, also return `feedbackDispositions`: exactly one entry per supplied feedback ID/version, with `feedbackId`, `version`, `disposition` (`acknowledged`, `blocking`, or `unresolved`), `findingIds` (exact host Finding IDs), and a nonempty `rationale`. Empty or missing coverage holds feedback. A blocking entry needs its exact independent Finding; acknowledgement cannot waive unresolved Findings. Do not invent a Finding ID. Candidate-only targeted review may omit this field.
+
+Disposition is `unresolved`, `verified`, or `not-applicable`. Targeted verification entries have `findingId`, `evidenceRefs` (host-known reference identifiers only), and `rationale`. The host verifies reference ownership, freshness, source binding, and evidence before any disposition takes effect.
+
+Do not choose or change operation, revision, source/base bindings, lifecycle state, counters, approval, or external delivery. Nonzero execution or missing/malformed report is not success.

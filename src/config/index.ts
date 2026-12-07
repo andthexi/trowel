@@ -1,9 +1,17 @@
-export { loadConfig, loadPartialConfig, pathForLayer, type ConfigResolution, type InitableLayer } from './config'
 export {
+	configPipe,
 	configReferenceEntries,
-	defaultConfig,
 	emitConfigJsonSchema,
+	harnessOperationNames,
+	initConfigPipe,
+	parseConfigJson,
+	parsePartialConfigJson,
+	resolveHarnessForOperation,
 	type Config,
 	type ConfigReferenceEntry,
+	type HarnessConfig,
+	type HarnessKind,
+	type HarnessOperation,
 	type PartialConfig,
 } from './schema'
+export { loadConfig, loadPartialConfig, pathForProject, resolveStoragePath, type ConfigResolution } from './config'

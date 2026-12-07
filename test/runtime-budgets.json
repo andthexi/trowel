@@ -1,0 +1,14 @@
+{
+	"version": 1,
+	"status": "qualified",
+	"node": "v24.11.0",
+	"pnpm": "12.19.0",
+	"workers": "2",
+	"dependencies": "51a68d98a4d1790c87aef50f92c3e2b8c639c3acb168749e0038989be8d4198c",
+	"lanes": {
+		"module": 18000,
+		"boundary": 758000,
+		"e2e": 22000,
+		"tooling": 510
+	}
+}

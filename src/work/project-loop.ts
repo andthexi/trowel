@@ -394,9 +394,14 @@ async function sleep(ms: number): Promise<void> {
 }
 
 if (import.meta.vitest) {
-	const { describe, test, expect } = import.meta.vitest
+	const { afterEach, describe, test, expect } = import.meta.vitest
 	const { recordingGhOps } = await import('../test-utils/gh-ops-recorder.ts')
 	const { noopGitOps } = await import('../test-utils/git-ops-fixtures.ts')
+	const { admitWorkflowCallerChange, setupWorkflowStore } = await import('../test-utils/workflow-store-fixture.ts')
+	const fixtures: Awaited<ReturnType<typeof setupWorkflowStore>>[] = []
+	afterEach(async () => {
+		await Promise.all(fixtures.splice(0).map((fixture) => fixture.cleanup()))
+	})
 
 	function change(overrides: Partial<Change> = {}): Change {
 		return {
@@ -413,43 +418,31 @@ if (import.meta.vitest) {
 
 	function slice(overrides: Partial<Slice> = {}): Slice {
 		return {
-			id: 's1',
-			title: `Slice ${overrides.id ?? 's1'}`,
+			id: '4',
+			title: `Slice ${overrides.id ?? '4'}`,
 			body: '',
 			closedAt: null,
 			implementedAt: null,
 			auditedAt: null,
 			readyForAgent: true,
 			blockedBy: [],
-			sliceBranch: `change-1/slice-${overrides.id ?? 's1'}`,
+			sliceBranch: `change-1/slice-${overrides.id ?? '4'}`,
 			...overrides,
 		}
 	}
 
-	function storage(changes: Change[], slicesByChange: Record<string, Slice[]>): Storage {
-		return {
-			createChange: async () => ({ id: 'x', title: 'x' }),
-			findChange: async (id) => changes.find((entry) => entry.id === id) ?? null,
-			listChanges: async () => changes,
-			finalizeChange: async () => {},
-			abortChange: async () => {},
-			updateChangeMetadata: async () => {},
-			createSlice: async () => ({ id: 'x', title: 'x' }),
-			findSlices: async (changeId) => slicesByChange[changeId] ?? [],
-			setSliceReadyForAgent: async () => {},
-			setSliceBlockers: async () => {},
-			markSliceImplemented: async () => {},
-			markSliceAudited: async () => {},
-			finalizeSlice: async () => {},
-			abortSlice: async () => {},
-			updateSliceMetadata: async () => {},
-		}
+	async function storage(changes: Change[], slicesByChange: Record<string, Slice[]>): Promise<Storage> {
+		const fixture = await setupWorkflowStore()
+		fixtures.push(fixture)
+		for (const change of changes)
+			await admitWorkflowCallerChange(fixture.store, change, slicesByChange[change.id] ?? [])
+		return fixture.storage
 	}
 
-	function deps(overrides: Partial<ProjectLoopDeps> = {}): ProjectLoopDeps {
+	async function deps(overrides: Partial<ProjectLoopDeps> = {}): Promise<ProjectLoopDeps> {
 		const { gh } = recordingGhOps()
 		return {
-			storage: storage([], {}),
+			storage: await storage([], {}),
 			git: noopGitOps(),
 			gh,
 			spawnTurn: async () => ({ verdict: 'partial', commits: 0 }),
@@ -468,14 +461,14 @@ if (import.meta.vitest) {
 
 	describe('runProjectLoop', () => {
 		test('one-shot drains currently actionable Changes oldest-first', async () => {
-			const old = change({ id: 'old', createdAt: '2026-01-01T00:00:00.000Z', changeBranch: 'change-old' })
-			const newer = change({ id: 'new', createdAt: '2026-01-02T00:00:00.000Z', changeBranch: 'change-new' })
+			const old = change({ id: '1', createdAt: '2026-01-01T00:00:00.000Z', changeBranch: 'change-old' })
+			const newer = change({ id: '3', createdAt: '2026-01-02T00:00:00.000Z', changeBranch: 'change-new' })
 			const calls: string[] = []
 			await runProjectLoop(
-				deps({
-					storage: storage([newer, old], {
-						old: [slice({ id: 's-old', sliceBranch: 'change-old/slice' })],
-						new: [slice({ id: 's-new', sliceBranch: 'change-new/slice' })],
+				await deps({
+					storage: await storage([newer, old], {
+						1: [slice({ id: '2', sliceBranch: 'change-old/slice' })],
+						3: [slice({ id: '4', sliceBranch: 'change-new/slice' })],
 					}),
 					spawnTurn: async (changeId, args) => {
 						calls.push(`${changeId}:${args.slice?.id}`)
@@ -483,12 +476,12 @@ if (import.meta.vitest) {
 					},
 				}),
 			)
-			expect(calls).toEqual(['old:s-old', 'new:s-new'])
+			expect(calls).toEqual(['1:2', '3:4'])
 		})
 
 		test('global branch safety serializes same branch across Changes', async () => {
-			const a = change({ id: 'a', createdAt: '2026-01-01T00:00:00.000Z', changeBranch: 'change-a' })
-			const b = change({ id: 'b', createdAt: '2026-01-02T00:00:00.000Z', changeBranch: 'change-b' })
+			const a = change({ id: '1', createdAt: '2026-01-01T00:00:00.000Z', changeBranch: 'change-a' })
+			const b = change({ id: '3', createdAt: '2026-01-02T00:00:00.000Z', changeBranch: 'change-b' })
 			let releaseFirst!: () => void
 			let firstStarted!: () => void
 			const firstGate = new Promise<void>((resolve) => {
@@ -499,10 +492,10 @@ if (import.meta.vitest) {
 			})
 			const events: string[] = []
 			const running = runProjectLoop(
-				deps({
-					storage: storage([a, b], {
-						a: [slice({ id: 's-a', sliceBranch: 'shared' })],
-						b: [slice({ id: 's-b', sliceBranch: 'shared' })],
+				await deps({
+					storage: await storage([a, b], {
+						1: [slice({ id: '2', sliceBranch: 'shared' })],
+						3: [slice({ id: '4', sliceBranch: 'shared' })],
 					}),
 					config: {
 						pr: false,
@@ -514,7 +507,7 @@ if (import.meta.vitest) {
 					},
 					spawnTurn: async (changeId) => {
 						events.push(`${changeId}:start`)
-						if (changeId === 'a') {
+						if (changeId === '1') {
 							firstStarted()
 							await firstGate
 						}
@@ -524,10 +517,10 @@ if (import.meta.vitest) {
 				}),
 			)
 			await startedGate
-			expect(events).toEqual(['a:start'])
+			expect(events).toEqual(['1:start'])
 			releaseFirst()
 			await running
-			expect(events).toEqual(['a:start', 'a:finish', 'b:start', 'b:finish'])
+			expect(events).toEqual(['1:start', '1:finish', '3:start', '3:finish'])
 		})
 
 		test('runs one Close-out Reviewer claim for a needs-revision Change', async () => {
@@ -542,8 +535,8 @@ if (import.meta.vitest) {
 			})
 			const calls: string[] = []
 			await runProjectLoop(
-				deps({
-					storage: storage([c], {
+				await deps({
+					storage: await storage([c], {
 						3: [slice({ closedAt: '2026-06-04T00:00:00.000Z', readyForAgent: false })],
 					}),
 					git: noopGitOps({ commitsAhead: async () => 1 }),
@@ -578,8 +571,8 @@ if (import.meta.vitest) {
 			})
 			let spawnCalls = 0
 			await runProjectLoop(
-				deps({
-					storage: storage([c], {
+				await deps({
+					storage: await storage([c], {
 						3: [slice({ closedAt: '2026-06-04T00:00:00.000Z', readyForAgent: false })],
 					}),
 					git: noopGitOps({ commitsAhead: async () => 1 }),

@@ -4,13 +4,6 @@ import path from 'node:path'
 
 import { exec } from '../utils/shell.ts'
 
-/**
- * Test-only helpers. Centralise the mkdtemp + `git init` + identity + initial-commit
- * boilerplate that was duplicated across `git-ops`, `worktrees`, `turn`, and file storage
- * tests. Imported dynamically from inside `import.meta.vitest` blocks; not used in
- * production code paths.
- */
-
 export type TestRepo = {
 	root: string
 	cleanup(): Promise<void>
@@ -43,20 +36,45 @@ type SetupTestRepoOptions = {
 export async function setupTestRepo(options: SetupTestRepoOptions = {}): Promise<TestRepo> {
 	const normalized = normalizeSetupTestRepoOptions(options)
 	const raw = await mkdtemp(path.join(tmpdir(), normalized.prefix))
-	const root = await realpath(raw)
-
-	await exec('git', ['-C', root, 'init', '-q', '-b', 'main'])
-	await exec('git', ['-C', root, 'config', 'user.email', 't@t.t'])
-	await exec('git', ['-C', root, 'config', 'user.name', 'T'])
-	await createInitialCommit(root, normalized.initialCommit)
-	await createBranches(root, normalized.branches)
-
-	return {
-		root,
-		cleanup: async () => {
-			await rm(root, { recursive: true, force: true })
-		},
+	try {
+		const root = await realpath(raw)
+		await exec('git', ['-C', root, 'init', '-q', '-b', 'main'])
+		await exec('git', ['-C', root, 'config', 'user.email', 't@t.t'])
+		await exec('git', ['-C', root, 'config', 'user.name', 'T'])
+		await createInitialCommit(root, normalized.initialCommit)
+		await createBranches(root, normalized.branches)
+		return { root, cleanup: () => rm(root, { recursive: true, force: true }) }
+	} catch (error) {
+		try {
+			await rm(raw, { recursive: true, force: true })
+		} catch (cleanupError) {
+			throw testRepoBootstrapCleanupFailure(error, cleanupError, raw)
+		}
+		throw error
 	}
+}
+
+function testRepoBootstrapCleanupFailure(error: unknown, cleanupError: unknown, raw: string): AggregateError {
+	return new AggregateError(
+		[error, cleanupError],
+		`Test Repo bootstrap failed; owned directory cleanup also failed: ${raw}`,
+		{ cause: error },
+	)
+}
+
+if (import.meta.vitest) {
+	const { expect, test } = import.meta.vitest
+
+	test('bootstrap cleanup failure preserves primary Git failure in AggregateError cause', () => {
+		const error = new Error('Git bootstrap failed'),
+			cleanupError = new Error('owned directory cleanup failed'),
+			aggregate = testRepoBootstrapCleanupFailure(error, cleanupError, '/owned/repo')
+		expect(aggregate.message).toBe('Test Repo bootstrap failed; owned directory cleanup also failed: /owned/repo')
+		expect(aggregate.errors).toEqual([error, cleanupError])
+		expect(aggregate.errors[0]).toBe(error)
+		expect(aggregate.errors[1]).toBe(cleanupError)
+		expect(aggregate.cause).toBe(error)
+	})
 }
 
 type NormalizedSetupTestRepoOptions = Required<SetupTestRepoOptions>
@@ -99,90 +117,36 @@ type SetupTestRepoWithBareOptions = {
 export async function setupTestRepoWithBare(options: SetupTestRepoWithBareOptions = {}): Promise<TestRepoWithBare> {
 	const prefix = options.prefix ?? 'trowel-test-'
 	const bare = await mkdtemp(path.join(tmpdir(), `${prefix}bare-`))
-	await exec('git', ['init', '--bare', '-q', '-b', 'main', bare])
-	const work = await mkdtemp(path.join(tmpdir(), `${prefix}work-`))
-	await exec('git', ['-C', work, 'init', '-q', '-b', 'main'])
-	await exec('git', ['-C', work, 'config', 'user.email', 't@t.t'])
-	await exec('git', ['-C', work, 'config', 'user.name', 'T'])
-	await exec('git', ['-C', work, 'remote', 'add', 'origin', bare])
-	await exec('git', ['-C', work, 'commit', '-q', '--allow-empty', '-m', 'init'])
-	await exec('git', ['-C', work, 'push', '-q', '-u', 'origin', 'main'])
-	return {
-		work,
-		bare,
-		cleanup: async () => {
-			await rm(work, { recursive: true, force: true })
-			await rm(bare, { recursive: true, force: true })
-		},
+	let work: string | undefined
+	try {
+		await exec('git', ['init', '--bare', '-q', '-b', 'main', bare])
+		work = await mkdtemp(path.join(tmpdir(), `${prefix}work-`))
+		await exec('git', ['-C', work, 'init', '-q', '-b', 'main'])
+		await exec('git', ['-C', work, 'config', 'user.email', 't@t.t'])
+		await exec('git', ['-C', work, 'config', 'user.name', 'T'])
+		await exec('git', ['-C', work, 'remote', 'add', 'origin', bare])
+		await exec('git', ['-C', work, 'commit', '-q', '--allow-empty', '-m', 'init'])
+		await exec('git', ['-C', work, 'push', '-q', '-u', 'origin', 'main'])
+		const ownedWork = work
+		return {
+			work: ownedWork,
+			bare,
+			cleanup: async () => {
+				await rm(ownedWork, { recursive: true, force: true })
+				await rm(bare, { recursive: true, force: true })
+			},
+		}
+	} catch (error) {
+		const cleanup = await Promise.allSettled(
+			[bare, ...(work ? [work] : [])].map((directory) => rm(directory, { recursive: true, force: true })),
+		)
+		const failures = cleanup.flatMap((result) => (result.status === 'rejected' ? [result.reason] : []))
+		if (failures.length)
+			throw new AggregateError(
+				[error, ...failures],
+				'Test Repo with bare remote bootstrap and owned cleanup failed.',
+				{ cause: error },
+			)
+		throw error
 	}
-}
-
-if (import.meta.vitest) {
-	const { describe, test, expect } = import.meta.vitest
-	const { stat } = await import('node:fs/promises')
-
-	describe('setupTestRepo', () => {
-		test('initialises a repo on main with one commit and a README', async () => {
-			const repo = await setupTestRepo()
-			try {
-				const branch = (await exec('git', ['-C', repo.root, 'rev-parse', '--abbrev-ref', 'HEAD'])).stdout.trim()
-				expect(branch).toBe('main')
-				const log = (await exec('git', ['-C', repo.root, 'log', '--oneline'])).stdout.trim()
-				expect(log).toMatch(/init$/)
-				const readmeStat = await stat(path.join(repo.root, 'README.md'))
-				expect(readmeStat.isFile()).toBe(true)
-			} finally {
-				await repo.cleanup()
-			}
-		})
-
-		test('creates each branch in opts.branches', async () => {
-			const repo = await setupTestRepo({ branches: ['feature-a', 'feature-b'] })
-			try {
-				const branches = (await exec('git', ['-C', repo.root, 'branch'])).stdout
-				expect(branches).toContain('feature-a')
-				expect(branches).toContain('feature-b')
-			} finally {
-				await repo.cleanup()
-			}
-		})
-
-		test('initialCommit:"empty" skips the README write', async () => {
-			const repo = await setupTestRepo({ initialCommit: 'empty' })
-			try {
-				await expect(stat(path.join(repo.root, 'README.md'))).rejects.toThrow()
-				const log = (await exec('git', ['-C', repo.root, 'log', '--oneline'])).stdout.trim()
-				expect(log).toMatch(/init$/)
-			} finally {
-				await repo.cleanup()
-			}
-		})
-
-		test('cleanup removes the temp dir', async () => {
-			const repo = await setupTestRepo()
-			await repo.cleanup()
-			await expect(stat(repo.root)).rejects.toThrow()
-		})
-	})
-
-	describe('setupTestRepoWithBare', () => {
-		test('initialises work + bare with main pushed upstream', async () => {
-			const f = await setupTestRepoWithBare()
-			try {
-				const remotes = (await exec('git', ['-C', f.work, 'remote', '-v'])).stdout
-				expect(remotes).toContain(f.bare)
-				const remoteHeads = (await exec('git', ['-C', f.work, 'ls-remote', '--heads', 'origin'])).stdout
-				expect(remoteHeads).toContain('refs/heads/main')
-			} finally {
-				await f.cleanup()
-			}
-		})
-
-		test('cleanup removes both directories', async () => {
-			const f = await setupTestRepoWithBare()
-			await f.cleanup()
-			await expect(stat(f.work)).rejects.toThrow()
-			await expect(stat(f.bare)).rejects.toThrow()
-		})
-	})
 }

@@ -27,21 +27,20 @@ export function getHarness(kind: string): HarnessAdapter {
 }
 
 export function getConfiguredHarness(config: { harness: HarnessConfig }): ConfiguredHarness {
-	const kind = config.harness.type as HarnessKind
-	const adapter = getHarness(kind)
-	const options = config.harness[kind]
+	const binding = config.harness
+	const adapter = getHarness(binding.type)
 	return {
 		name: adapter.name,
 		spawnPrint: (args: HarnessRuntimePrintArgs) =>
-			adapter.spawnPrint({ ...args, model: options.model, ...profileOption(kind, options) }),
+			adapter.spawnPrint({ ...args, model: binding.model, ...profileOption(binding) }),
 		spawnInteractive: (args: HarnessRuntimeInteractiveArgs) =>
-			adapter.spawnInteractive({ ...args, model: options.model, ...profileOption(kind, options) }),
+			adapter.spawnInteractive({ ...args, model: binding.model, ...profileOption(binding) }),
 		detectVersion: () => adapter.detectVersion(),
 	}
 }
 
-function profileOption(kind: HarnessKind, options: HarnessConfig[HarnessKind]): { profile?: string | null } {
-	return kind === 'hermes' ? { profile: (options as HarnessConfig['hermes']).profile } : {}
+function profileOption(binding: HarnessConfig): { profile?: string | null } {
+	return binding.type === 'hermes' ? { profile: binding.profile } : {}
 }
 
 if (import.meta.vitest) {
@@ -59,30 +58,25 @@ if (import.meta.vitest) {
 			expect(() => getHarness('cursor')).toThrow(/No agent harness registered/)
 		})
 
-		test.each(['claude', 'codex', 'pi', 'hermes'] as const)(
-			'binds only the selected %s model for runtime callers',
-			async (kind) => {
-				const options = {
-					claude: { model: 'claude-only' },
-					codex: { model: 'codex-only' },
-					pi: { model: 'pi-only' },
-					hermes: { model: 'hermes-only', profile: 'named profile' },
-				}
-				const config = { harness: { type: kind, ...options } }
-				const adapter = harnessFactories[kind]
-				const spawn = vi
-					.spyOn(adapter, 'spawnPrint')
-					.mockResolvedValue({ child: null as never, waitForExit: Promise.resolve(0) })
-				try {
-					const bound = getConfiguredHarness(config)
-					await bound.spawnPrint({ prompt: 'prompt', cwd: '/tmp', logStream: process.stdout })
-					const args = spawn.mock.calls[0]![0]
-					expect(args.model).toBe(options[kind].model)
-					expect(args.profile).toBe(kind === 'hermes' ? 'named profile' : undefined)
-				} finally {
-					spawn.mockRestore()
-				}
-			},
-		)
+		test.each([
+			[{ type: 'claude', model: null }, 'claude'],
+			[{ type: 'codex', model: 'codex-only' }, 'codex'],
+			[{ type: 'pi', model: 'pi-only' }, 'pi'],
+			[{ type: 'hermes', model: 'hermes-only', profile: 'named profile' }, 'hermes'],
+		] as const)('binds the selected flat %s harness', async (harness, kind) => {
+			const adapter = harnessFactories[kind]
+			const spawn = vi
+				.spyOn(adapter, 'spawnPrint')
+				.mockResolvedValue({ child: null as never, waitForExit: Promise.resolve(0) })
+			try {
+				const bound = getConfiguredHarness({ harness })
+				await bound.spawnPrint({ prompt: 'prompt', cwd: '/tmp', logStream: process.stdout })
+				const args = spawn.mock.calls[0]![0]
+				expect(args.model).toBe(harness.model)
+				expect(args.profile).toBe(kind === 'hermes' ? 'named profile' : undefined)
+			} finally {
+				spawn.mockRestore()
+			}
+		})
 	})
 }

@@ -1,7 +1,3 @@
-import type { Config } from '../config'
-import type { GhOps } from '../utils/gh-ops'
-import type { GitOps } from '../utils/git-ops'
-
 export type CreateChange = {
 	title: string
 	body: string
@@ -39,20 +35,10 @@ type CreatedChange = Pick<Change, 'id' | 'title'>
 type CreatedSlice = Pick<Slice, 'id' | 'title'>
 export type ChangeMetadataPatch = Partial<Pick<Change, 'targetBranch' | 'changeBranch'>>
 export type SliceMetadataPatch = Partial<Pick<Slice, 'sliceBranch'>>
-
 export type DeleteBranchPolicy = 'always' | 'never' | 'prompt'
 export type ShipMergeMethod = 'merge' | 'squash' | 'rebase'
 
-export type StorageDeps = {
-	gh: GhOps
-	changesDir: string
-	labels: Config['labels']
-	git: GitOps
-}
-
 type AbortOptions = { comment?: string }
-
-export type StorageFactory = (deps: StorageDeps) => Storage
 
 export interface Storage {
 	// Change lifecycle
@@ -74,3 +60,36 @@ export interface Storage {
 	abortSlice(changeId: string, sliceId: string, opts?: AbortOptions): Promise<void>
 	updateSliceMetadata(changeId: string, sliceId: string, patch: SliceMetadataPatch): Promise<void>
 }
+
+export type {
+	AttemptRecord,
+	AssessmentRecord,
+	CandidateRecord,
+	DecisionRecord,
+	ExecutionRecord,
+	FailureEpisodeRecord,
+	FeedbackRecord,
+	FindingRecord,
+	GateRecord,
+	GrantRecord,
+	GrillRecord,
+	LaneRecord,
+	OperationRecord,
+	OutputChunkRecord,
+	ProposalRecord,
+	PullRequestRecord,
+	ReceiptRecord,
+	ReplyRecord,
+	ResourceRecord,
+	RevisionRecord,
+	ShippingRequestRecord,
+	SliceRecord,
+	StoreRecord,
+	StorageSchema,
+	StoredRecord,
+	WorkflowRecord,
+} from './models.ts'
+export { maximumOutputChunkBytes, storageFormatVersion, storageSchemas, validateStoredRecord } from './models.ts'
+export { createWorkflowStore, workflowStorePath } from './implementations/json/index.ts'
+export type { WorkflowStoreIdentity, WorkflowStoreOptions, RepositoryErrorCode } from './workflow-store.ts'
+export { WorkflowRepositoryError, WorkflowStore } from './workflow-store.ts'

@@ -1,103 +1,102 @@
 # trowel
 
-Personal CLI for orchestrating Change-driven repository work — start, slice, and finish — across any git project.
+Personal CLI for Change-driven repository work—grill a request, manage Slices, and finish a Change—or use a foreground Lane for human-led work in a managed Git worktree.
 
-## Development
+## Requirements and development
 
-Use pnpm 12.19.0 and Node >=24.11.0 for development. The source-run CLI requires Node >=20.19.0; it does not need a bundling or publishing step.
+Use Node.js 24.11.0 or newer and pnpm 12.19.0. The package declares those development-engine requirements; `trowel doctor` checks Node >=24.11.0. The source CLI runs through `bin/trowel`, which invokes the checkout's local `tsx` against `src/main.ts`; no bundle step is used. The checkout installer `bash scripts/install.sh` resolves its own checkout, checks local prerequisites, then runs `npm link` there. It does not install a registry package. No global link is created by the commands below.
 
-- `pnpm install --frozen-lockfile` installs the locked dependencies and prepares Husky.
-- `pnpm check` checks formatting, lint, types, and tests without rewriting source.
-- `pnpm format` and `pnpm lint:fix` apply formatting and lint fixes explicitly.
-- `pnpm build` remains a compatibility alias for `pnpm typecheck`; it emits no artifacts.
-- Pre-commit runs `pnpm check`; commit-msg enforces Conventional Commits.
+- `pnpm install --frozen-lockfile` uses the lockfile. Dependency lifecycle scripts may be blocked by pnpm's build-script policy; review the actual pnpm result and approve only required scripts using pnpm's normal workflow. This command is not evidence that the current checkout installed successfully.
+- `pnpm check` runs formatting check, lint, typecheck and tests.
+- `pnpm format` and `pnpm lint:fix` rewrite source when explicitly run.
+- `pnpm build` is an alias for `pnpm typecheck`; it emits no build artifacts.
+- Pre-commit runs `pnpm check`; commit-msg checks Conventional Commits.
 
-Vitest retains in-source tests, isolated workers, and the setup that removes hook-injected Git environment variables. Runtime `.trowel/` files are excluded from formatting and linting.
+## Workflow records
 
-## Core concepts
+Trowel is single-user and single-machine. An initialized project selects one Equipped JSON 5.3.8 Repo for workflow runtime data: Changes, Slices, Lanes, Grill history, Revisions, Operations, controls, receipts, logs and evidence. The configured JSON file is visible and ordinary reads do not initialize it. Git and GitHub remain external systems whose observed facts are reconciled; neither is an alternate workflow store. Existing file/issue data is not discovered, migrated or used as fallback. No power-loss guarantee or cross-device/cross-store fencing is claimed.
 
-- **Change** — the user-visible unit of intended repository work. A Change has one or more Slices, a Target branch, and a Change branch.
-- **Slice** — one vertical cut of a Change that can be implemented and reviewed independently.
-- **Storage** — where Changes and Slices are tracked: local files or GitHub issues.
-- **Slice branch** — the durable branch a Slice Turn runs on. New Slices may store `null`; `prepareImplement` fills it lazily using `work.perSliceBranches`.
-- **Turn** — one agent run for one role (`implement`, `audit`, or `review`) against one Slice, or a Change-level Close-out PR revision.
-- **Lane** — a local, foreground, human-in-the-loop implementation workspace in a managed worktree, outside the Change/Slice lifecycle.
-- **Auditing / Auditor** — the optional branch-diff quality gate after implementation. The Auditor compares the Slice branch against the Change branch, fixes and commits when possible, and records `auditedAt` when ready.
-- **Reviewer** — the PR-feedback response role. It runs when an open Slice PR or Close-out PR computes as `needs-revision`, then responds to the feedback and clears that signal when ready.
+Project config is `.trowel/config.json`, discovered from the owning project root (nearest `.trowel/` or `.git/`; commands in a managed worktree resolve to its owner). Config is required for operational commands. Only this project config is loaded: project values override schema defaults; there is no global-config layer or merge. Trowel validates config with its schema rather than duplicating field validation in docs.
 
-## Common commands
-
-| Command                                   | Purpose                                                                                                                                             |
-| ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `trowel change start [request...]`        | Understand a user request by grilling, plan repository work, and create a Change when needed.                                                       |
-| `trowel change create [json]`             | Create a Change and Slices from caller-supplied JSON without a Grill or harness.                                                                    |
-| `trowel change list`                      | List all Changes newest first with computed state.                                                                                                  |
-| `trowel change status <change-id>`        | Show one Change and its Slice states.                                                                                                               |
-| `trowel change work [change-id] [--loop]` | Run project-wide AFK work across Changes, or scope to one Change when a Change id is provided; `--loop` keeps polling for newly actionable work.    |
-| `trowel change ship <change-id>`          | Ship a finished Change.                                                                                                                             |
-| `trowel change abort <change-id>`         | Abort a Change without shipping it.                                                                                                                 |
-| `trowel lane start <title...>`            | Start a foreground human-in-the-loop implementation Lane in a managed local worktree.                                                               |
-| `trowel lane continue <lane-id>`          | Open another interactive harness session in an existing Lane worktree.                                                                              |
-| `trowel lane close <lane-id>`             | Confirm, squash the Lane branch into its captured Target branch via the git commit editor, remove the Lane worktree, and apply `ship.deleteBranch`. |
-| `trowel lane list`                        | List all Lanes newest first with computed state.                                                                                                    |
-| `trowel doctor`                           | Check local tool/config health.                                                                                                                     |
-| `trowel config`                           | Print resolved config.                                                                                                                              |
-| `trowel init [global\|project]`           | Write a config layer.                                                                                                                               |
-
-Storage and harness selection come from the resolved configuration; command invocations do not override them. Run `trowel config` for the effective config plus a generated config reference; `trowel init` also writes `.trowel/schema.json` for editor completion.
-
-Lanes are local interactive workspaces, not Changes or Slices. They are useful when you want multiple terminal tabs running separate foreground agent sessions in isolated worktrees without invoking the full Trowel delivery lifecycle. Lane agents grill the concept first, then batch material implementation-detail decisions for confirmation before chunk planning. Lane implementation proceeds in small reviewable chunks; after each chunk is reviewed and accepted, the agent commits that chunk locally and continues. `trowel lane close` refuses predicted merge conflicts, then squash-closes those per-chunk commits into one Target-branch commit using your normal git commit editor with an editable template.
-
-## Storage and harness configuration
-
-Configure storage and the selected harness in the project or global config layer. Per-harness models remain independent when switching the selected type; omitted values inherit from lower layers and `null` clears inherited model/profile values. Only Hermes accepts a profile.
+Minimal valid config:
 
 ```json
 {
-	"storage": "file",
-	"harness": {
-		"type": "hermes",
-		"claude": { "model": null },
-		"codex": { "model": null },
-		"pi": { "model": null },
-		"hermes": { "model": null, "profile": "work" }
-	}
+	"storage": { "type": "json", "path": ".trowel/workflow.json" },
+	"harness": { "type": "hermes" }
 }
 ```
 
-`trowel init` edits the selected harness model and asks for a profile only when Hermes is selected. Hermes uses the configured profile for both interactive sessions and AFK Turns.
+The required storage discriminator is `json` with a path resolved from the project root. The required root harness selects `claude`, `codex`, `pi` or `hermes`. Harness options are flat under the selected harness; models are nullable opaque strings (including an empty string), and only Hermes has a nullable profile. `null` model/profile means use the harness's own configured default/profile. Optional `harnessOverrides` selects a complete harness config independently for each exact operation key (`changeStart`, `lane`, `sliceImplement`, `sliceAudit`, `sliceReview`, `changeImplement`, `changeAudit`, `changeReview`, `revisionPlan`, `failureClassify`, `conflictResolve`, `environmentRepair`). A null/omitted operation entry uses the root harness; an override does not inherit omitted nested options from the root. Ordinary unknown config object keys are stripped by the schema; unknown operation names are rejected. See `trowel config` for effective values and the schema-generated reference. `trowel init` prompts for harness and storage, then writes only the project config and schema after confirmation; it does not create or migrate the workflow Repo. Invalid existing config must be repaired manually.
+
+## Native commands
+
+Use `trowel --help` and each command's `--help` as the CLI contract. There is no `guide` namespace. Current top-level command groups are `change`, `lane`, `operation`, `revision`, and `shipping`, with `init`, `config`, and `doctor`.
+
+| Command                                                                            | Purpose                                                                                                                                                    |
+| ---------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `trowel change start [request...]`                                                 | Interactive Grill; may create a Change, report an existing Change, or conclude no Change is needed.                                                        |
+| `trowel change create [json]`                                                      | Create from complete `create-change` JSON supplied as one argument or stdin; no Grill.                                                                     |
+| `trowel change list` / `trowel change status <change-id>`                          | Read Change/Slice lifecycle projections.                                                                                                                   |
+| `trowel change work [change-id] [--loop]`                                          | Run actionable scoped work, or project work when the id is omitted. Work does not itself invoke Ship.                                                      |
+| `trowel change ship <change-id>`                                                   | Explicit Change Ship/Close-out path.                                                                                                                       |
+| `trowel change abort <change-id>`                                                  | Explicit abandonment and eligible local cleanup; not a rollback of merged code.                                                                            |
+| `trowel lane start <title...>` / `continue <lane-id>` / `list` / `close <lane-id>` | Foreground interactive Lane lifecycle, separate from Changes and AFK Work.                                                                                 |
+| `trowel operation ...`                                                             | Inspect Operations and record exact human checkpoint/allowance/stopped-writer controls. Controls do not start a runner.                                    |
+| `trowel revision ...`                                                              | Inspect/propose immutable Revisions, record exact approval/rejection/Stop, read cessation, or explicitly activate. None of these commands starts a runner. |
+| `trowel shipping ...`                                                              | Read/control durable Ship intent. A request is not Ship execution; cancellation is not rollback or cleanup.                                                |
+| `trowel init`, `trowel config`, `trowel doctor`                                    | Configure the project, read resolved config/reference, or run environment diagnostics.                                                                     |
+
+The native help states each command's prerequisites, effects, readbacks and recovery guidance. Options are command-specific; no generic JSON output, config-set, `--yes`, `--storage`, or `--harness` invocation override is exposed in this CLI. Do not repeat an uncertain mutation with a new identity: inspect the exact Repo/Git/provider result first.
 
 ## Create from an approved specification
 
-Use `change start` for an interactive Grill. Use `change create` when the caller has already prepared the specification:
+Use `change start` when Trowel should Grill; use `change create` when the caller has already prepared and approved the specification. The complete JSON shape is:
 
-```sh
-trowel change create '{"outcome":"create-change","change":{"title":"Fix auth","body":"Describe the agreed change."},"slices":[{"title":"Fix and test","body":"Implementation and acceptance criteria.","blockedBy":[],"readyForAgent":true}]}'
-# Or pass the same JSON through stdin:
-trowel change create < change.json
+```json
+{
+	"outcome": "create-change",
+	"change": {
+		"title": "Add request logging",
+		"body": "Record the agreed purpose and scope."
+	},
+	"slices": [
+		{
+			"title": "Add structured request events",
+			"body": "Emit the approved structured request event fields.",
+			"blockedBy": [],
+			"readyForAgent": true
+		},
+		{
+			"title": "Verify request events",
+			"body": "Verify the emitted event contract with tests.",
+			"blockedBy": [0],
+			"readyForAgent": true
+		}
+	]
+}
 ```
 
-Supply raw JSON as **one quoted positional argument or stdin**, not a filename argument and not both channels. Missing/empty input is an error. Only `outcome: "create-change"` is accepted; `existing-change` and `no-change` belong to the Grill. The schema is the same creation payload used by `change start`: Change and Slice `title`/`body` strings, Slice `readyForAgent` booleans, and `blockedBy` arrays of zero-based Slice indices. Forward references are allowed; out-of-range/non-integer indices, self-references, and cycles are rejected. Empty `slices` is supported. Validation finishes before any git or storage mutation.
+Pass the complete object as one safely quoted argument or raw stdin, not a filename argument and not both. For example, `trowel change create < change.json` reads stdin. `blockedBy` contains zero-based Slice indexes; forward references are valid, but out-of-range indexes, self references and cycles fail validation. Empty `slices` is valid. Only `create-change` is accepted. Validation precedes mutation. The command does not prompt, launch a harness, run Work or Ship, or make an automatic source commit; each call attempts a new Change, with no deduplication or blind retry.
 
-`change create` never prompts, launches a harness, runs Work/Ship, or commits. It does not read, delete, or overwrite `.trowel/start-change-out.json`. Every invocation attempts a new Change; content is not deduplicated and failures are not automatically retried.
+Creation requires a checked-out invocation Target branch and usable `origin`/remote Target. It records the Change, Revision and zero or more Slice records in the configured Repo; new Slices start with `sliceBranch: null`. Creation creates and publishes only the Change branch, then checks it out. It does not eagerly create or publish Slice branch refs. When Work first selects an eligible Slice (ready for an agent with its blockers satisfied), it creates and records that Slice's dedicated branch from the current accepted Change-branch tip. Successful creation leaves the checkout on the Change branch. On partial failure the reserved records, exact effect receipts and stash state are preserved for inspection; no rollback/retry is automatic. Read the reported exact IDs and inspect `git status`, the exact stash and Repo/Git state before any further action.
 
-Creation uses the same post-Grill materialisation and recovery as `change start`: capture the invocation branch as Target, stash dirty files including untracked files, create the storage record and remote Change branch, write branch metadata, fetch/check out the Change branch, restore the stash, then create Slices and resolve blockers/readiness. Both storage kinds need a usable `origin` containing the Target branch; the Change branch starts from its remote tip. Issue storage also needs GitHub access. Select the storage kind in configuration before running Change commands.
+`change start` accepts request words, stdin, or interactive Grill. A fresh run asks before using a dirty tree. Grill outcomes are create, existing Change, or no Change. Existing/no-Change is successful and does not update a matched Change. Grill request, resume history and accepted outcome belong to the configured Repo; the unique host-supplied transport is not authority. A pending Grill requires an explicit exact resume/discard choice; do not read, edit or use legacy `.trowel/start-change-out.json` as authority.
 
-On success, the checkout remains on the Change branch with dirty work and file-storage artifacts uncommitted. On failure before branch metadata is saved, recovery restores the invocation branch and stash when possible. After metadata is saved, failures preserve the current branch/stash state for inspection rather than rolling back; this includes fetch/checkout failures and stash conflicts. Errors after a confirmed record creation report its id, intended branch, and confirmed Slice ids. Inspect storage, `git status`, and `git stash list` before doing anything else—rerunning creation is not a resume operation.
+## Work, review and approval boundaries
 
-The shared existing stash flow has limitations: untracked file-storage records temporarily disappear during allocation and can collide with newly allocated ids, and an unignored `.trowel/lock` can collide on stash restore. Persist prior file-storage records before another creation and ignore the runtime lock; resolve any stash conflict manually. Creation does not add a new transaction or rollback system.
+Work executes currently actionable operations; it does not silently ship a ready Change. Slice work follows blocker relationships and uses separate implementation, configured audit, review/finding and verification steps. Read Change status for Slice states; it is not a separate Slice command surface. A successful process/role report is not itself host acceptance. Trowel binds results to observed source, Revision, candidate and verification evidence. Source changes invalidate affected evidence and require the applicable checks again.
 
-## States and workflow flags
+The read-only `operation list`/`show` projections can omit prompts, private environment and output bodies; `operation show --include-output` may reveal captured command output. Use it only after confirming that output is safe to display. `checkpoint` records a display checkpoint, not approval. `approve`/`reject` append a human decision for the exact displayed checkpoint and do not start work. `allowance` records a bounded recovery/rework grant only when eligible. For active redo it first records Stop intent; replay only the exact request to read it, wait for owner cessation, inspect evidence, then use a distinct allowance request. `confirm-stopped` is only for independently observed physical exit and closed streams; never invent an ACK.
 
-Change states are computed from storage fields, Slice states, branch merge facts, and Close-out PR review surfaces: `open`, `ready`, `awaiting-review`, `needs-revision`, `landed`, `done`, and `aborted`.
+Revision proposals bind a complete snapshot/digest and impact. `revision approve` is approval only; activation is separate and requires exact owner cessation for affected writers. `revision stop` records intent, not physical Stop; `revision cessation` reads/authenticates evidence and cannot create acknowledgements. `revision activate` activates the exact approved snapshot but does not start a runner. Rejection leaves immutable history intact. A material revision suspends Ship intent pending explicit reauthorization.
 
-Slice states are computed from storage fields and PR review surfaces: `draft`, `open`, `blocked`, `in-flight`, `implemented`, `audited`, `awaiting-review`, `needs-revision`, `landed`, and `done`. `needs-revision` is derived from the PR review surface (for example the configured `labels.needsRevision`, default `needs-revision`, or a changes-requested review decision); it is not stored on the Slice or Change.
+`shipping request` records durable explicit intent without starting a runner, publication, Close-out or cleanup. Read it with `shipping show`; cancel is a durable control and does not kill a child, release ownership, undo provider effects or clean resources. Explicit `change ship` remains the Change Ship path. Abort is a separate user-directed abandonment path, and does not undo already merged work. Provider reviews/checks/branch protections are distinct from native approval. Unknown effect outcomes stay held until exact readback; do not fabricate approvals or provider acknowledgements.
 
-Key workflow flags:
+## Lanes
 
-- `ship.pr` (default `true`) controls PR-vs-host-merge shipping for Change Close-out, and controls Slice PR integration when a Slice branch differs from the Change branch.
-- `work.audit` (default `false`) controls whether the AFK loop runs Auditing after implementation before integrating a Slice or making its Slice PR ready.
-- `work.perSliceBranches` (default `true`) controls how `prepareImplement` fills a null Slice branch: when true it creates a per-Slice branch from the latest remote Change branch; when false it stores the parent Change branch and serializes work on that shared branch.
-- `work.loopPollSeconds` (default `30`) controls the idle polling interval for `trowel change work <id> --loop` and project-wide `trowel change work --loop`.
+A Lane is a local, foreground interactive workspace outside the Change/Slice lifecycle. Lane start requires an initialized project and local Target branch; if the invocation tree is dirty it asks and leaves that work untouched. Continue starts another interactive session in the existing worktree; it does not claim automatic transcript resume. Implement and verify small chunks, review them with the user, then commit only after acceptance. Lane agents do not create Changes or run AFK Work by default. Lane close is explicit, run from the owning project outside the Lane worktree, squash-merges to the captured Target using the normal Git editor, removes the managed worktree and retains the Lane branch. It does not push or open a PR. `lane list` retains closed metadata so IDs are not reused.
 
-Branch behavior: `trowel change start` (when creating) and `trowel change create` intentionally switch the main checkout to the newly created Change branch after materialising the Change. Later host-owned local merges do not use the main checkout: `trowel change work` and merge-based `trowel change ship` merge through reserved trowel change worktrees. Before host-owned local merges, Trowel runs merge conflict preflight; interactive commands ask before proceeding with predicted conflicts, while non-interactive work fails before mutating worktrees or branches. `trowel change ship` and `trowel change abort` also refuse Cleanup when the current branch is one of the local branches Cleanup may delete; switch branches first, then retry.
+## Project context and decisions
+
+See [docs/CONTEXT.md](docs/CONTEXT.md) for the current workflow vocabulary and [docs/adr/README.md](docs/adr/README.md) for accepted architectural decisions and their exact historical relationships. ADR acceptance records an approved decision, not proof of implementation or runtime verification. Workflow and command behavior is described by the current source and native help; ADRs do not override that runtime contract.

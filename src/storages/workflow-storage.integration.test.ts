@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { tmpdir } from 'node:os'
 
 import { describe, test, expect } from 'vitest'
 
@@ -11,9 +12,7 @@ describe('workflow caller projection', () => {
 		const path = await import('node:path')
 		const { getStorage } = await import('./registry.ts')
 		const { revisionSchema } = await import('./models.ts')
-		const root = await mkdtemp(
-			path.join(process.env.TMPDIR ?? '/home/hermes/.hermes/cache/scratch', 'trowel-caller-store-'),
-		)
+		const root = await mkdtemp(path.join(process.env.TMPDIR ?? tmpdir(), 'trowel-caller-store-'))
 		const config = { type: 'json' as const, path: 'state.json' }
 		const facade = workflowStorage(config, root, { currentBranch: async () => 'develop' })
 		try {
@@ -90,9 +89,7 @@ describe('workflow caller projection', () => {
 		const { mkdtemp, readFile, rm } = await import('node:fs/promises')
 		const path = await import('node:path')
 		const { getStorage } = await import('./registry.ts')
-		const root = await mkdtemp(
-			path.join(process.env.TMPDIR ?? '/home/hermes/.hermes/cache/scratch', 'trowel-caller-edges-'),
-		)
+		const root = await mkdtemp(path.join(process.env.TMPDIR ?? tmpdir(), 'trowel-caller-edges-'))
 		const config = { type: 'json' as const, path: 'state.json' }
 		const facade = workflowStorage(config, root, { currentBranch: async () => 'develop' })
 		try {

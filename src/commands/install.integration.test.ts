@@ -9,7 +9,7 @@ import { expect, test } from 'vitest'
 const repository = resolve(import.meta.dirname, '../..')
 const installerSource = join(repository, 'scripts/install.sh')
 const launcherSource = join(repository, 'bin/trowel')
-const scratch = process.env.TMPDIR ?? '/home/hermes/.hermes/cache/scratch'
+const scratch = process.env.TMPDIR ?? tmpdir()
 
 async function executableOnPath(name: string): Promise<string> {
 	for (const directory of (process.env.PATH ?? '').split(delimiter)) {

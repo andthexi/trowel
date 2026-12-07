@@ -31,7 +31,7 @@ The required storage discriminator is `json` with a path resolved from the proje
 
 ## Native commands
 
-Use `trowel --help` and each command's `--help` as the CLI contract. There is no `guide` namespace. Current top-level command groups are `change`, `lane`, `operation`, `revision`, and `shipping`, with `init`, `config`, and `doctor`.
+`trowel change start --help` provides complete self-contained discussion guidance in the current agent session; reading help does not launch the managed Grill. The shared process ends with create, existing-Change or no-Change outcomes. Only create uses the `change create` JSON contract below; the CLI does not accept an existing/no-Change outcome as a create payload. Invoking `trowel change start` runs the managed flow with operational prerequisites. Both modes use one CLI-owned Grill process; managed transport and exit rules remain native-only.
 
 | Command                                                                            | Purpose                                                                                                                                                    |
 | ---------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -81,7 +81,7 @@ Pass the complete object as one safely quoted argument or raw stdin, not a filen
 
 Creation requires a checked-out invocation Target branch and usable `origin`/remote Target. It records the Change, Revision and zero or more Slice records in the configured Repo; new Slices start with `sliceBranch: null`. Creation creates and publishes only the Change branch, then checks it out. It does not eagerly create or publish Slice branch refs. When Work first selects an eligible Slice (ready for an agent with its blockers satisfied), it creates and records that Slice's dedicated branch from the current accepted Change-branch tip. Successful creation leaves the checkout on the Change branch. On partial failure the reserved records, exact effect receipts and stash state are preserved for inspection; no rollback/retry is automatic. Read the reported exact IDs and inspect `git status`, the exact stash and Repo/Git state before any further action.
 
-`change start` accepts request words, stdin, or interactive Grill. A fresh run asks before using a dirty tree. Grill outcomes are create, existing Change, or no Change. Existing/no-Change is successful and does not update a matched Change. Grill request, resume history and accepted outcome belong to the configured Repo; the unique host-supplied transport is not authority. A pending Grill requires an explicit exact resume/discard choice; do not read, edit or use legacy `.trowel/start-change-out.json` as authority.
+`change start` can return create, existing-Change or no-Change outcomes. Existing/no-work outcomes are reported in-session; `change create` is the noninteractive create-change JSON entrypoint, not an input surface for every Grill outcome.
 
 ## Work, review and approval boundaries
 

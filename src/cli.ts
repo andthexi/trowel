@@ -3,6 +3,7 @@ import { Command } from 'commander'
 import { registerOperationCommands } from './commands/operation/index.ts'
 import { registerRevisionCommands } from './commands/revision/index.ts'
 import { registerShippingCommands } from './commands/shipping/index.ts'
+import { loadExternalGrilling } from './prompts/load.ts'
 
 async function initialRequest(requestWords: string[]): Promise<string | undefined> {
 	return chooseInitialRequest(requestWords, await pipedStdin())
@@ -45,6 +46,10 @@ export function run(): void {
 		'after',
 		'\nPrerequisite: run inside an initialized project. Change commands read/write the configured workflow Repo; work may run configured harnesses, and ship/abort may change repository state. Examples: trowel change status 12; trowel change work 12. Missing or invalid config: run trowel init or repair .trowel/config.json manually.',
 	)
+	program.addHelpText(
+		'after',
+		'\nFor help on discussing repository work before a Change exists, run `trowel change start --help`. `change start` launches the managed Grill when run with its operational prerequisites.',
+	)
 
 	changeCmd
 		.command('start')
@@ -54,6 +59,7 @@ export function run(): void {
 			'after',
 			'Input: request words, stdin, or interactive Grill. Requires initialized project/config and installed configured `changeStart` harness. A create-change outcome additionally needs usable origin and remote Target branch; existing-change/no-Change outcomes do not. May run an agent, inspect code, create Change/Revision/Slices, and alter Git branches/worktrees. Existing/no-Change is success without updating a matched Change. Fresh runs confirm dirty-tree use. On interruption, preserve project and configured Repo state; re-enter only via `trowel change start` for its exact pending-Grill resume/discard flow. If prior writer cessation is unproven, it holds without relaunch. Do not interpret or edit `.trowel/start-change-out.json` or retry creation blindly. Missing config: `trowel init`. Example: `trowel change start add-audit-logging`.',
 		)
+		.addHelpText('after', () => `\n${loadExternalGrilling()}`)
 		.action(async (requestWords: string[]) => {
 			const { changeStart } = await import('./commands/change-start.ts')
 			await changeStart({ request: await initialRequest(requestWords) })

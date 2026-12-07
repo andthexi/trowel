@@ -115,7 +115,7 @@ Explicit Change abandonment and eligible local cleanup. It cannot roll back alre
 _Avoid_: rollback.
 
 **Native CLI surface**:
-Top-level groups are `change`, `lane`, `operation`, `revision`, `shipping`, with `init`, `config`, `doctor`. Use native `--help`; there is no `guide` namespace. No `--storage`, `--harness`, generic `--yes`, config-set or generic JSON-output override is exposed.
+Top-level groups are `change`, `lane`, `operation`, `revision`, `shipping`, with `init`, `config`, `doctor`. Use native `--help`; `trowel change start --help` is the ordinary help route for complete self-contained grilling guidance in the current agent session, and reading it does not launch the managed Grill. Invoking `trowel change start` runs the managed flow. Both modes share one CLI-owned Grill process, while host transport and exit rules remain managed-only. There is no `guide` namespace. No `--storage`, `--harness`, generic `--yes`, config-set or generic JSON-output override is exposed.
 _Avoid_: invented CLI commands.
 
 ## Relationships

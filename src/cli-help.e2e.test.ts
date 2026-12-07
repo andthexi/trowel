@@ -246,6 +246,7 @@ test('actual root help works outside a project without creating project state', 
 		expect(result.status, result.stderr).toBe(0)
 		expect(result.stderr).toBe('')
 		expect(result.stdout).toContain('operation')
+		expect(result.stdout).toContain('trowel change start --help')
 		expect(result.stdout).toContain('revision')
 		expect(result.stdout).toContain('shipping')
 		assertHelpContent('root', result.stdout)
@@ -280,6 +281,38 @@ test.each(helpCases)('actual %s help succeeds with malformed config', async (lab
 		expect(await readFile(configPath)).toEqual(malformed)
 		expect(await readdir(configDir)).toEqual(['config.json'])
 		expect(await readdir(cwd)).toEqual(['.trowel'])
+	})
+})
+
+test('actual external change start help contains complete session guidance without managed transport', async () => {
+	await withTempProject(async (cwd) => {
+		const before = await readdir(cwd)
+		const result = await runCli(cwd, ['change', 'start', '--help'])
+		expect(result.status, result.stderr).toBe(0)
+		expect(result.stderr).toBe('')
+		for (const guidanceFile of ['grill-process.md', 'external-grilling.md', 'grill-handoff.md']) {
+			const guidance = await readFile(path.join(import.meta.dirname, 'prompts', guidanceFile), 'utf8')
+			expect(result.stdout).toContain(guidance.trim())
+		}
+		for (const section of [
+			'Step 1 — orient yourself before asking anything',
+			'Step 2 — grilling discipline',
+			'Step 6 — Phase 2: implementation-detail decision table',
+			'Step 7 — Phase 3a: draft the Change body',
+			'Step 8 — final decision-tree audit, then slice planning',
+			'Step 9 — draft the slices',
+			'Step 10 — Slice body template',
+			"outcome: 'create-change'",
+			"outcome: 'existing-change'",
+			"outcome: 'no-change'",
+			'Supply the complete JSON object as one argument or raw stdin, never both.',
+		]) {
+			expect(result.stdout).toContain(section)
+		}
+		expect(result.stdout).not.toContain('Final outcome transport')
+		expect(result.stdout).not.toContain("ready — exit when you're done")
+		expect(result.stdout).not.toContain('host then reads the JSON')
+		expect(await readdir(cwd)).toEqual(before)
 	})
 })
 

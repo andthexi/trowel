@@ -249,15 +249,16 @@ async function sleep(ms: number): Promise<void> {
 }
 
 if (import.meta.vitest) {
-	const { describe, test, expect } = import.meta.vitest
+	const { afterEach, describe, test, expect } = import.meta.vitest
 	const { recordingGhOps } = await import('../test-utils/gh-ops-recorder.ts')
 	const { noopGitOps } = await import('../test-utils/git-ops-fixtures.ts')
 	const { setupLocalSliceMergeFixture } = await import('../test-utils/local-merge-fixtures.ts')
-	const { fakeSliceStorage } = await import('../test-utils/storage-fixtures.ts')
-
-	function makeStorage(overrides: Partial<Storage>): Storage {
-		return fakeSliceStorage([], null, { findChange: async () => null, ...overrides })
-	}
+	const { admitWorkflowCallerChange, setupWorkflowStore } = await import('../test-utils/workflow-store-fixture.ts')
+	const { changeSchema } = await import('../storages/models.ts')
+	const fixtures: Awaited<ReturnType<typeof setupWorkflowStore>>[] = []
+	afterEach(async () => {
+		await Promise.all(fixtures.splice(0).map((fixture) => fixture.cleanup()))
+	})
 
 	function unmergedGit(overrides: Partial<GitOps> = {}): GitOps {
 		return noopGitOps({
@@ -279,7 +280,7 @@ if (import.meta.vitest) {
 	}
 
 	const doneSlice: ClassifiedSlice = {
-		id: 's1',
+		id: '4',
 		title: 'a',
 		body: '',
 		state: 'done',
@@ -289,7 +290,7 @@ if (import.meta.vitest) {
 		readyForAgent: false,
 		needsRevision: false,
 		blockedBy: [],
-		sliceBranch: 'change-3/slice-s1-a',
+		sliceBranch: 'change-3/slice-4-a',
 		prState: null,
 	}
 
@@ -307,7 +308,6 @@ if (import.meta.vitest) {
 	async function runLoopFixture(
 		opts: LoopFixtureOpts = {},
 	): Promise<{ changeClosed: boolean; logs: string[]; spawned: number }> {
-		let changeClosed = false
 		let spawned = 0
 		const logs: string[] = []
 		const change = opts.change ?? {
@@ -320,14 +320,18 @@ if (import.meta.vitest) {
 			changeBranch: '3-feat',
 		}
 		const slices = opts.slices ?? []
-		const storage = makeStorage({
-			findChange: async (id) => (id === change.id ? change : null),
-			findSlices: async () => slices,
-			finalizeSlice: opts.finalizeSlice ?? (async () => {}),
-			abortChange: async () => {
-				changeClosed = true
-			},
-		})
+		const fixture = await setupWorkflowStore()
+		fixtures.push(fixture)
+		await admitWorkflowCallerChange(fixture.store, change, slices)
+		const storage = fixture.storage
+		if (opts.finalizeSlice) {
+			const finalize = storage.finalizeSlice.bind(storage)
+			storage.finalizeSlice = async (...args) => {
+				await finalize(...args)
+				await opts.finalizeSlice!(...args)
+			}
+		}
+
 		const { gh: defaultGh } = recordingGhOps()
 		await runEntityLoop(
 			{
@@ -350,7 +354,11 @@ if (import.meta.vitest) {
 			},
 			opts.options,
 		)
-		return { changeClosed, logs, spawned }
+		return {
+			changeClosed: (await fixture.store.read(changeSchema, change.id))!.closedAt !== change.closedAt,
+			logs,
+			spawned,
+		}
 	}
 
 	describe('runEntityLoop: change', () => {
@@ -496,8 +504,13 @@ if (import.meta.vitest) {
 
 		test('landed Slice finalization still runs and can report the parent Change ready afterward', async () => {
 			const landed: ClassifiedSlice = { ...doneSlice, state: 'landed', closedAt: null, prState: 'merged' }
+			const { gh } = recordingGhOps({
+				findAnyPrByHead: async (head) => (head === landed.sliceBranch ? { number: 17, state: 'MERGED' } : null),
+			})
 			const result = await runLoopFixture({
 				slices: [landed],
+				gh,
+				config: { ...baseConfig, pr: true },
 				finalizeSlice: async (_changeId, sliceId) => {
 					if (sliceId === landed.id) landed.closedAt = new Date().toISOString()
 				},

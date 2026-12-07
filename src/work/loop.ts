@@ -253,63 +253,31 @@ function logIdlePoll(state: WorkerLoopState, pollSeconds: number): void {
 }
 
 if (import.meta.vitest) {
-	const { describe, test, expect } = import.meta.vitest
+	const { afterEach, describe, test, expect } = import.meta.vitest
 	const { recordingGhOps } = await import('../test-utils/gh-ops-recorder.ts')
 
-	type FakeState = {
-		slices: Slice[]
-	}
-
-	function makeStorage(state: FakeState, overrides: Partial<Storage> = {}): Storage {
-		return {
-			createChange: async () => ({ id: 'x', title: 'x' }),
-			findChange: async () => null,
-			listChanges: async () => [],
-			finalizeChange: async () => {},
-			abortChange: async () => {},
-			createSlice: async () => {
-				throw new Error('unused')
+	const { admitWorkflowCallerChange, setupWorkflowStore } = await import('../test-utils/workflow-store-fixture.ts')
+	const fixtures: Awaited<ReturnType<typeof setupWorkflowStore>>[] = []
+	afterEach(async () => {
+		await Promise.all(fixtures.splice(0).map((fixture) => fixture.cleanup()))
+	})
+	async function makeStorage(state: { slices: Slice[] }): Promise<Storage> {
+		const fixture = await setupWorkflowStore()
+		fixtures.push(fixture)
+		await admitWorkflowCallerChange(
+			fixture.store,
+			{
+				id: '99',
+				title: 'Loop',
+				body: '',
+				createdAt: '2026-01-01T00:00:00.000Z',
+				closedAt: null,
+				targetBranch: 'main',
+				changeBranch: 'change-branch',
 			},
-			findSlices: async () => state.slices.map((s) => ({ ...s })),
-			updateChangeMetadata: async () => {},
-			setSliceReadyForAgent: async (_changeId, sliceId, ready) => {
-				setTestReadyForAgent(
-					state.slices.find((x) => x.id === sliceId),
-					ready,
-				)
-			},
-			setSliceBlockers: async (_changeId, sliceId, blockedBy) => {
-				const slice = state.slices.find((x) => x.id === sliceId)
-				if (slice) slice.blockedBy = blockedBy
-			},
-			markSliceImplemented: async (_changeId, sliceId, at) => {
-				const slice = state.slices.find((x) => x.id === sliceId)
-				if (slice) slice.implementedAt = at
-			},
-			markSliceAudited: async (_changeId, sliceId, at) => {
-				const slice = state.slices.find((x) => x.id === sliceId)
-				if (slice) slice.auditedAt = at
-			},
-			finalizeSlice: async (_changeId, sliceId) => {
-				setTestSliceClosedAt(state.slices.find((x) => x.id === sliceId))
-			},
-			abortSlice: async (_changeId, sliceId) => {
-				setTestSliceClosedAt(state.slices.find((x) => x.id === sliceId))
-			},
-			updateSliceMetadata: async (_changeId, sliceId, patch) => {
-				const slice = state.slices.find((x) => x.id === sliceId)
-				if (slice && patch.sliceBranch !== undefined) slice.sliceBranch = patch.sliceBranch
-			},
-			...overrides,
-		}
-	}
-
-	function setTestSliceClosedAt(slice: Slice | undefined): void {
-		if (slice) slice.closedAt = new Date().toISOString()
-	}
-
-	function setTestReadyForAgent(slice: Slice | undefined, value: boolean): void {
-		if (slice) slice.readyForAgent = value
+			state.slices,
+		)
+		return fixture.storage
 	}
 
 	const { noopGitOps } = await import('../test-utils/git-ops-fixtures.ts')
@@ -317,7 +285,7 @@ if (import.meta.vitest) {
 
 	function makeSlice(overrides: Partial<ClassifiedSlice> = {}): ClassifiedSlice {
 		return {
-			id: 's1',
+			id: '5',
 			title: 'A',
 			body: 'spec',
 			state: 'open',
@@ -327,7 +295,7 @@ if (import.meta.vitest) {
 			readyForAgent: true,
 			needsRevision: false,
 			blockedBy: [],
-			sliceBranch: `change-p1/slice-${overrides.id ?? 's1'}-a`,
+			sliceBranch: `change-99/slice-${overrides.id ?? '5'}-a`,
 			prState: null,
 			...overrides,
 		}
@@ -337,23 +305,27 @@ if (import.meta.vitest) {
 		events: string[],
 		slowGate: Promise<void>,
 		releaseSlow: () => void,
+		slowStarted: Promise<void>,
+		markSlowStarted: () => void,
 	): LoopDeps['spawnTurn'] {
 		return async ({ role, slice }) => {
 			if (!slice) throw new Error('expected slice')
 			events.push(`${role}:${slice.id}:start`)
+			if (slice.id === '12') markSlowStarted()
+			else if (role === 'implement') await slowStarted
 			await waitForSlowSlice(slice, slowGate)
-			if (events.includes('audit:fast:start')) releaseSlow()
+			if (events.includes('audit:11:start')) releaseSlow()
 			events.push(`${role}:${slice.id}:finish`)
 			return workerPoolVerdict(role, slice)
 		}
 	}
 
 	function waitForSlowSlice(slice: ClassifiedSlice, slowGate: Promise<void>): Promise<void> | undefined {
-		return slice.id === 'slow' ? slowGate : undefined
+		return slice.id === '12' ? slowGate : undefined
 	}
 
 	function workerPoolVerdict(role: Role, slice: ClassifiedSlice): TurnOut {
-		return slice.id === 'slow'
+		return slice.id === '12'
 			? { verdict: 'partial', commits: 0 }
 			: { verdict: 'ready', commits: role === 'implement' ? 1 : 0 }
 	}
@@ -366,11 +338,11 @@ if (import.meta.vitest) {
 		const isDraft = draftByState.get(s.prState)
 		return isDraft === undefined
 			? null
-			: { number: prNumberForSlice(s), headRefName: `change-p1/slice-${s.id}-${s.title.toLowerCase()}`, isDraft }
+			: { number: prNumberForSlice(s), headRefName: `change-99/slice-${s.id}-${s.title.toLowerCase()}`, isDraft }
 	}
 
 	function prNumberForSlice(s: ClassifiedSlice): number {
-		return Number(new Map([['fast', 1]]).get(s.id) ?? 2)
+		return Number(new Map([['11', 1]]).get(s.id) ?? 2)
 	}
 
 	function openPrsForSlices(slices: ClassifiedSlice[]): import('../utils/gh-ops.ts').PrSummary[] {
@@ -378,8 +350,6 @@ if (import.meta.vitest) {
 	}
 
 	function makeDeps(storage: Storage, overrides: Partial<LoopDeps> = {}): LoopDeps {
-		// Default GhOps: listOpenPrs returns [] so PR-state enrichment is a clean no-op on
-		// pr=true tests. Per-test gh overrides handle create / list-with-results cases.
 		const { gh } = recordingGhOps()
 		return {
 			storage,
@@ -405,11 +375,11 @@ if (import.meta.vitest) {
 		maxConcurrent: number,
 		perSliceBranches = true,
 	): Promise<number> {
-		const storage = makeStorage({ slices })
+		const storage = await makeStorage({ slices })
 		let live = 0
 		let peak = 0
 		await runLoop(
-			'p1',
+			'99',
 			makeDeps(storage, {
 				spawnTurn: async () => {
 					live++
@@ -433,11 +403,13 @@ if (import.meta.vitest) {
 
 	describe('runLoop', () => {
 		test('blocked slice → no sandbox spawn; outcome no-work', async () => {
-			const blocked = makeSlice({ id: 'b1', state: 'blocked', blockedBy: ['a'] })
-			const storage = makeStorage({ slices: [blocked] })
+			const blocked = makeSlice({ id: '6', state: 'blocked', blockedBy: ['7'] })
+			const storage = await makeStorage({
+				slices: [makeSlice({ id: '7', readyForAgent: false, sliceBranch: null }), blocked],
+			})
 			let sandboxCalls = 0
 			await runLoop(
-				'p1',
+				'99',
 				makeDeps(storage, {
 					spawnTurn: async () => {
 						sandboxCalls++
@@ -449,17 +421,17 @@ if (import.meta.vitest) {
 		})
 
 		test('fetchEnriched runs gh listOpenPrs whenever config.pr is true, regardless of storage capability', async () => {
-			const slice = makeSlice({ id: 's1' })
-			const storage = makeStorage({ slices: [slice] })
+			const slice = makeSlice({ id: '5' })
+			const storage = await makeStorage({ slices: [slice] })
 			const { gh, calls } = recordingGhOps({
 				createPr: async ({ head }) => {
 					slice.prState = 'ready'
 					return { number: 1, headRefName: head, isDraft: false, url: '#1' }
 				},
-				listOpenPrs: async () => [{ number: 1, headRefName: 'change-p1/slice-s1-a', isDraft: false }],
+				listOpenPrs: async () => [{ number: 1, headRefName: 'change-99/slice-5-a', isDraft: false }],
 			})
 			await runLoop(
-				'p1',
+				'99',
 				makeDeps(storage, {
 					gh,
 					spawnTurn: async () => ({ verdict: 'ready', commits: 1 }),
@@ -478,13 +450,13 @@ if (import.meta.vitest) {
 
 		test('draft Slice PR defers until the next poll instead of tight-looping', async () => {
 			const slice = makeSlice({
-				id: 's1',
+				id: '5',
 				implementedAt: '2026-06-04T00:00:00.000Z',
 				auditedAt: '2026-06-04T00:01:00.000Z',
-				sliceBranch: 'change-p1/slice-s1-a',
+				sliceBranch: 'change-99/slice-5-a',
 			})
 			const state = { slices: [slice] }
-			const storage = makeStorage(state)
+			const storage = await makeStorage(state)
 			let draftExists = true
 			let readyExists = false
 			let createCalls = 0
@@ -492,9 +464,9 @@ if (import.meta.vitest) {
 			const { gh } = recordingGhOps({
 				listOpenPrs: async () =>
 					draftExists
-						? [{ number: 1, headRefName: 'change-p1/slice-s1-a', isDraft: true }]
+						? [{ number: 1, headRefName: 'change-99/slice-5-a', isDraft: true }]
 						: readyExists
-							? [{ number: 2, headRefName: 'change-p1/slice-s1-a', isDraft: false }]
+							? [{ number: 2, headRefName: 'change-99/slice-5-a', isDraft: false }]
 							: [],
 				findPrNumberByHead: async () => 1,
 				createPr: async ({ head }) => {
@@ -504,7 +476,7 @@ if (import.meta.vitest) {
 				},
 			})
 			await runLoop(
-				'p1',
+				'99',
 				makeDeps(storage, {
 					gh,
 					config: {
@@ -530,11 +502,11 @@ if (import.meta.vitest) {
 		})
 
 		test('ready slice: runs implementer, lands done, exits with empty actionable queue', async () => {
-			const slice = makeSlice({ id: 's1' })
-			const storage = makeStorage({ slices: [slice] })
+			const slice = makeSlice({ id: '5' })
+			const storage = await makeStorage({ slices: [slice] })
 			const roles: Role[] = []
 			await runLoop(
-				'p1',
+				'99',
 				makeDeps(storage, {
 					spawnTurn: async ({ role }) => {
 						roles.push(role)
@@ -543,25 +515,25 @@ if (import.meta.vitest) {
 				}),
 			)
 			expect(roles).toEqual(['implement'])
-			const after = classifySlices(await storage.findSlices('p1'))
+			const after = classifySlices(await storage.findSlices('99'))
 			expect(after[0]!.state).toBe('done')
 		})
 
 		test('needs-revision PR feedback runs the Reviewer and clears the PR signal', async () => {
 			const slice = makeSlice({
-				id: 's1',
+				id: '5',
 				state: 'awaiting-review',
 				readyForAgent: false,
 				implementedAt: '2026-06-04T00:00:00.000Z',
 				auditedAt: '2026-06-04T00:01:00.000Z',
 			})
-			const storage = makeStorage({ slices: [slice] })
+			const storage = await makeStorage({ slices: [slice] })
 			let needsRevision = true
 			const { gh, calls } = recordingGhOps({
 				listOpenPrs: async () => [
 					{
 						number: 5,
-						headRefName: 'change-p1/slice-s1-a',
+						headRefName: 'change-99/slice-5-a',
 						isDraft: false,
 						labels: needsRevision ? [{ name: 'needs-revision' }] : [],
 					},
@@ -576,7 +548,7 @@ if (import.meta.vitest) {
 			})
 			const roles: Role[] = []
 			await runLoop(
-				'p1',
+				'99',
 				makeDeps(storage, {
 					gh,
 					spawnTurn: async ({ role, turnIn }) => {
@@ -609,18 +581,18 @@ if (import.meta.vitest) {
 
 		test('needs-revision without Fresh PR feedback skips Reviewer for the run', async () => {
 			const slice = makeSlice({
-				id: 's1',
+				id: '5',
 				readyForAgent: false,
 				implementedAt: '2026-06-04T00:00:00.000Z',
 				auditedAt: '2026-06-04T00:01:00.000Z',
 			})
-			const storage = makeStorage({ slices: [slice] })
+			const storage = await makeStorage({ slices: [slice] })
 			const logs: string[] = []
 			const { gh } = recordingGhOps({
 				listOpenPrs: async () => [
 					{
 						number: 5,
-						headRefName: 'change-p1/slice-s1-a',
+						headRefName: 'change-99/slice-5-a',
 						isDraft: false,
 						labels: [{ name: 'needs-revision' }],
 					},
@@ -632,7 +604,7 @@ if (import.meta.vitest) {
 			})
 			let spawnCalls = 0
 			await runLoop(
-				'p1',
+				'99',
 				makeDeps(storage, {
 					gh,
 					spawnTurn: async () => {
@@ -655,18 +627,18 @@ if (import.meta.vitest) {
 		})
 
 		test('spawnTurn throws → loop catches, logs the error, returns partial (one bad slice does not abort the batch)', async () => {
-			const stuck = makeSlice({ id: 'stuck' })
-			const fine = makeSlice({ id: 'fine' })
-			const storage = makeStorage({ slices: [stuck, fine] })
+			const stuck = makeSlice({ id: '9' })
+			const fine = makeSlice({ id: '10' })
+			const storage = await makeStorage({ slices: [stuck, fine] })
 			const logs: string[] = []
 			let spawnCalls = 0
 			await runLoop(
-				'p1',
+				'99',
 				makeDeps(storage, {
 					spawnTurn: async ({ slice }) => {
 						if (!slice) throw new Error('expected slice')
 						spawnCalls++
-						if (slice.id === 'stuck') throw new Error('verdict file missing (.trowel/turn-out.json)')
+						if (slice.id === '9') throw new Error('verdict file missing (.trowel/turn-out.json)')
 						return { verdict: 'ready', commits: 1 }
 					},
 					log: (m) => {
@@ -682,23 +654,23 @@ if (import.meta.vitest) {
 					},
 				}),
 			)
-			expect(spawnCalls).toBeGreaterThanOrEqual(2) // both slices were attempted
+			expect(spawnCalls).toBeGreaterThanOrEqual(2)
 			expect(logs.some((m) => /verdict file missing/.test(m))).toBe(true)
-			const after = classifySlices(await storage.findSlices('p1'))
-			expect(after.find((s) => s.id === 'fine')!.state).toBe('done')
-			expect(after.find((s) => s.id === 'stuck')!.state).toBe('open')
+			const after = classifySlices(await storage.findSlices('99'))
+			expect(after.find((s) => s.id === '10')!.state).toBe('done')
+			expect(after.find((s) => s.id === '9')!.state).toBe('open')
 		})
 
 		test('partial verdict: slice added to skip set; worker pool exits after one claim', async () => {
-			const slice = makeSlice({ id: 's1' })
-			const storage = makeStorage({ slices: [slice] })
+			const slice = makeSlice({ id: '5' })
+			const storage = await makeStorage({ slices: [slice] })
 			let claims = 0
 			await runLoop(
-				'p1',
+				'99',
 				makeDeps(storage, {
 					spawnTurn: async () => ({ verdict: 'partial', commits: 0 }),
 					log: (m) => {
-						if (/^\[work change-p1\] claim \d+:/.test(m)) claims++
+						if (/^\[work change-99\] claim \d+:/.test(m)) claims++
 					},
 					config: {
 						pr: false,
@@ -710,19 +682,19 @@ if (import.meta.vitest) {
 					},
 				}),
 			)
-			// One claim: slice tried once, returned partial, added to skip set.
+
 			expect(claims).toBe(1)
-			const after = classifySlices(await storage.findSlices('p1'))
+			const after = classifySlices(await storage.findSlices('99'))
 			expect(after[0]!.state).toBe('open')
 		})
 
 		test('polling work mode preserves the partial skip set across idle polls', async () => {
-			const slice = makeSlice({ id: 's1' })
-			const storage = makeStorage({ slices: [slice] })
+			const slice = makeSlice({ id: '5' })
+			const storage = await makeStorage({ slices: [slice] })
 			let spawnCalls = 0
 			let idleChecks = 0
 			await runLoop(
-				'p1',
+				'99',
 				makeDeps(storage, {
 					spawnTurn: async () => {
 						spawnCalls += 1
@@ -751,17 +723,17 @@ if (import.meta.vitest) {
 		})
 
 		test('stuck slice (always partial) does not block sibling ready slices in subsequent iterations', async () => {
-			const stuck = makeSlice({ id: 'stuck' })
-			const fine = makeSlice({ id: 'fine' })
-			const storage = makeStorage({ slices: [stuck, fine] })
+			const stuck = makeSlice({ id: '9' })
+			const fine = makeSlice({ id: '10' })
+			const storage = await makeStorage({ slices: [stuck, fine] })
 			const calls: string[] = []
 			await runLoop(
-				'p1',
+				'99',
 				makeDeps(storage, {
 					spawnTurn: async ({ slice: s }) => {
 						if (!s) throw new Error('expected slice')
 						calls.push(s.id)
-						return s.id === 'stuck' ? { verdict: 'partial', commits: 0 } : { verdict: 'ready', commits: 1 }
+						return s.id === '9' ? { verdict: 'partial', commits: 0 } : { verdict: 'ready', commits: 1 }
 					},
 					config: {
 						pr: false,
@@ -773,24 +745,24 @@ if (import.meta.vitest) {
 					},
 				}),
 			)
-			expect(calls).toContain('fine')
-			const after = classifySlices(await storage.findSlices('p1'))
-			expect(after.find((s) => s.id === 'fine')!.state).toBe('done')
+			expect(calls).toContain('10')
+			const after = classifySlices(await storage.findSlices('99'))
+			expect(after.find((s) => s.id === '10')!.state).toBe('done')
 		})
 
 		test('a rejected slice (stored branch verify throws) is logged, added to skip set, not retried', async () => {
-			const a = makeSlice({ id: 'a' })
-			const b = makeSlice({ id: 'b' })
-			const storage = makeStorage({ slices: [a, b] })
+			const a = makeSlice({ id: '7' })
+			const b = makeSlice({ id: '8' })
+			const storage = await makeStorage({ slices: [a, b] })
 			const git = noopGit()
 			git.remoteBranchExists = async (branch) => {
-				if (branch.includes('slice-a')) throw new Error('docker unreachable')
+				if (branch.includes('slice-7')) throw new Error('docker unreachable')
 				return true
 			}
 			const calls: string[] = []
 			const logs: string[] = []
 			await runLoop(
-				'p1',
+				'99',
 				makeDeps(storage, {
 					git,
 					spawnTurn: async ({ slice: s }) => {
@@ -809,25 +781,25 @@ if (import.meta.vitest) {
 					},
 				}),
 			)
-			// a fails in prepareImplement (no sandbox spawn); b spawns once and is skipped after partial.
-			expect(calls.filter((id) => id === 'a')).toHaveLength(0)
-			expect(calls.filter((id) => id === 'b').length).toBeGreaterThan(0)
-			expect(logs.some((m) => /slice-a\] error: docker unreachable/.test(m))).toBe(true)
+
+			expect(calls.filter((id) => id === '7')).toHaveLength(0)
+			expect(calls.filter((id) => id === '8').length).toBeGreaterThan(0)
+			expect(logs.some((m) => /slice-7\] error: docker unreachable/.test(m))).toBe(true)
 		})
 
 		test('scheduler serializes Slices that share the same stored Slice branch even when config allows 3', async () => {
-			const slices = ['1', '2', '3', '4'].map((id) => makeSlice({ id, sliceBranch: 'change-p1-shared' }))
+			const slices = ['1', '2', '3', '4'].map((id) => makeSlice({ id, sliceBranch: 'change-99-shared' }))
 			expect(await peakConcurrentImplementers(slices, 3, false)).toBe(1)
 		})
 
 		test('scheduler treats unassigned Slices as the Change branch in shared-branch mode', async () => {
-			const assigned = makeSlice({ id: 'assigned', sliceBranch: 'change-branch' })
-			const unassigned = makeSlice({ id: 'unassigned', sliceBranch: null })
-			const storage = makeStorage({ slices: [assigned, unassigned] })
+			const assigned = makeSlice({ id: '13', sliceBranch: 'change-branch' })
+			const unassigned = makeSlice({ id: '14', sliceBranch: null })
+			const storage = await makeStorage({ slices: [assigned, unassigned] })
 			let live = 0
 			let peak = 0
 			await runLoop(
-				'p1',
+				'99',
 				makeDeps(storage, {
 					spawnTurn: async () => {
 						live += 1
@@ -862,18 +834,22 @@ if (import.meta.vitest) {
 		})
 
 		test('worker pool schedules a finished slice again without waiting for a slower sibling', async () => {
-			const fast = makeSlice({ id: 'fast' })
-			const slow = makeSlice({ id: 'slow' })
+			const fast = makeSlice({ id: '11' })
+			const slow = makeSlice({ id: '12' })
 			const state = { slices: [fast, slow] }
-			const storage = makeStorage(state)
+			const storage = await makeStorage(state)
 			const events: string[] = []
+			let markSlowStarted!: () => void
+			const slowStarted = new Promise<void>((resolve) => {
+				markSlowStarted = resolve
+			})
 			let releaseSlow!: () => void
 			const slowGate = new Promise<void>((resolve) => {
 				releaseSlow = resolve
 			})
 			const { gh } = recordingGhOps({
 				createPr: async ({ head }) => {
-					const id = head.includes('fast') ? 'fast' : 'slow'
+					const id = head.includes('11') ? '11' : '12'
 					const slice = state.slices.find((s) => s.id === id)
 					if (slice) slice.prState = 'ready'
 					return { number: 1, headRefName: head, isDraft: false, url: '#1' }
@@ -882,10 +858,10 @@ if (import.meta.vitest) {
 				listOpenPrs: async () => openPrsForSlices(state.slices),
 			})
 			await runLoop(
-				'p1',
+				'99',
 				makeDeps(storage, {
 					gh,
-					spawnTurn: workerPoolSpawnTurn(events, slowGate, releaseSlow),
+					spawnTurn: workerPoolSpawnTurn(events, slowGate, releaseSlow, slowStarted, markSlowStarted),
 					config: {
 						pr: true,
 						audit: true,
@@ -896,22 +872,22 @@ if (import.meta.vitest) {
 					},
 				}),
 			)
-			expect(events.indexOf('audit:fast:start')).toBeGreaterThan(events.indexOf('implement:fast:finish'))
-			expect(events.indexOf('audit:fast:start')).toBeLessThan(events.indexOf('implement:slow:finish'))
-			expect(events).toContain('implement:slow:start')
+			expect(events.indexOf('audit:11:start')).toBeGreaterThan(events.indexOf('implement:11:finish'))
+			expect(events.indexOf('audit:11:start')).toBeLessThan(events.indexOf('implement:12:finish'))
+			expect(events).toContain('implement:12:start')
 		})
 	})
 
 	describe('processSlice', () => {
 		test('draft PR without process milestones is not auto-reviewed by the loop', async () => {
-			const raw = makeSlice({ id: 's1', prState: null })
-			const initial = makeSlice({ id: 's1', prState: 'draft', state: 'in-flight' })
-			const storage = makeStorage({ slices: [raw] })
+			const raw = makeSlice({ id: '5', prState: null })
+			const initial = makeSlice({ id: '5', prState: 'draft', state: 'in-flight' })
+			const storage = await makeStorage({ slices: [raw] })
 			const roles: Role[] = []
 			const { gh } = recordingGhOps()
 
 			const outcome = await processSlice(
-				'p1',
+				'99',
 				initial,
 				makeDeps(storage, {
 					spawnTurn: async ({ role }) => {
@@ -935,14 +911,12 @@ if (import.meta.vitest) {
 		})
 
 		test('progress outcome releases the claim; scheduler owns the next refetch', async () => {
-			// landImplement returns 'progress' after recording implementedAt. processSlice runs exactly
-			// one phase step, so the outer worker-pool scheduler owns the next state refetch.
-			const slice = makeSlice({ id: 's1' })
+			const slice = makeSlice({ id: '5' })
 			const state = { slices: [slice] }
-			const storage = makeStorage(state)
+			const storage = await makeStorage(state)
 			const { gh } = recordingGhOps()
 			const outcome = await processSlice(
-				'p1',
+				'99',
 				slice,
 				makeDeps(storage, {
 					spawnTurn: async () => ({ verdict: 'ready', commits: 1 }),
@@ -958,7 +932,7 @@ if (import.meta.vitest) {
 				}),
 			)
 			expect(outcome).toBe('no-work')
-			expect(state.slices[0]!.implementedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/)
+			expect((await storage.findSlices('99'))[0]!.implementedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/)
 		})
 	})
 }

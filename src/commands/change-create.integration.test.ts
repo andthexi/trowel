@@ -1,43 +1,66 @@
-import { execFile, spawnSync } from 'node:child_process'
+import { execFile } from 'node:child_process'
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 
-import { expect, test } from 'vitest'
+import { afterAll, beforeAll, describe, expect, test } from 'vitest'
 
-import { defaultConfig } from '../config'
-import { createFileStorage } from '../storages/implementations/file'
-import { DEFAULT_GH_OPS } from '../test-utils/gh-ops-defaults'
+import { receiptSchema } from '../storages/models.ts'
+import { workflowStorage } from '../storages/workflow-storage.ts'
+import { WorkflowStore } from '../storages/workflow-store.ts'
+import { FixtureLifetime } from '../test-utils/fixture-lifetime.ts'
+import { prepareCli, type PreparedCli, type CliOutcome } from '../test-utils/prepared-cli.ts'
 import { createRepoGit } from '../utils/git-ops'
-import { runChangeCreate } from './change-create'
-import { runChangeStart } from './change-start'
 
 const exec = promisify(execFile)
 
-async function fixture() {
+async function fixture(lifetime?: FixtureLifetime) {
 	const root = await mkdtemp(path.join(tmpdir(), 'trowel-create-integration-'))
-	const projectRoot = path.join(root, 'project')
-	const remote = path.join(root, 'remote.git')
-	await mkdir(projectRoot)
-	const git = async (...args: string[]) => (await exec('git', ['-C', projectRoot, ...args])).stdout.trim()
-	await exec('git', ['init', '--bare', remote])
-	await git('init', '-b', 'develop')
-	await git('config', 'user.email', 'test@example.com')
-	await git('config', 'user.name', 'Test')
-	await writeFile(path.join(projectRoot, 'tracked.txt'), 'original\n')
-	await git('add', 'tracked.txt')
-	await git('commit', '-m', 'fixture')
-	await git('remote', 'add', 'origin', remote)
-	await git('push', '-u', 'origin', 'develop')
-	const ops = createRepoGit(projectRoot)
-	const storage = createFileStorage({
-		git: ops,
-		gh: DEFAULT_GH_OPS,
-		labels: defaultConfig.labels,
-		changesDir: path.join(projectRoot, 'changes'),
-	})
-	return { root, projectRoot, git, rt: { projectRoot, git: ops, storage, stdout: () => {} } }
+	lifetime?.cleanup(() => rm(root, { recursive: true, force: true }))
+	lifetime?.assertActive()
+	try {
+		const projectRoot = path.join(root, 'project')
+		const remote = path.join(root, 'remote.git')
+		await mkdir(projectRoot)
+		lifetime?.assertActive()
+		const git = async (...args: string[]) => (await exec('git', ['-C', projectRoot, ...args])).stdout.trim()
+		await exec('git', ['init', '--bare', remote])
+		lifetime?.assertActive()
+		await git('init', '-b', 'develop')
+		lifetime?.assertActive()
+		await git('config', 'user.email', 'test@example.com')
+		lifetime?.assertActive()
+		await git('config', 'user.name', 'Test')
+		lifetime?.assertActive()
+		await writeFile(path.join(projectRoot, 'tracked.txt'), 'original\n')
+		lifetime?.assertActive()
+		await git('add', 'tracked.txt')
+		lifetime?.assertActive()
+		await git('commit', '-m', 'fixture')
+		lifetime?.assertActive()
+		await git('remote', 'add', 'origin', remote)
+		lifetime?.assertActive()
+		await git('push', '-u', 'origin', 'develop')
+		lifetime?.assertActive()
+		const ops = createRepoGit(projectRoot)
+		return {
+			root,
+			projectRoot,
+			git: async (...args: string[]) => (await exec('git', ['-C', projectRoot, ...args])).stdout.trim(),
+			gitBytes: (...args: string[]) =>
+				new Promise<Buffer>((resolve, reject) => {
+					execFile('git', ['-C', projectRoot, ...args], { encoding: 'buffer' }, (error, stdout) => {
+						if (error) reject(error)
+						else resolve(stdout)
+					})
+				}),
+			ops,
+		}
+	} catch (error) {
+		if (!lifetime) await rm(root, { recursive: true, force: true })
+		throw error
+	}
 }
 
 const raw = JSON.stringify({
@@ -49,145 +72,283 @@ const raw = JSON.stringify({
 	],
 })
 
-test.each(['positional', 'stdin'])(
-	'real CLI creates file records via %s without launching configured harness',
-	async (channel) => {
-		const f = await fixture()
+describe.each(['positional', 'stdin'])('CLI create via %s (integration)', (channel) => {
+	let preparation: Promise<Awaited<ReturnType<typeof fixture>>> | undefined
+	let prepared: Awaited<ReturnType<typeof fixture>> | undefined
+	let pending: Promise<void> | undefined
+	let home: string
+	let result: CliOutcome
+	let cli: PreparedCli
+	beforeAll(async () => {
+		const started = performance.now()
+		preparation = fixture()
+		prepared = await preparation
+		expect(performance.now() - started, 'Create Repo prerequisite exceeded original 5000ms').toBeLessThanOrEqual(
+			5_000,
+		)
+	})
+	beforeAll(async () => {
+		const started = performance.now()
+		const f = prepared!
+		home = path.join(f.root, 'home')
+		await mkdir(home)
+		await mkdir(path.join(f.projectRoot, '.trowel'))
+		await writeFile(
+			path.join(f.projectRoot, '.trowel/config.json'),
+			JSON.stringify({
+				storage: { type: 'json', path: '.trowel/workflow.json' },
+				harness: { type: 'hermes', model: null, profile: 'work' },
+			}),
+		)
+		expect(performance.now() - started, 'Create config prerequisite exceeded original 5000ms').toBeLessThanOrEqual(
+			5_000,
+		)
+	})
+	afterAll(async () => {
+		if (cli) {
+			cli.stop()
+			await cli.result
+		}
+		await preparation?.catch(() => undefined)
+		await pending?.catch(() => undefined)
+		if (prepared) await rm(prepared.root, { recursive: true, force: true })
+	})
+	beforeAll(async () => {
+		const started = performance.now()
+		cli = prepareCli({
+			commandModule: new URL('./change-create.ts', import.meta.url),
+			entry: new URL('../main.ts', import.meta.url),
+			argv: ['change', 'create', ...(channel === 'positional' ? [raw] : [])],
+			cwd: prepared!.projectRoot,
+			env: { ...process.env, HOME: home },
+		})
+		await cli.ready
+		expect(performance.now() - started, 'Actual Create CLI imports exceeded original 5000ms').toBeLessThanOrEqual(
+			5_000,
+		)
+	})
+	beforeAll(async () => {
+		const started = performance.now()
+		pending = (async () => {
+			cli.release(channel === 'stdin' ? raw : '')
+			result = await cli.result
+		})()
+		await pending
+		expect(performance.now() - started, 'Actual Create CLI exceeded original 5000ms').toBeLessThanOrEqual(5_000)
+	})
+	test('creates Equipped records without launching configured harness', async () => {
+		pending = (async () => {
+			const f = prepared!
+			expect(result.code, result.stderr).toBe(0)
+			expect(result.stdout).toContain('Created Change 1')
+			expect(
+				await workflowStorage({ type: 'json', path: '.trowel/workflow.json' }, f.projectRoot, f.ops).findChange(
+					'1',
+				),
+			).toMatchObject({ title: 'Real Git', targetBranch: 'develop' })
+			expect(await f.git('branch', '--show-current')).toBe('change-1-real-git')
+		})()
+		await pending
+	})
+})
+
+test('actual JSON CLI creation preserves exact list, dirty bytes, and recorded stashes', async (context) => {
+	const lifetime = new FixtureLifetime()
+	context.onTestFinished(() => lifetime.drain(), 10_000)
+	await lifetime.begin(context.signal)
+	const body = lifetime.run(async () => {
+		const f = await fixture(lifetime)
+		let cli: PreparedCli | undefined
 		try {
+			lifetime.assertActive()
 			const home = path.join(f.root, 'home')
 			await mkdir(home)
+			lifetime.assertActive()
 			await mkdir(path.join(f.projectRoot, '.trowel'))
+			lifetime.assertActive()
 			await writeFile(
 				path.join(f.projectRoot, '.trowel/config.json'),
 				JSON.stringify({
-					storage: 'file',
-					docs: { changesDir: 'changes' },
-					harness: { type: 'hermes', hermes: { model: null, profile: 'work' } },
+					storage: { type: 'json', path: '.trowel/workflow.json' },
+					harness: { type: 'hermes', model: null, profile: 'work' },
 				}),
 			)
-			const cli = path.resolve(import.meta.dirname, '../main.ts')
-			const result = spawnSync(
-				process.execPath,
-				[
-					'--import',
-					import.meta.resolve('tsx'),
-					cli,
-					'change',
-					'create',
-					...(channel === 'positional' ? [raw] : []),
-				],
-				{
+			const outputPath = path.join(f.projectRoot, '.trowel/start-change-out.json')
+			const sentinel = Buffer.from('{ malformed unrelated Grill output\n\u0000caller bytes\n')
+			const externalOldFile = path.join(f.projectRoot, 'unrelated-old-malformed.json')
+			const externalOldBytes = Buffer.from('{ old malformed, out of scope\n\u0000keep exact bytes\n')
+			lifetime.assertActive()
+			await writeFile(outputPath, sentinel)
+			lifetime.assertActive()
+			await writeFile(externalOldFile, externalOldBytes)
+			const head = await f.git('rev-parse', 'HEAD')
+			lifetime.assertActive()
+			await f.git('branch', 'target-two')
+			lifetime.assertActive()
+			await f.git('push', 'origin', 'target-two')
+			const initialRefs = (await f.git('for-each-ref', '--format=%(refname)', 'refs/heads')).split('\n').sort()
+			let firstStash: string | undefined
+			const started = performance.now()
+			for (let index = 0; index < 2; index++) {
+				lifetime.assertActive()
+				const targetBranch = index === 0 ? 'develop' : 'target-two'
+				const changeId = index === 0 ? '1' : '4'
+				const changeBranch = `change-${changeId}-real-git`
+				const expectedSlices = index === 0 ? ['2', '3'] : ['5', '6']
+				const trackedBytes = index === 0 ? 'caller edits\n' : 'caller edits second\n'
+				const untrackedBytes = index === 0 ? 'untracked caller work\n' : 'untracked caller work second\n'
+				if (index === 1) await f.git('checkout', targetBranch)
+				lifetime.assertActive()
+				await writeFile(path.join(f.projectRoot, 'tracked.txt'), trackedBytes)
+				lifetime.assertActive()
+				await writeFile(path.join(f.projectRoot, 'untracked.txt'), untrackedBytes)
+				const refsBefore = (await f.git('for-each-ref', '--format=%(refname)', 'refs/heads')).split('\n').sort()
+				const stashesBefore = (await f.git('stash', 'list', '--format=%H')).split('\n').filter(Boolean)
+				expect(stashesBefore).toEqual(index === 0 ? [] : [firstStash!])
+				lifetime.assertActive()
+				cli = prepareCli({
+					commandModule: new URL('./change-create.ts', import.meta.url),
+					entry: new URL('../main.ts', import.meta.url),
+					argv: ['change', 'create', raw],
 					cwd: f.projectRoot,
 					env: { ...process.env, HOME: home },
-					input: channel === 'stdin' ? raw : '',
-					encoding: 'utf8',
-					timeout: 10_000,
-				},
+					signal: lifetime.signal,
+				})
+				lifetime.retain(cli.result)
+				lifetime.retain(cli.ready)
+				await cli.ready
+				lifetime.assertActive()
+				cli.release('')
+				const result = await cli.result
+				cli = undefined
+				lifetime.assertActive()
+				expect(result.code, result.stderr).toBe(0)
+				expect(result.stdout).toContain(`Created Change ${changeId}`)
+
+				lifetime.assertActive()
+				const store = await WorkflowStore.open({
+					filePath: path.join(f.projectRoot, '.trowel/workflow.json'),
+					projectRoot: f.projectRoot,
+					projectId: f.projectRoot,
+				})
+				let stash: string
+				try {
+					const projection = workflowStorage(
+						{ type: 'json', path: '.trowel/workflow.json' },
+						f.projectRoot,
+						f.ops,
+					)
+					const change = await projection.findChange(changeId)
+					const slices = await projection.findSlices(changeId)
+					const changes = await projection.listChanges()
+					const receipts = (await store.readHistory(receiptSchema)).filter(
+						(receipt) => receipt.changeId === changeId,
+					)
+					expect(change).toMatchObject({
+						id: changeId,
+						title: 'Real Git',
+						body: 'body',
+						targetBranch,
+						changeBranch,
+					})
+					expect(changes.map(({ id }) => id).sort()).toEqual(index === 0 ? ['1'] : ['1', '4'])
+					expect(slices.map(({ id }) => id)).toEqual(expectedSlices)
+					expect(
+						slices.map(({ id, title, body, readyForAgent, blockedBy, sliceBranch }) => ({
+							id,
+							title,
+							body,
+							readyForAgent,
+							blockedBy,
+							sliceBranch,
+						})),
+					).toEqual([
+						{
+							id: expectedSlices[0],
+							title: 'First',
+							body: 'one',
+							readyForAgent: true,
+							blockedBy: [expectedSlices[1]],
+							sliceBranch: null,
+						},
+						{
+							id: expectedSlices[1],
+							title: 'Second',
+							body: 'two',
+							readyForAgent: false,
+							blockedBy: [],
+							sliceBranch: null,
+						},
+					])
+					const stashReceipt = receipts.find(({ kind }) => kind === 'creation-stash-recorded')
+					const restoreReceipt = receipts.find(({ kind }) => kind === 'creation-stash-restored')
+					expect(stashReceipt?.payload.paths).toEqual(
+						expect.arrayContaining([
+							'tracked.txt',
+							'untracked.txt',
+							'.trowel/start-change-out.json',
+							'unrelated-old-malformed.json',
+						]),
+					)
+					expect(restoreReceipt?.payload.stash).toBe(stashReceipt?.payload.stash)
+					stash = stashReceipt!.payload.stash as string
+				} finally {
+					await store.close()
+				}
+
+				if (index === 0) firstStash = stash
+				const changeRef = `refs/heads/${changeBranch}`
+				const refsAfter = (await f.git('for-each-ref', '--format=%(refname)', 'refs/heads')).split('\n').sort()
+				expect(refsAfter.filter((ref) => !refsBefore.includes(ref))).toEqual([changeRef])
+				expect(await f.git('branch', '--show-current')).toBe(changeBranch)
+				expect(await f.git('rev-parse', 'HEAD')).toBe(head)
+				const remoteRefs = (await f.git('ls-remote', '--heads', 'origin')).split('\n').filter(Boolean).sort()
+				const remoteRefNames = remoteRefs.map((ref) => ref.slice(ref.indexOf('	') + 1))
+				expect(remoteRefs).toEqual(
+					[
+						`${head}	refs/heads/develop`,
+						`${head}	refs/heads/target-two`,
+						`${head}	${changeRef}`,
+						...(index === 1 ? [`${head}	refs/heads/change-1-real-git`] : []),
+					].sort(),
+				)
+				expect(await f.git('rev-parse', changeRef)).toBe(head)
+				for (const branch of expectedSlices.map(
+					(id, slice) => `change-${changeId}/slice-${id}-${slice === 0 ? 'first' : 'second'}`,
+				)) {
+					const ref = `refs/heads/${branch}`
+					expect(refsBefore).not.toContain(ref)
+					expect(refsAfter).not.toContain(ref)
+					expect(remoteRefNames).not.toContain(ref)
+				}
+				const stashList = (await f.git('stash', 'list', '--format=%H')).split('\n').filter(Boolean)
+				expect(stashList).toEqual(index === 0 ? [stash] : [stash, firstStash])
+				expect(await f.gitBytes('show', `${stash}:tracked.txt`)).toEqual(Buffer.from(trackedBytes))
+				expect(await f.gitBytes('show', `${stash}^3:untracked.txt`)).toEqual(Buffer.from(untrackedBytes))
+				expect(await f.gitBytes('show', `${stash}^3:.trowel/start-change-out.json`)).toEqual(sentinel)
+				expect(await f.gitBytes('show', `${stash}^3:unrelated-old-malformed.json`)).toEqual(externalOldBytes)
+				expect(await readFile(outputPath)).toEqual(sentinel)
+				expect(await readFile(path.join(f.projectRoot, 'tracked.txt'), 'utf8')).toBe(trackedBytes)
+				expect(await readFile(path.join(f.projectRoot, 'untracked.txt'), 'utf8')).toBe(untrackedBytes)
+				expect(await readFile(externalOldFile)).toEqual(externalOldBytes)
+				if (index === 0) {
+					lifetime.assertActive()
+					await f.git('checkout', 'target-two')
+				}
+			}
+			expect((await f.git('for-each-ref', '--format=%(refname)', 'refs/heads')).split('\n').sort()).toEqual(
+				[...initialRefs, 'refs/heads/change-1-real-git', 'refs/heads/change-4-real-git'].sort(),
 			)
-			expect(result.status, result.stderr).toBe(0)
-			expect(result.stdout).toContain('Created Change 1')
-			expect(await f.rt.storage.findChange('1')).toMatchObject({ title: 'Real Git', targetBranch: 'develop' })
-			expect(await f.git('branch', '--show-current')).toBe('change-1-real-git')
+			expect(
+				performance.now() - started,
+				'Two actual Create CLI steps and readbacks exceeded original 5000ms',
+			).toBeLessThanOrEqual(5_000)
 		} finally {
-			await rm(f.root, { recursive: true, force: true })
+			if (cli) {
+				cli.stop()
+				await cli.result
+			}
 		}
-	},
-)
-
-test('real git and file storage preserve dirty work and Grill file, resolve forward blockers, and create no commits', async () => {
-	const f = await fixture()
-	try {
-		const head = await f.git('rev-parse', 'HEAD')
-		await mkdir(path.join(f.projectRoot, '.trowel'))
-		const out = path.join(f.projectRoot, '.trowel/start-change-out.json')
-		await writeFile(out, 'not JSON: unrelated Grill output\n')
-		await writeFile(path.join(f.projectRoot, 'tracked.txt'), 'caller edits\n')
-		await writeFile(path.join(f.projectRoot, 'untracked.txt'), 'untracked work\n')
-		await runChangeCreate(f.rt, raw)
-		expect(await f.git('branch', '--show-current')).toBe('change-1-real-git')
-		expect(await f.git('rev-parse', 'HEAD')).toBe(head)
-		expect(await f.git('ls-remote', 'origin', 'refs/heads/change-1-real-git')).toContain(head)
-		expect(await f.git('stash', 'list')).toBe('')
-		expect(await readFile(out, 'utf8')).toBe('not JSON: unrelated Grill output\n')
-		expect(await readFile(path.join(f.projectRoot, 'tracked.txt'), 'utf8')).toBe('caller edits\n')
-		expect(await readFile(path.join(f.projectRoot, 'untracked.txt'), 'utf8')).toBe('untracked work\n')
-		expect(await f.rt.storage.findChange('1')).toMatchObject({
-			title: 'Real Git',
-			targetBranch: 'develop',
-			changeBranch: 'change-1-real-git',
-		})
-		const slices = await f.rt.storage.findSlices('1')
-		expect(slices).toEqual([
-			expect.objectContaining({
-				id: '2',
-				title: 'First',
-				blockedBy: ['3'],
-				readyForAgent: true,
-				sliceBranch: null,
-			}),
-			expect.objectContaining({
-				id: '3',
-				title: 'Second',
-				blockedBy: [],
-				readyForAgent: false,
-				sliceBranch: null,
-			}),
-		])
-		// Persist prior file-storage ids before another stash-backed creation.
-		await f.git('add', 'changes')
-		await f.git('commit', '-m', 'persist fixture Change artifacts')
-		await writeFile(path.join(f.projectRoot, '.git/info/exclude'), '.trowel/lock\n')
-		await f.git('checkout', 'develop')
-		await f.git('merge', '--ff-only', 'change-1-real-git')
-		await f.git('push', 'origin', 'develop')
-		await runChangeCreate(f.rt, raw)
-		expect((await f.rt.storage.listChanges()).map((change) => change.id).sort()).toEqual(['1', '4'])
-		expect(await f.git('branch', '--show-current')).toBe('change-4-real-git')
-		expect(await readFile(out, 'utf8')).toBe('not JSON: unrelated Grill output\n')
-	} finally {
-		await rm(f.root, { recursive: true, force: true })
-	}
-})
-
-test.each(['start', 'create'])(
-	'preserves existing %s conflict recovery when untracked records and lock collide',
-	async (command) => {
-		const f = await fixture()
-		try {
-			await runChangeCreate(f.rt, raw)
-			const run =
-				command === 'create'
-					? () => runChangeCreate(f.rt, raw)
-					: () =>
-							runChangeStart({
-								...f.rt,
-								changeStartPromptText: '',
-								runInteractive: async () => {},
-								readStartChangeOut: async () => raw,
-								preflight: async () => {},
-								confirm: async () => true,
-							})
-			await expect(run()).rejects.toThrow(/could not restore untracked files from stash/)
-			expect(await f.git('stash', 'list')).not.toBe('')
-			expect(await f.git('branch', '--show-current')).toBe('change-1-real-git')
-		} finally {
-			await rm(f.root, { recursive: true, force: true })
-		}
-	},
-)
-
-test('real git restores dirty files on remote failure while retaining partial file-storage record', async () => {
-	const f = await fixture()
-	try {
-		await writeFile(path.join(f.projectRoot, 'tracked.txt'), 'keep me\n')
-		await f.git('remote', 'remove', 'origin')
-		await expect(runChangeCreate(f.rt, raw)).rejects.toThrow()
-		expect(await f.git('branch', '--show-current')).toBe('develop')
-		expect(await f.git('stash', 'list')).toBe('')
-		expect(await readFile(path.join(f.projectRoot, 'tracked.txt'), 'utf8')).toBe('keep me\n')
-		const store = JSON.parse(await readFile(path.join(f.projectRoot, 'changes/1/store.json'), 'utf8'))
-		expect(store.title).toBe('Real Git')
-	} finally {
-		await rm(f.root, { recursive: true, force: true })
-	}
+	})
+	await body
 })

@@ -1,15 +1,13 @@
-import { PipeError, v, type PipeOutput } from 'valleyed'
+import { PipeError, v, type Pipe, type PipeOutput } from 'valleyed'
 
-import { validateJson } from '../utils/parse-json.ts'
+import { validateBlockerGraphDomain } from './revisions.ts'
 
 const slicePipe = v.object({
 	title: v.string(),
 	body: v.string(),
-	blockedBy: v.array(v.number()),
+	blockedBy: v.array(v.number().pipe(v.int(), v.gte(0))),
 	readyForAgent: v.boolean(),
 })
-
-type Slice = PipeOutput<typeof slicePipe>
 
 const createChangePipe = v.object({
 	outcome: v.is('create-change' as const),
@@ -18,8 +16,16 @@ const createChangePipe = v.object({
 		body: v.string(),
 	}),
 	slices: v.array(slicePipe).pipe((slices) => {
-		const message = blockedByReferencesError(slices) ?? blockedByAcyclicError(slices)
-		if (!message) return slices
+		const issue = validateBlockerGraphDomain(slices.map((slice, id) => ({ id, blockedBy: slice.blockedBy })))
+		if (!issue) return slices
+		const message =
+			issue.kind === 'unknown-reference'
+				? `slice ${issue.id} blockedBy references out-of-range index ${issue.reference} (valid range: 0..${slices.length - 1})`
+				: issue.kind === 'self-reference'
+					? `slice ${issue.id} blockedBy contains a self-reference`
+					: issue.kind === 'cycle'
+						? `blockedBy cycle detected: ${issue.path.join(' → ')}`
+						: `duplicate blocker graph node id ${issue.id}`
 		return PipeError.root(message, slices)
 	}),
 })
@@ -47,67 +53,33 @@ export type NoChangeStartOut = PipeOutput<typeof noChangePipe>
 export type StartChangeOut = CreateChangeStartOut | ExistingChangeStartOut | NoChangeStartOut
 
 export function parseCreateChangeInput(raw: string): CreateChangeStartOut {
-	return validateJson<CreateChangeStartOut>(createChangePipe, raw, 'Invalid change create JSON')
+	return validateBlockerJson(createChangePipe, raw, 'Invalid change create JSON')
 }
 
 export function parseStartChangeOut(raw: string): StartChangeOut {
-	return validateJson<StartChangeOut>(startChangeOutPipe, raw, 'Invalid start-change-out.json')
+	return validateBlockerJson(startChangeOutPipe, raw, 'Invalid start-change-out.json')
 }
 
-function blockedByReferencesError(slices: Slice[]): string | null {
-	for (const [i, slice] of slices.entries()) {
-		for (const ref of slice.blockedBy) {
-			const message = blockedByReferenceError(slices, i, ref)
-			if (message) return message
-		}
+function validateBlockerJson<T>(pipe: Pipe<any, T>, raw: string, label: string): T {
+	const result = v.validate(v.fromJson(pipe), raw)
+	if (!result.valid) {
+		const messages = result.error.messages
+			.map((error) => {
+				const path = error.path?.match(/^slices\.(\d+)\.blockedBy\.\d+$/)
+				if (path && typeof error.value === 'number') {
+					return `  · slice ${path[1]} blockedBy index ${error.value} ${error.message}`
+				}
+				return `  · ${error.message ?? JSON.stringify(error)}`
+			})
+			.join('\n')
+		throw new Error(`${label}:\n${messages}`)
 	}
-	return null
-}
-
-function blockedByReferenceError(slices: Slice[], sliceIndex: number, ref: number): string | null {
-	const isSliceIndex = Number.isInteger(ref) && ref >= 0 && ref < slices.length
-	if (!isSliceIndex)
-		return `slice ${sliceIndex} blockedBy references out-of-range index ${ref} (valid range: 0..${slices.length - 1})`
-	if (ref === sliceIndex) return `slice ${sliceIndex} blockedBy contains a self-reference`
-	return null
-}
-
-function blockedByAcyclicError(slices: Slice[]): string | null {
-	const state = {
-		visited: new Array<0 | 1 | 2>(slices.length).fill(0), // 0=unseen, 1=in-stack, 2=done
-		stack: [] as number[],
-	}
-	for (let i = 0; i < slices.length; i++) {
-		const message = visitBlockedBy(slices, state, i)
-		if (message) return message
-	}
-	return null
-}
-
-function visitBlockedBy(
-	slices: Slice[],
-	state: { visited: Array<0 | 1 | 2>; stack: number[] },
-	i: number,
-): string | null {
-	if (state.visited[i] === 2) return null
-	if (state.visited[i] === 1) {
-		const start = state.stack.indexOf(i)
-		return `blockedBy cycle detected: ${state.stack.slice(start).concat(i).join(' → ')}`
-	}
-	state.visited[i] = 1
-	state.stack.push(i)
-	for (const ref of slices[i].blockedBy) {
-		const message = visitBlockedBy(slices, state, ref)
-		if (message) return message
-	}
-	state.stack.pop()
-	state.visited[i] = 2
-	return null
+	return result.value
 }
 
 if (import.meta.vitest) {
 	const { describe, test, expect } = import.meta.vitest
-	const { parseStartChangeOut } = await import('./start-change-out.ts')
+	const { parseCreateChangeInput, parseStartChangeOut } = await import('./start-change-out.ts')
 
 	describe('parseStartChangeOut', () => {
 		test('rejects a payload missing the change field', () => {
@@ -139,6 +111,15 @@ if (import.meta.vitest) {
 				slices: [{ title: 'a', body: 'b', blockedBy: [-1], readyForAgent: true }],
 			})
 			expect(() => parseStartChangeOut(raw)).toThrow(/slice 0.*blockedBy.*-1/i)
+		})
+
+		test('rejects a fractional blockedBy index with the literal reference', () => {
+			const raw = JSON.stringify({
+				outcome: 'create-change',
+				change: { title: 't', body: 'b' },
+				slices: [{ title: 'a', body: 'b', blockedBy: [0.5], readyForAgent: true }],
+			})
+			expect(() => parseStartChangeOut(raw)).toThrow(/slice 0.*blockedBy.*0\.5/i)
 		})
 
 		test('rejects a slice that blocks on itself', () => {
@@ -209,6 +190,31 @@ if (import.meta.vitest) {
 			expect(out.slices).toHaveLength(2)
 			expect(out.slices[1].blockedBy).toEqual([0])
 			expect(out.slices[0].readyForAgent).toBe(true)
+		})
+
+		test('accepts a valid forward blockedBy reference using numeric slice indexes', () => {
+			const raw = JSON.stringify({
+				outcome: 'create-change',
+				change: { title: 'forward ref', body: 'b' },
+				slices: [
+					{ title: 'first', body: 'b', blockedBy: [1], readyForAgent: true },
+					{ title: 'second', body: 'b', blockedBy: [], readyForAgent: true },
+				],
+			})
+			expect(parseStartChangeOut(raw).outcome).toBe('create-change')
+		})
+
+		test.each([
+			{ reference: 1, message: /slice 0.*blockedBy.*1/i },
+			{ reference: -1, message: /slice 0.*blockedBy.*-1/i },
+			{ reference: 0.5, message: /slice 0.*blockedBy.*0\.5/i },
+		])('validates creation admission for numeric reference $reference', ({ reference, message }) => {
+			const raw = JSON.stringify({
+				outcome: 'create-change',
+				change: { title: 't', body: 'b' },
+				slices: [{ title: 'a', body: 'b', blockedBy: [reference], readyForAgent: true }],
+			})
+			expect(() => parseCreateChangeInput(raw)).toThrow(message)
 		})
 	})
 }

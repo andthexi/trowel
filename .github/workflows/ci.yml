@@ -1,0 +1,69 @@
+name: CI
+
+on:
+    pull_request:
+        types: [opened, synchronize, reopened, edited, ready_for_review, converted_to_draft]
+
+permissions:
+    contents: read
+
+concurrency:
+    group: ci-${{ github.event.pull_request.number }}
+    cancel-in-progress: true
+
+jobs:
+    checks:
+        name: Trowel checks
+        if: ${{ !github.event.pull_request.draft }}
+        runs-on: ubuntu-24.04
+        timeout-minutes: 60
+        env:
+            DO_NOT_TRACK: '1'
+            VITEST_MAX_WORKERS: '2'
+            PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN: 'false'
+        defaults:
+            run:
+                shell: bash
+        steps:
+            - name: Check out the pull request
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  fetch-depth: 0
+                  persist-credentials: false
+            - name: Set up Node.js
+              uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+              with:
+                  node-version: '24.11.0'
+                  package-manager-cache: false
+            - name: Set up pnpm
+              uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+              with:
+                  version: 12.19.0
+                  run_install: false
+                  cache: false
+            - name: Install dependencies
+              id: install
+              env:
+                  PNPM_CONFIG_ALLOW_BUILDS: '{"esbuild":true,"unrs-resolver":true,"@confluentinc/kafka-javascript@1.8.0":true,"msgpackr-extract@3.0.7":true}'
+              run: pnpm install --frozen-lockfile
+            - name: Check formatting
+              if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+              run: pnpm format:check
+            - name: Lint
+              if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+              run: pnpm lint
+            - name: Typecheck
+              if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+              run: pnpm typecheck
+            - name: Build
+              if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+              run: pnpm build
+            - name: Test all sections
+              if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+              run: pnpm test:ci
+            - name: Test runner tooling and hook
+              if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+              run: pnpm test:tooling
+            - name: Test staged pre-commit hook
+              if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+              run: node --test --test-reporter=tap test/precommit-hook.test.mjs

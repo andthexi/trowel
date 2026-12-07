@@ -18,7 +18,7 @@ Before the first grill question, read project context when present: `CONTEXT.md`
 
 When continuing an existing Lane, inspect the current worktree before restarting any grill:
 
-- Read the Lane metadata from the owning project's `.trowel/lanes/<lane-id>.json`. Derive the owning project and Lane id from the current worktree path (`.trowel/worktrees/lanes/<lane-id>`). Do not guess the Target branch.
+- Read the host-supplied Lane snapshot and the owning Equipped Repo through Trowel's read surface. The snapshot is transport, not alternate authority. Never read or modify old `.trowel/lanes/<lane-id>.json` files. Derive the owning project and Lane id from the current worktree path (`.trowel/worktrees/lanes/<lane-id>`). Do not guess the Target branch.
 - Inspect `git status --short` and recent `git log --oneline --decorate --max-count=12`.
 - If a plan, current chunk, dirty work, or prior chunk commits already exist, resume from that state instead of restarting the concept grill.
 - If no plan/work exists, use the full flow below.
@@ -105,7 +105,7 @@ If the user declines to accept a dirty chunk, leave the changes uncommitted. Tel
 
 Before suggesting `trowel lane close <lane-id>`, the Lane worktree must be clean and merge-compatible with its captured Target branch.
 
-1. Identify the Lane id and Target branch from the owning project's `.trowel/lanes/<lane-id>.json`. Derive the owning project and Lane id from the current worktree path (`.trowel/worktrees/lanes/<lane-id>`). Do not guess the Target branch.
+1. Identify the Lane id and Target branch from the host-supplied snapshot and current owning Repo-backed Lane read surface. Never use old Lane JSON files as authority. Derive the owning project and Lane id from the current worktree path (`.trowel/worktrees/lanes/<lane-id>`). Do not guess the Target branch.
 2. Run a non-mutating merge preflight from this Lane worktree:
 
     `git merge-tree --write-tree --messages --name-only <targetBranch> HEAD`

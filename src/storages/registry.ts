@@ -1,33 +1,33 @@
-import { createFileStorage } from './implementations/file'
-import { createIssueStorage } from './implementations/issue'
-import type { Storage, StorageDeps, StorageFactory } from './types'
+import { createWorkflowStore, workflowStorePath } from './implementations/json/index.ts'
+import type { WorkflowStore } from './workflow-store.ts'
 
-export const storageFactories: Record<string, StorageFactory> = {
-	file: createFileStorage,
-	issue: createIssueStorage,
-} satisfies Record<string, StorageFactory>
+export type WorkflowStoreFactory = typeof createWorkflowStore
+export type StorageRegistry = { json: WorkflowStoreFactory }
 
-export function getStorage(name: string, deps: StorageDeps): Storage {
-	const factory = storageFactories[name]
-	if (!factory) throw new Error(`No storage registered for name '${name}'`)
-	return factory(deps)
+function createStorageRegistry(factory: WorkflowStoreFactory = createWorkflowStore): StorageRegistry {
+	return { json: factory }
+}
+
+export const storageFactories = createStorageRegistry()
+
+export function getStorage(
+	config: { type: 'json'; path: string },
+	projectRoot: string,
+	projectId: string,
+	initialize = false,
+): Promise<WorkflowStore> {
+	return storageFactories[config.type](config, projectRoot, projectId, initialize)
+}
+
+export function storagePathFromConfig(config: { type: 'json'; path: string }, projectRoot: string): string {
+	return workflowStorePath(config, projectRoot)
 }
 
 if (import.meta.vitest) {
 	const { describe, test, expect } = import.meta.vitest
-	const { recordingGhOps } = await import('../test-utils/gh-ops-recorder.ts')
-	const { noopGitOps } = await import('../test-utils/git-ops-fixtures.ts')
-
-	const testDeps: StorageDeps = {
-		gh: recordingGhOps().gh,
-		git: noopGitOps({ currentBranch: async () => '', branchExists: async () => false }),
-		changesDir: '/tmp/x/docs/changes',
-		labels: { change: 'change', readyForAgent: 'ready-for-agent', needsRevision: 'needs-revision' },
-	}
-
 	describe('getStorage', () => {
-		test('throws when no storage is registered for the name', () => {
-			expect(() => getStorage('mongo', testDeps)).toThrow(/No storage registered/)
+		test('registers the authoritative Equipped JSON repository', () => {
+			expect(Object.keys(storageFactories)).toEqual(['json'])
 		})
 	})
 }

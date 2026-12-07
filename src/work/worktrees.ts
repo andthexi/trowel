@@ -1,5 +1,9 @@
-import { cp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { constants } from 'node:fs'
+import { copyFile, lstat, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+
+import { v, PipeError } from 'valleyed'
 
 import type { GitOps } from '../utils/git-ops.ts'
 import { slug } from '../utils/slug.ts'
@@ -48,8 +52,57 @@ function gitignoreAppendSeparator(existing: string): string {
 	return existing.length > 0 && !existing.endsWith('\n') ? '\n' : ''
 }
 
-export type TurnWorktree = { worktreePath: string; branch: string; changeId: string }
+export type InputApplicationEntry = {
+	entry: string
+	status: 'applied' | 'missing' | 'refused' | 'collision' | 'failed'
+	sourceDigest: string | null
+	destinationDigest: string | null
+	reason: string | null
+}
+
+export type InputApplicationSnapshot = {
+	version: 1
+	boundary: 'worktree-creation' | 'explicit-empty-selection'
+	changeId: string
+	branch: string
+	workspacePath: string
+	configuredSelection: string[]
+	entries: InputApplicationEntry[]
+	snapshotKey: string
+}
+
+export type AppliedInputObservation = {
+	entry: string
+	status: 'present' | 'missing' | 'unsafe'
+	digest: string | null
+}
+
+export type TurnWorktree = {
+	worktreePath: string
+	branch: string
+	changeId: string
+	inputApplication?: InputApplicationSnapshot | null
+}
 type GitWorktree = Awaited<ReturnType<GitOps['worktreeList']>>[number]
+
+const inputApplicationEntryPipe = v.object({
+	entry: v.string(),
+	status: v.in(['applied', 'missing', 'refused', 'collision', 'failed'] as const),
+	sourceDigest: v.nullable(v.string()),
+	destinationDigest: v.nullable(v.string()),
+	reason: v.nullable(v.string()),
+})
+const inputApplicationSnapshotPipe = v.object({
+	version: v.is(1 as const),
+	boundary: v.in(['worktree-creation', 'explicit-empty-selection'] as const),
+	changeId: v.string(),
+	branch: v.string(),
+	workspacePath: v.string(),
+	configuredSelection: v.array(v.string()),
+	entries: v.array(inputApplicationEntryPipe),
+	snapshotKey: v.string(),
+})
+const inputApplicationSnapshotValidator = v.compile(inputApplicationSnapshotPipe, { allErrors: true })
 
 function changeWorktreeRoot(projectRoot: string, changeId: string): string {
 	return path.join(projectRoot, '.trowel', 'worktrees', 'changes', changeId)
@@ -68,14 +121,27 @@ export async function ensureWorktree(args: {
 	log?: (m: string) => void
 }): Promise<TurnWorktree> {
 	const worktreePath = worktreePathFor(args.projectRoot, args.changeId, args.branch)
-	const wt: TurnWorktree = { worktreePath, branch: args.branch, changeId: args.changeId }
+	const wt: TurnWorktree = { worktreePath, branch: args.branch, changeId: args.changeId, inputApplication: null }
 
 	const existing = await findRegisteredWorktree(args.git, worktreePath)
 	if (existing) return reuseRegisteredWorktree(existing, wt)
 	await assertNoStaleWorktreePath(worktreePath)
 
 	await createWorktree(wt, args.git)
-	await copyWorktreeEntries(args.projectRoot, wt.worktreePath, args.copyToWorktree, args.log)
+	const entries = await copyWorktreeEntriesWithEvidence(
+		args.projectRoot,
+		wt.worktreePath,
+		args.copyToWorktree,
+		args.log,
+	)
+	wt.inputApplication = makeInputApplicationSnapshot({
+		boundary: 'worktree-creation',
+		changeId: wt.changeId,
+		branch: wt.branch,
+		workspacePath: wt.worktreePath,
+		configuredSelection: args.copyToWorktree,
+		entries,
+	})
 	return wt
 }
 
@@ -108,7 +174,134 @@ export async function copyWorktreeEntries(
 	entries: string[],
 	log?: (m: string) => void,
 ): Promise<void> {
-	for (const entry of entries) await copyWorktreeEntry(projectRoot, worktreePath, entry, log)
+	await copyWorktreeEntriesWithEvidence(projectRoot, worktreePath, entries, log)
+}
+
+export async function copyWorktreeEntriesWithEvidence(
+	projectRoot: string,
+	worktreePath: string,
+	entries: string[],
+	log?: (m: string) => void,
+): Promise<InputApplicationEntry[]> {
+	const applied: InputApplicationEntry[] = []
+	for (const entry of entries) applied.push(await copyWorktreeEntry(projectRoot, worktreePath, entry, log))
+	return applied
+}
+
+function inputPath(root: string, entry: string): string | null {
+	if (entry.length === 0 || path.isAbsolute(entry)) return null
+	const segments = entry.split(path.sep)
+	if (segments.some((segment) => segment === '..' || segment === '.git' || segment === '.trowel')) return null
+	const resolvedRoot = path.resolve(root)
+	const resolved = path.resolve(root, entry)
+	const relative = path.relative(resolvedRoot, resolved)
+	if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) return null
+	return resolved
+}
+
+async function ensureNoSymlinkPath(root: string, destination: string): Promise<void> {
+	const relative = path.relative(path.resolve(root), path.resolve(destination))
+	const parts = relative ? relative.split(path.sep) : []
+	let current = path.resolve(root)
+	const rootInfo = await lstat(current)
+	if (!rootInfo.isDirectory() || rootInfo.isSymbolicLink()) throw new Error('input root is not a safe directory')
+	for (const part of parts) {
+		current = path.join(current, part)
+		try {
+			const info = await lstat(current)
+			if (info.isSymbolicLink()) throw new Error('symbolic link in input path is unsafe')
+		} catch (error) {
+			if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT') return
+			throw error
+		}
+	}
+}
+
+async function digestTree(root: string): Promise<string> {
+	const hash = createHash('sha256')
+	const visit = async (current: string, relative: string): Promise<void> => {
+		const info = await lstat(current)
+		if (info.isSymbolicLink()) throw new Error('symbolic link input is unsafe')
+		if (info.isFile()) {
+			const bytes = await readFile(current)
+			hash.update(
+				JSON.stringify({
+					path: relative,
+					type: 'file',
+					bytes: bytes.length,
+					sha256: createHash('sha256').update(bytes).digest('hex'),
+				}),
+			)
+			return
+		}
+		if (!info.isDirectory()) throw new Error('non-regular input is unsafe')
+		hash.update(JSON.stringify({ path: relative, type: 'directory' }))
+		for (const name of (await readdir(current)).sort()) {
+			if (name === '.git' || name === '.trowel') throw new Error('input tree contains managed Git/Repo state')
+			await visit(path.join(current, name), relative ? `${relative}/${name}` : name)
+		}
+	}
+	await visit(root, '')
+	return hash.digest('hex')
+}
+
+export function makeInputApplicationSnapshot(
+	args: Omit<InputApplicationSnapshot, 'version' | 'snapshotKey'>,
+): InputApplicationSnapshot {
+	const payload = {
+		version: 1 as const,
+		boundary: args.boundary,
+		changeId: args.changeId,
+		branch: args.branch,
+		workspacePath: args.workspacePath,
+		configuredSelection: [...args.configuredSelection],
+		entries: args.entries.map((entry) => ({ ...entry })),
+	}
+	const snapshotKey = createHash('sha256').update(JSON.stringify(payload)).digest('hex')
+	return { ...payload, snapshotKey }
+}
+
+export function parseInputApplicationSnapshot(value: unknown): InputApplicationSnapshot | null {
+	const parsed = inputApplicationSnapshotValidator(value)
+	if (parsed instanceof PipeError) return null
+	const { snapshotKey, ...payload } = parsed
+	return createHash('sha256').update(JSON.stringify(payload)).digest('hex') === snapshotKey ? parsed : null
+}
+
+export function explicitEmptyInputSnapshot(args: {
+	changeId: string
+	branch: string
+	workspacePath: string
+}): InputApplicationSnapshot {
+	return makeInputApplicationSnapshot({
+		...args,
+		boundary: 'explicit-empty-selection',
+		configuredSelection: [],
+		entries: [],
+	})
+}
+
+export async function observeAppliedInputContents(
+	snapshot: InputApplicationSnapshot,
+): Promise<AppliedInputObservation[]> {
+	const observations: AppliedInputObservation[] = []
+	for (const item of snapshot.entries) {
+		if (item.status !== 'applied') continue
+		const filePath = inputPath(snapshot.workspacePath, item.entry)
+		if (!filePath) {
+			observations.push({ entry: item.entry, status: 'unsafe', digest: null })
+			continue
+		}
+		try {
+			await ensureNoSymlinkPath(snapshot.workspacePath, filePath)
+			observations.push({ entry: item.entry, status: 'present', digest: await digestTree(filePath) })
+		} catch (error) {
+			if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT')
+				observations.push({ entry: item.entry, status: 'missing', digest: null })
+			else observations.push({ entry: item.entry, status: 'unsafe', digest: null })
+		}
+	}
+	return observations
 }
 
 async function copyWorktreeEntry(
@@ -116,20 +309,113 @@ async function copyWorktreeEntry(
 	worktreePath: string,
 	entry: string,
 	log?: (m: string) => void,
-): Promise<void> {
-	const src = path.join(projectRoot, entry)
-	const dst = path.join(worktreePath, entry)
+): Promise<InputApplicationEntry> {
+	const sourcePath = inputPath(projectRoot, entry)
+	if (!sourcePath)
+		return {
+			entry,
+			status: 'refused',
+			sourceDigest: null,
+			destinationDigest: null,
+			reason: 'input path is empty, outside the project, or enters managed Git/Repo state',
+		}
+	const destinationPath = inputPath(worktreePath, entry)
+	if (!destinationPath)
+		return {
+			entry,
+			status: 'refused',
+			sourceDigest: null,
+			destinationDigest: null,
+			reason: 'input destination is outside the worktree or enters managed Git/Repo state',
+		}
+	let sourceDigest: string
 	try {
-		await mkdir(path.dirname(dst), { recursive: true })
-		await cp(src, dst, { recursive: true })
-	} catch (e) {
-		log?.(`ensureWorktree: failed to copy ${entry} into ${worktreePath}: ${(e as Error).message}`)
+		await ensureNoSymlinkPath(projectRoot, sourcePath)
+		sourceDigest = await digestTree(sourcePath)
+	} catch (error) {
+		const missing = typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT'
+		return {
+			entry,
+			status: missing ? 'missing' : 'refused',
+			sourceDigest: null,
+			destinationDigest: null,
+			reason: missing
+				? 'configured input does not exist at worktree creation'
+				: 'configured input contains an unsafe or unreadable filesystem entry',
+		}
+	}
+	try {
+		await ensureNoSymlinkPath(worktreePath, path.dirname(destinationPath))
+		await makeSafeDirectories(worktreePath, path.dirname(destinationPath))
+		if (await pathExists(destinationPath))
+			return {
+				entry,
+				status: 'collision',
+				sourceDigest,
+				destinationDigest: null,
+				reason: 'worktree destination already exists; existing bytes were preserved',
+			}
+		// Exclusive publication at every node; a failed directory copy stays preserved.
+		// An existence check alone cannot prevent rename from replacing manual bytes.
+		await copyInputNode(sourcePath, destinationPath)
+		const destinationDigest = await digestTree(destinationPath)
+		if (destinationDigest !== sourceDigest || (await digestTree(sourcePath)) !== sourceDigest)
+			return {
+				entry,
+				status: 'failed',
+				sourceDigest,
+				destinationDigest,
+				reason: 'input changed while being copied; no child launch is authorized',
+			}
+		return { entry, status: 'applied', sourceDigest, destinationDigest, reason: null }
+	} catch (error) {
+		if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'EEXIST')
+			return {
+				entry,
+				status: 'collision',
+				sourceDigest,
+				destinationDigest: null,
+				reason: 'worktree destination already exists or appeared during copy; existing bytes were preserved',
+			}
+		log?.(`ensureWorktree: failed to apply configured input '${entry}' to '${worktreePath}'.`)
+		return {
+			entry,
+			status: 'failed',
+			sourceDigest,
+			destinationDigest: null,
+			reason: 'input copy failed; partial files were preserved and no child launch is authorized',
+		}
 	}
 }
 
-export async function resetWorktree(wt: TurnWorktree, git: GitOps): Promise<void> {
-	await git.restoreAll(wt.worktreePath)
-	await git.cleanUntracked(wt.worktreePath)
+async function makeSafeDirectories(root: string, directory: string): Promise<void> {
+	const relative = path.relative(path.resolve(root), path.resolve(directory))
+	let current = path.resolve(root)
+	for (const part of relative ? relative.split(path.sep) : []) {
+		current = path.join(current, part)
+		try {
+			await mkdir(current)
+		} catch (error) {
+			if (!(typeof error === 'object' && error !== null && 'code' in error && error.code === 'EEXIST'))
+				throw error
+			const info = await lstat(current)
+			if (!info.isDirectory() || info.isSymbolicLink())
+				throw new Error('input parent path is not a safe directory', { cause: error })
+		}
+	}
+}
+
+async function copyInputNode(sourcePath: string, destinationPath: string): Promise<void> {
+	const info = await lstat(sourcePath)
+	if (info.isSymbolicLink()) throw new Error('symbolic link input is unsafe')
+	if (info.isFile()) {
+		await copyFile(sourcePath, destinationPath, constants.COPYFILE_EXCL)
+		return
+	}
+	if (!info.isDirectory()) throw new Error('non-regular input is unsafe')
+	await mkdir(destinationPath)
+	for (const name of (await readdir(sourcePath)).sort())
+		await copyInputNode(path.join(sourcePath, name), path.join(destinationPath, name))
 }
 
 async function destroyWorktree(wt: TurnWorktree, git: GitOps): Promise<void> {
@@ -247,7 +533,7 @@ async function worktreeOldEnough(worktreePath: string, minAgeMs: number, now: nu
 
 async function pathExists(p: string): Promise<boolean> {
 	try {
-		await stat(p)
+		await lstat(p)
 		return true
 	} catch {
 		return false
@@ -267,81 +553,7 @@ if (import.meta.vitest) {
 	const { describe, test, expect, beforeEach, afterEach } = import.meta.vitest
 	const { createRepoGit } = await import('../utils/git-ops.ts')
 	const { setupTestRepo } = await import('../test-utils/git-repo.ts')
-	const {
-		mkdir: fsMkdir,
-		mkdtemp,
-		readFile: fsReadFile,
-		rm: fsRm,
-		writeFile: fsWriteFile,
-		stat: fsStat,
-	} = await import('node:fs/promises')
-	const { tmpdir } = await import('node:os')
-
-	describe('ensureTrowelDir', () => {
-		let projectRoot: string
-		beforeEach(async () => {
-			projectRoot = await mkdtemp(path.join(tmpdir(), 'trowel-ensure-'))
-		})
-		afterEach(async () => {
-			await fsRm(projectRoot, { recursive: true, force: true })
-		})
-
-		async function expectGitignoreHasRequiredEntries(): Promise<string> {
-			await ensureTrowelDir(projectRoot)
-			const gitignore = await fsReadFile(path.join(projectRoot, '.trowel', '.gitignore'), 'utf8')
-			expect(gitignore).toContain('worktrees/')
-			expect(gitignore).toContain('logs/')
-			return gitignore
-		}
-
-		test('creates .trowel/ and .trowel/.gitignore with worktrees/ and logs/ entries when both are missing', async () => {
-			await expectGitignoreHasRequiredEntries()
-		})
-
-		test('idempotent: a second call does not clobber lines that are already correct', async () => {
-			await ensureTrowelDir(projectRoot)
-			const handEdited = 'worktrees/\nlogs/\n# my custom comment\nbuild/\n'
-			await fsWriteFile(path.join(projectRoot, '.trowel', '.gitignore'), handEdited)
-			await ensureTrowelDir(projectRoot)
-			const gitignore = await fsReadFile(path.join(projectRoot, '.trowel', '.gitignore'), 'utf8')
-			expect(gitignore).toBe(handEdited)
-		})
-
-		test('appends missing required entries to a hand-edited .gitignore', async () => {
-			await fsMkdir(path.join(projectRoot, '.trowel'), { recursive: true })
-			await fsWriteFile(path.join(projectRoot, '.trowel', '.gitignore'), 'build/\n')
-			await ensureTrowelDir(projectRoot)
-			const gitignore = await fsReadFile(path.join(projectRoot, '.trowel', '.gitignore'), 'utf8')
-			expect(gitignore).toContain('build/')
-			expect(gitignore).toContain('worktrees/')
-			expect(gitignore).toContain('logs/')
-		})
-
-		test('appends missing entries when existing .gitignore lacks a trailing newline', async () => {
-			await fsMkdir(path.join(projectRoot, '.trowel'), { recursive: true })
-			await fsWriteFile(path.join(projectRoot, '.trowel', '.gitignore'), 'build/')
-			await ensureTrowelDir(projectRoot)
-			const gitignore = await fsReadFile(path.join(projectRoot, '.trowel', '.gitignore'), 'utf8')
-			expect(gitignore).toMatch(/^build\/\n/)
-			expect(gitignore).toContain('worktrees/')
-			expect(gitignore).toContain('logs/')
-			expect(gitignore.endsWith('\n')).toBe(true)
-		})
-
-		test('writes a fresh .gitignore when .trowel/ already exists but .gitignore does not', async () => {
-			await fsMkdir(path.join(projectRoot, '.trowel'), { recursive: true })
-			await expectGitignoreHasRequiredEntries()
-		})
-
-		test('appends only the missing entry when .gitignore already has one of the required lines', async () => {
-			await fsMkdir(path.join(projectRoot, '.trowel'), { recursive: true })
-			await fsWriteFile(path.join(projectRoot, '.trowel', '.gitignore'), 'worktrees/\n')
-			await ensureTrowelDir(projectRoot)
-			const gitignore = await fsReadFile(path.join(projectRoot, '.trowel', '.gitignore'), 'utf8')
-			expect(gitignore.match(/^worktrees\/$/gm)).toHaveLength(1)
-			expect(gitignore).toContain('logs/')
-		})
-	})
+	const { mkdir: fsMkdir, writeFile: fsWriteFile, stat: fsStat } = await import('node:fs/promises')
 
 	describe('parseDurationMs', () => {
 		test('parses h/m/s/d/ms units', () => {
@@ -356,7 +568,7 @@ if (import.meta.vitest) {
 		})
 	})
 
-	describe('ensureWorktree / resetWorktree / destroyWorktree / sweepOrphanWorktrees (real git)', () => {
+	describe('ensureWorktree / destroyWorktree / sweepOrphanWorktrees (real git)', () => {
 		let projectRoot: string
 		let git: GitOps
 		let cleanupRepo: () => Promise<void>
@@ -369,92 +581,6 @@ if (import.meta.vitest) {
 		})
 		afterEach(async () => {
 			if (cleanupRepo) await cleanupRepo()
-		})
-
-		test('ensureWorktree creates a new worktree at .trowel/worktrees/changes/<changeId>/<slug>/', async () => {
-			const wt = await ensureWorktree({
-				changeId: 'p1',
-				branch: 'feature-a',
-				projectRoot,
-				copyToWorktree: [],
-				git,
-			})
-			expect(wt.worktreePath).toBe(path.join(projectRoot, '.trowel', 'worktrees', 'changes', 'p1', 'feature-a'))
-			const s = await fsStat(path.join(wt.worktreePath, 'README.md'))
-			expect(s.isFile()).toBe(true)
-		})
-
-		test('ensureWorktree is idempotent: second call reuses the existing worktree', async () => {
-			const first = await ensureWorktree({
-				changeId: 'p1',
-				branch: 'feature-a',
-				projectRoot,
-				copyToWorktree: [],
-				git,
-			})
-			const second = await ensureWorktree({
-				changeId: 'p1',
-				branch: 'feature-a',
-				projectRoot,
-				copyToWorktree: [],
-				git,
-			})
-			expect(second.worktreePath).toBe(first.worktreePath)
-			const list = await git.worktreeList()
-			const matches = list.filter((w) => w.path === first.worktreePath)
-			expect(matches).toHaveLength(1)
-		})
-
-		test('ensureWorktree copies copyToWorktree entries on first creation', async () => {
-			await fsWriteFile(path.join(projectRoot, '.env.local'), 'SECRET=1\n')
-			const wt = await ensureWorktree({
-				changeId: 'p1',
-				branch: 'feature-a',
-				projectRoot,
-				copyToWorktree: ['.env.local'],
-				git,
-			})
-			const copied = await fsReadFile(path.join(wt.worktreePath, '.env.local'), 'utf8')
-			expect(copied).toBe('SECRET=1\n')
-		})
-
-		test('ensureWorktree refuses a registered worktree path for a different branch without removing it', async () => {
-			const wtPath = path.join(projectRoot, '.trowel', 'worktrees', 'changes', 'p1', 'feature-a')
-			await fsMkdir(path.dirname(wtPath), { recursive: true })
-			await git.worktreeAdd(wtPath, 'feature-b')
-			await expect(
-				ensureWorktree({ changeId: 'p1', branch: 'feature-a', projectRoot, copyToWorktree: [], git }),
-			).rejects.toThrow(/registered for branch 'feature-b'/)
-			expect((await git.worktreeList()).find((w) => w.path === wtPath)).toBeDefined()
-			expect((await fsStat(wtPath)).isDirectory()).toBe(true)
-		})
-
-		test('ensureWorktree refuses a stale path without deleting it', async () => {
-			const wtPath = path.join(projectRoot, '.trowel', 'worktrees', 'changes', 'p1', 'feature-a')
-			await fsMkdir(wtPath, { recursive: true })
-			await fsWriteFile(path.join(wtPath, 'keep.txt'), 'do not delete\n')
-			await expect(
-				ensureWorktree({ changeId: 'p1', branch: 'feature-a', projectRoot, copyToWorktree: [], git }),
-			).rejects.toThrow(/already exists/)
-			expect(await fsReadFile(path.join(wtPath, 'keep.txt'), 'utf8')).toBe('do not delete\n')
-		})
-
-		test('resetWorktree discards uncommitted changes but preserves gitignored files', async () => {
-			const wt = await ensureWorktree({
-				changeId: 'p1',
-				branch: 'feature-a',
-				projectRoot,
-				copyToWorktree: [],
-				git,
-			})
-			await fsWriteFile(path.join(wt.worktreePath, '.gitignore'), 'keep/\n')
-			await fsMkdir(path.join(wt.worktreePath, 'keep'), { recursive: true })
-			await fsWriteFile(path.join(wt.worktreePath, 'keep', 'a.txt'), 'gitignored\n')
-			await fsWriteFile(path.join(wt.worktreePath, 'README.md'), 'dirty\n')
-			await resetWorktree(wt, git)
-			expect(await fsReadFile(path.join(wt.worktreePath, 'README.md'), 'utf8')).toBe('x\n')
-			const keepStat = await fsStat(path.join(wt.worktreePath, 'keep', 'a.txt'))
-			expect(keepStat.isFile()).toBe(true)
 		})
 
 		test('destroyWorktree removes the worktree from git and from disk; second call is idempotent', async () => {

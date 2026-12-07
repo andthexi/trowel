@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
@@ -49,7 +50,7 @@ import { finishWorkflowAbort } from './workflow-abort.ts'
 
 async function* createFixture(method: 'merge' | 'squash' | 'rebase' = 'merge', owners: Array<() => Promise<void>>) {
 	const f = yield* prepareOperationControlFixture({ committedSource: true }, (cleanup) => owners.push(cleanup))
-	const bare = await mkdtemp(path.join(process.env.TMPDIR!, 'trowel-s7-provider-origin-'))
+	const bare = await mkdtemp(path.join(process.env.TMPDIR ?? tmpdir(), 'trowel-s7-provider-origin-'))
 	owners.push(() => rm(bare, { recursive: true, force: true }))
 	await exec('git', ['init', '--bare', '-q', '-b', 'main', bare])
 	await exec('git', ['-C', f.root, 'remote', 'add', 'origin', bare])

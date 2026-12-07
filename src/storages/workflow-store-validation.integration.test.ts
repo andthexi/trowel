@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
@@ -20,7 +21,7 @@ function integrationTest(name: string, fn: () => Promise<void>) {
 }
 
 async function fixture() {
-	const root = await mkdtemp(path.join(process.env.TMPDIR!, 'workflow-validation-'))
+	const root = await mkdtemp(path.join(process.env.TMPDIR ?? tmpdir(), 'workflow-validation-'))
 	const identity = {
 		projectRoot: root,
 		projectId: 'validation-regression',

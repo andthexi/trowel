@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
@@ -25,7 +26,7 @@ async function* prepareFixture(lifetime: FixtureLifetime) {
 		(cleanup) => lifetime.cleanup(cleanup),
 		lifetime.signal,
 	)
-	const bare = await mkdtemp(path.join(process.env.TMPDIR!, 'trowel-s7-origin-'))
+	const bare = await mkdtemp(path.join(process.env.TMPDIR ?? tmpdir(), 'trowel-s7-origin-'))
 	lifetime.cleanup(() => rm(bare, { recursive: true, force: true }))
 	return { ...f, bare }
 }

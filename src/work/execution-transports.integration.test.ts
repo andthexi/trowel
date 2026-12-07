@@ -385,7 +385,7 @@ describe('stopped continuation admission', () => {
 	const calls: Set<Promise<unknown>> = new Set()
 	beforeEach(async (context) => {
 		const repo = await setupTestRepo({ prefix: 'continuation-admission-repo-' }),
-			storageRoot = await mkdtemp(path.join(process.env.TMPDIR!, 'continuation-admission-store-'))
+			storageRoot = await mkdtemp(path.join(process.env.TMPDIR ?? tmpdir(), 'continuation-admission-store-'))
 		const store = await WorkflowStore.open({
 			filePath: path.join(storageRoot, 'workflow.json'),
 			projectRoot: repo.root,

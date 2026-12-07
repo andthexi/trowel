@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 
 import { afterEach, beforeEach, describe, expect, test } from 'vitest'
@@ -50,7 +51,7 @@ afterEach(async () => {
 })
 
 async function fixture() {
-	const root = await mkdtemp(path.join(process.env.TMPDIR!, 'trowel-revision-stop-'))
+	const root = await mkdtemp(path.join(process.env.TMPDIR ?? tmpdir(), 'trowel-revision-stop-'))
 	roots.push(root)
 	const store = await WorkflowStore.open({
 		filePath: path.join(root, 'workflow.json'),

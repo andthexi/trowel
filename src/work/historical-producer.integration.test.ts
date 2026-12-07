@@ -1,6 +1,7 @@
 import type { ChildProcess } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { appendFile, lstat, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { Writable } from 'node:stream'
@@ -155,7 +156,7 @@ beforeEach(async (context) => {
 beforeEach(() =>
 	owned('bootstrap', async () => {
 		const repo = await setupTestRepo({ prefix: 'historical-proof-repo-' })
-		const storageRoot = await mkdtemp(path.join(process.env.TMPDIR!, 'historical-proof-store-')),
+		const storageRoot = await mkdtemp(path.join(process.env.TMPDIR ?? tmpdir(), 'historical-proof-store-')),
 			filePath = path.join(storageRoot, 'workflow.json')
 		await mkdir(path.join(repo.root, '.trowel'), { recursive: true })
 		await writeFile(

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 
 import ts from 'typescript'
@@ -171,7 +172,7 @@ async function fixture() {
 	ownCleanup(async () => {
 		if (!preserveFixture) await repo.cleanup()
 	})
-	const root = await mkdtemp(path.join(process.env.TMPDIR!, 's5-review-regression-store-'))
+	const root = await mkdtemp(path.join(process.env.TMPDIR ?? tmpdir(), 's5-review-regression-store-'))
 	ownCleanup(async () => {
 		if (!preserveFixture) await rm(root, { recursive: true, force: true })
 	})
